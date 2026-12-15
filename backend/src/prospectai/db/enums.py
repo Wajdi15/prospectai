@@ -1,0 +1,157 @@
+"""Enumerations shared by models, schemas and services."""
+
+from enum import StrEnum
+
+
+class ClaudeMode(StrEnum):
+    COWORK = "cowork"
+    CLAUDE_CODE = "claude_code"
+    MANUAL = "manual"
+
+
+class ProspectKind(StrEnum):
+    JOB = "job"
+    CLIENT = "client"
+    RESEARCH = "research"
+
+
+class CampaignKind(StrEnum):
+    JOB = "job"
+    CLIENT = "client"
+    RESEARCH = "research"
+    MIXED = "mixed"
+
+
+class CampaignStatus(StrEnum):
+    ACTIVE = "active"
+    PAUSED = "paused"
+    ARCHIVED = "archived"
+
+
+class OrganizationType(StrEnum):
+    COMPANY = "company"
+    UNIVERSITY = "university"
+    RESEARCH_INSTITUTE = "research_institute"
+    PUBLIC_BODY = "public_body"
+    NONPROFIT = "nonprofit"
+    OTHER = "other"
+
+
+class ChannelType(StrEnum):
+    """How a contact channel is known. Never guessed: every channel has a source URL."""
+
+    PUBLISHED_PROFESSIONAL_EMAIL = "published_professional_email"
+    PUBLISHED_ORGANIZATIONAL_EMAIL = "published_organizational_email"
+    VERIFIED_EMAIL = "verified_email"
+    UNVERIFIED_EMAIL = "unverified_email"
+    APPLICATION_URL = "application_url"
+    BUSINESS_PHONE = "business_phone"
+
+
+class RemotePolicy(StrEnum):
+    ONSITE = "onsite"
+    HYBRID = "hybrid"
+    REMOTE = "remote"
+    UNKNOWN = "unknown"
+
+
+class ProspectStatus(StrEnum):
+    NEW = "new"
+    REVIEWING = "reviewing"
+    SHORTLISTED = "shortlisted"
+    CONTACTED = "contacted"
+    APPLIED = "applied"
+    INTERVIEWING = "interviewing"
+    OFFER = "offer"
+    REJECTED = "rejected"
+    ARCHIVED = "archived"
+
+
+class EligibilityStatus(StrEnum):
+    UNKNOWN = "unknown"
+    ELIGIBLE = "eligible"
+    INELIGIBLE = "ineligible"
+
+
+class SourceType(StrEnum):
+    OFFICIAL_WEBSITE = "official_website"
+    JOB_BOARD_API = "job_board_api"
+    COMPANY_REGISTRY = "company_registry"
+    RESEARCH_DATABASE = "research_database"
+    PUBLIC_DATASET = "public_dataset"
+    WEB_SEARCH = "web_search"
+    CONTACT_PROVIDER = "contact_provider"
+    MANUAL = "manual"
+
+
+class ResearchMode(StrEnum):
+    COWORK = "cowork"
+    CLAUDE_CODE = "claude_code"
+    MANUAL = "manual"
+    ADAPTER = "adapter"
+
+
+class ResearchAgent(StrEnum):
+    JOB_HUNTER = "job_hunter"
+    CLIENT_HUNTER = "client_hunter"
+    RESEARCH_HUNTER = "research_hunter"
+    COMPANY_RESEARCHER = "company_researcher"
+    PROSPECT_REVIEWER = "prospect_reviewer"
+
+
+class ResearchRunStatus(StrEnum):
+    PENDING = "pending"
+    EXPORTED = "exported"
+    RUNNING = "running"
+    IMPORTED = "imported"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class QuotaPeriod(StrEnum):
+    DAY = "day"
+    MONTH = "month"
+    TOTAL = "total"
+
+
+class DraftStatus(StrEnum):
+    DRAFT = "draft"
+    APPROVED = "approved"
+    EXPORTED = "exported"
+    DISCARDED = "discarded"
+
+
+class ActivityKind(StrEnum):
+    CREATED = "created"
+    STATUS_CHANGE = "status_change"
+    NOTE = "note"
+    APPLICATION_SUBMITTED = "application_submitted"
+    MESSAGE_SENT_MANUALLY = "message_sent_manually"
+    REPLY_RECEIVED = "reply_received"
+    INTERVIEW = "interview"
+    FOLLOW_UP_DUE = "follow_up_due"
+
+
+class SuppressionKind(StrEnum):
+    EMAIL = "email"
+    DOMAIN = "domain"
+    ORGANIZATION = "organization"
+    CONTACT = "contact"
+
+
+class WorkAuthorization(StrEnum):
+    """Entered by the user per country. Never inferred: the default is UNKNOWN."""
+
+    CITIZEN = "citizen"
+    PERMANENT_RESIDENT = "permanent_resident"
+    WORK_PERMIT = "work_permit"
+    REQUIRES_SPONSORSHIP = "requires_sponsorship"
+    NOT_AUTHORIZED = "not_authorized"
+    UNKNOWN = "unknown"
+
+
+class QualificationKind(StrEnum):
+    EDUCATION = "education"
+    CERTIFICATION = "certification"
+    LANGUAGE = "language"
+    EXPERIENCE = "experience"

@@ -1,0 +1,36 @@
+"""FastAPI dependencies. Everything comes from app.state, set by the app factory."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session
+
+from prospectai.config import Settings
+from prospectai.paths import AppPaths
+from prospectai.services.secrets import SecretStore
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    with request.app.state.session_factory() as session:
+        yield session
+
+
+def get_paths(request: Request) -> AppPaths:
+    return request.app.state.paths
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_secret_store(request: Request) -> SecretStore:
+    return request.app.state.secret_store
+
+
+SessionDep = Annotated[Session, Depends(get_session)]
+PathsDep = Annotated[AppPaths, Depends(get_paths)]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+SecretStoreDep = Annotated[SecretStore, Depends(get_secret_store)]
