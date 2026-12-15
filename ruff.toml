@@ -1,0 +1,3 @@
+# Repository-wide Ruff settings (used for scripts/). The backend keeps its own copy in
+# backend/pyproject.toml; this file reuses it so both stay identical.
+extend = "backend/pyproject.toml"

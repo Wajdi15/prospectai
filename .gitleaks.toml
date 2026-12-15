@@ -1,0 +1,15 @@
+title = "ProspectAI gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fictional values used in documentation and tests"
+regexTarget = "match"
+regexes = [
+  '''(?i)fictional[-_]?(test)?[-_]?key''',
+  '''(?i)not-a-real-key''',
+]
+paths = [
+  '''frontend/package-lock\.json''',
+]

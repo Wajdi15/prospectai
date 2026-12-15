@@ -1,0 +1,85 @@
+# ProspectAI keeps all runtime data OUTSIDE this repository (see docs/PRIVACY.md).
+# These rules are a second line of defence in case something is written here by mistake.
+
+# --- Private runtime data (never commit) ---
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.bak
+*.log
+*.eml
+/data/
+/private/
+/exchange/
+/backups/
+/reports/
+/drafts/
+/cv/
+/uploads/
+**/ProspectAI-Exchange/
+privacy_denylist.txt
+
+# CVs and personal documents. Test PDFs are generated at test time, never committed.
+*.pdf
+*.docx
+*.doc
+*.odt
+*.rtf
+
+# Exports
+*.csv
+/exports/
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+token.json
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+.vite/
+playwright-report/
+test-results/
+
+# --- Editors and OS ---
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Local agent settings (personal, machine specific) ---
+.claude/settings.local.json
+CLAUDE.local.md
