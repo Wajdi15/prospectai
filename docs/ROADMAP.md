@@ -3,12 +3,12 @@
 One phase at a time. A phase is done only when its acceptance criteria pass
 ([PROGRESS.md](PROGRESS.md)).
 
-## Phase 1: Foundation ✅ (current)
+## Phase 1: Foundation ✅
 
 Project setup, Git security, app-data directories, database models and migrations, minimal
 backend and frontend, onboarding and local profile management.
 
-## Phase 2: Research engine
+## Phase 2: Research engine ✅ (current)
 
 * Versioned JSON schemas for research tasks and results (jobs, clients, research).
 * Task generation for Cowork (exchange folder), Claude Code (CLI) and manual chat (prompt).

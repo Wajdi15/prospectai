@@ -25,13 +25,21 @@
 
 When you run research, the task text is sent to Claude, along with whatever Claude finds on
 the web. Anthropic processes it under your Claude account terms and privacy settings.
-ProspectAI includes only:
+A task file (`<exchange>/tasks/<id>.json`) contains only what its agent needs:
 
-* target roles, industries, services and countries,
-* your approved skills (not the CV file and not your CV text),
-* campaign keywords and eligibility rules.
+| Agent | Profile fields in the task |
+|---|---|
+| Job Hunter | headline, skills, target roles, target industries, qualifications |
+| Client Hunter, Company Researcher | headline, skills, services offered, target industries |
+| Research Hunter | headline, skills, qualifications, target industries |
 
-It does not include your name, contact details, the CV file or your database.
+Every task also contains the target countries, your keywords, organization names you typed
+(Company Researcher) and up to 100 already known opportunity URLs, so that Claude skips
+them.
+
+A task never contains your name, contact details, current country, work authorization, CV
+file, CV text or profile summary (`tests/test_research_tasks.py` checks this). You can read
+every task file before you run it.
 
 ## Contacts and outreach
 

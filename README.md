@@ -4,9 +4,11 @@
 researchers.** It is inspired by Apollo.io, but it runs on your own computer and uses
 your own Claude subscription. No API key is needed and no paid service is required.
 
-> **Status: Phase 1 of 7 (foundation).** Onboarding, local profile storage, the database
-> and the security groundwork are done. Research runs start in Phase 2. See
-> [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
+> **Status: Phase 2 of 7 (research engine).** Onboarding, local storage, research tasks
+> for Cowork, Claude Code and manual chat, and validated JSON import with evidence and
+> deduplication work. A synthetic demo shows the whole flow. Scoring, campaigns and
+> exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+> [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## What ProspectAI does
 
@@ -74,7 +76,7 @@ modes during onboarding:
 | Mode | What you need | How it works |
 |---|---|---|
 | **Cowork** | Claude desktop app with Cowork on a plan that includes it | ProspectAI writes task files to a dedicated exchange folder. Cowork does the research and writes JSON back. You import the results, or let ProspectAI watch the folder. |
-| **Claude Code** | The official `claude` CLI, signed in with your Claude subscription | ProspectAI runs the CLI with restricted tools, time limits and turn limits. It removes `ANTHROPIC_API_KEY` from the CLI's environment so API billing is never used. |
+| **Claude Code** | The official `claude` CLI, signed in with your Claude subscription | When you click Run, ProspectAI starts the CLI with web search and web fetch only, a time limit, a turn limit and a daily cap. It removes `ANTHROPIC_API_KEY` and other billing variables from the CLI's environment so API billing is never used. |
 | **Manual chat** | Any Claude chat | Copy a generated prompt, then paste or upload the JSON answer. |
 
 Setup steps: [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md).
@@ -87,6 +89,16 @@ Setup steps: [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md).
   Claude chat, Claude Code and Cowork. A large daily target can use up your allowance.
   ProspectAI cannot raise these limits and never turns on paid extra usage.
 * No unofficial APIs, session-cookie extraction or reverse-engineered endpoints are used.
+* Anthropic says subscription plans assume ordinary, individual use of Claude Code. The
+  Claude Code mode is optional and runs only when you click Run; see
+  [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md#mode-b-claude-code-cli-optional).
+
+### Trying it without Claude
+
+On the Research page, **Load synthetic demo** runs the whole workflow (task file, result
+file, validation, import, deduplication) with fictional organizations on `example.com`,
+`example.org` and `example.net`. Some demo items are rejected on purpose, to show the
+checks. Demo records are labeled everywhere and **Remove demo data** deletes them.
 
 ## Where your data is stored
 

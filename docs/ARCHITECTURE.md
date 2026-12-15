@@ -25,7 +25,9 @@ no telemetry.
         ▼
  Services (plain Python, no FastAPI imports)              backend/src/prospectai/services/
    profile · cv_extraction · secrets · data_management
-   [Phase 2+] research_tasks · imports · evidence · scoring · dedupe
+   research_tasks · research_import (evidence, dedupe) · claude_runner · result_watcher
+   exchange_files · campaigns · prospect_queries · demo
+   [Phase 4+] scoring · campaigns UI · exports
    [Phase 3+] source adapters · contact providers · quota
    [Phase 5+] drafts · eligibility · suppression · tracking
         │
@@ -39,9 +41,9 @@ no telemetry.
 ```
 
 The dependency rule is **API → services → db/paths**. Services never import
-FastAPI or the frontend. Claude integration (Phase 2) is a provider behind an
-interface (`ResearchExecutor`), so the business logic does not depend on any
-one execution mode.
+FastAPI or the frontend. The three Claude modes share the same task generator and
+the same importer, so the business logic does not depend on any one execution
+mode. The Claude Code runner is an optional service on top of them.
 
 ## 3. Package layout (backend)
 
@@ -82,9 +84,10 @@ backend/src/prospectai/
   cv/                     Uploaded CVs, stored under random names
   campaigns/  drafts/  reports/  backups/  logs/  config/
 <exchange root>/
-  tasks/     research task files written by ProspectAI (Phase 2)
-  results/   JSON results written by Claude (Phase 2)
-  archive/   processed results
+  tasks/     research task files (<task_id>.json and .prompt.md) written by ProspectAI
+  results/   JSON results written by Claude (<task_id>.json)
+  archive/   imported/ and failed/ result files
+  agents/  schemas/  COWORK.md  CLAUDE.md  .claude/   instructions, regenerated on start
 ```
 
 Both roots can be overridden with `PROSPECTAI_DATA_DIR` and
@@ -115,18 +118,46 @@ and result files, never to the database or the CV.
   API on localhost. A per-launch token is planned for Phase 6
   ([ROADMAP](ROADMAP.md)).
 
-## 6. Claude integration (design, built in Phase 2)
+## 6. Research engine (Phase 2)
 
 | Mode | Mechanism | Automation level |
 |---|---|---|
-| A. Cowork | ProspectAI writes task files into `<exchange>/tasks`. The user points a Cowork task at the exchange folder. Cowork writes JSON into `<exchange>/results`. ProspectAI validates and imports it (manually, or with an optional folder watcher). | Semi-automatic. Cowork has no programmable API. |
-| B. Claude Code | Optional. ProspectAI runs the official `claude` CLI in print mode with a restricted tool allowlist, a timeout and a turn limit. It is only used when `claude auth status` reports a subscription login. `ANTHROPIC_API_KEY` is removed from the child environment so that API billing can never be triggered. | Automatic, within subscription limits. |
-| C. Manual chat | ProspectAI generates a prompt. The user pastes it into Claude and pastes or uploads the JSON answer. | Manual, always available. |
+| A. Cowork | ProspectAI writes task files into `<exchange>/tasks`. The user asks Cowork (connected to the exchange folder only) to run a task. Cowork writes JSON into `<exchange>/results`. ProspectAI imports it on a button click or with the optional watcher. | Semi-automatic. Cowork has no programmable API. |
+| B. Claude Code | Optional, started by the user for each run. The official `claude` CLI runs in print mode with only WebSearch and WebFetch, `dontAsk` permissions, a turn limit, a timeout, one run at a time and a daily cap, in an empty temporary folder. It only starts when `claude auth status` reports a claude.ai subscription login; billing variables are removed from its environment. | Automatic within one run. |
+| C. Manual chat | ProspectAI shows a prompt. The user pastes it into Claude and pastes or uploads the JSON answer. | Manual, always available. |
 
-All three modes produce the **same versioned JSON result schema**, so import,
-validation, evidence checks and deduplication are shared. Retrieved web content
-and model output are untrusted data: they are validated against the schema and
-never executed or followed as instructions.
+Flow, shared by all modes:
+
+```text
+Profile ──► task_profile() (minimum context) ──► ResearchTask (tasks/<id>.json, .prompt.md)
+                                                        │
+                       Claude (Cowork / CLI / chat) ◄───┘
+                                │
+                         result JSON (untrusted)
+                                │
+  parse_result_text ─► ResultEnvelope (file-level checks: format, task id, size)
+                                │
+           per item: ResultItem validation (evidence, URLs, emails, phones, people)
+                                │
+  ResearchImporter: one transaction ─► Organization / Opportunity / Contact /
+  ContactChannel / Evidence / Prospect, with deduplication
+```
+
+* Formats are versioned (`prospectai.research_task.v1`, `prospectai.research_result.v1`) and
+  published as JSON Schemas in `<exchange>/schemas/`.
+* Agent instructions live in `backend/src/prospectai/agents/` and are rendered into
+  prompts, plain Cowork instructions, and Claude Code subagents and a skill in the exchange
+  folder (`services/exchange_files.py`).
+* Deduplication: organizations by domain, then normalized name (legal suffixes removed) and
+  country; opportunities by normalized URL (no tracking parameters), then by a fingerprint
+  of kind, organization, title and country; prospects by campaign and opportunity; contacts
+  by organization and name; contact channels by normalized value.
+* A file-level problem imports nothing. An invalid item is rejected with a reason and the
+  rest is imported. An unexpected error rolls back the whole file.
+* Retrieved web content and model output are untrusted data: validated, stored as text,
+  rendered escaped, and never executed or followed as instructions.
+* Until campaign management arrives (Phase 4), each profile gets one default campaign per
+  prospect kind (`services/campaigns.py`).
 
 ## 7. Data model
 

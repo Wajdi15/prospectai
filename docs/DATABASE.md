@@ -23,17 +23,18 @@ ProviderUsage, SuppressionEntry: standalone
 | `organizations` | Companies, universities, institutes | `domain` unique. `(registry_source, registry_id)` unique. |
 | `contacts` | People listed publicly in a professional role | `(organization_id, normalized_name)` unique. |
 | `contact_channels` | Email, application URL or business phone | `source_url` required. Must belong to a contact or an organization. `value_normalized` unique. The type says how it is known (published professional, published organizational, independently verified, unverified, application URL, business phone). |
-| `opportunities` | Job posting, client need or research position | `url_normalized` unique. `(source_name, external_id)` unique. `fingerprint` catches the same opening under different URLs. |
-| `prospects` | An opportunity, organization or contact evaluated in a campaign | `(campaign_id, dedupe_key)` unique. `score_total` from 0 to 100. `eligibility_status` is a separate gate that the score cannot override. |
+| `opportunities` | Job posting, client need or research position | `url_normalized` unique (tracking parameters and fragments removed). `(source_name, external_id)` unique. `fingerprint` (kind, organization, title, country) catches the same opening under different URLs. `requirements_text` quotes published requirements. |
+| `prospects` | An opportunity, organization or contact evaluated in a campaign | `(campaign_id, dedupe_key)` unique; research imports use `opportunity:<id>`. `score_total` from 0 to 100 (empty until Phase 4). `eligibility_status` is a separate gate that the score cannot override. `agent_notes` holds the research agent's reasoning, shown as unverified. |
 | `evidence` | Source of a fact | `source_url` and `retrieved_at` required. Linked to at least one subject. |
-| `research_runs` | One research task execution | Mode, agent, status, counts (all `>= 0`). File names are relative to the exchange root. |
+| `research_runs` | One research task execution | Mode, agent, status, counts (all `>= 0`). `task_uuid` unique, shared with the task and result files. `task_payload` keeps the task as sent. `import_report` lists the outcome of each item. File names are relative to the exchange root. |
 | `provider_usage` | Request and credit counters per provider and period | `(provider, period, period_start)` unique. `quota_limit` set by the user, never hardcoded. |
 | `drafts` | Outreach drafts (never sent by the app) | Linked to a prospect. Keeps the IDs of the evidence it used. |
 | `activities` | Application tracking timeline | Indexed by `occurred_at`. |
 | `suppression_entries` | Never-contact list (email, domain, organization, contact) | `(kind, value_normalized)` unique. |
 
-Every content table has an `is_demo` flag so the UI can label fictional demo data. Every
-table has `created_at` and `updated_at` (UTC).
+Every content table (and `research_runs`) has an `is_demo` flag so the UI can label
+fictional demo data and remove it in one step. Every table has `created_at` and
+`updated_at` (UTC).
 
 ## Conventions
 
@@ -55,6 +56,9 @@ PROSPECTAI_DATA_DIR=/tmp/pai-dev PROSPECTAI_EXCHANGE_DIR=/tmp/pai-dev-x \
   alembic revision --autogenerate -m "describe change"
 pytest tests/test_migrations.py
 ```
+
+Migrations so far: `fb7c4f09e424` initial schema (Phase 1), `28eb24d8a31c` research engine
+(Phase 2).
 
 `tests/test_migrations.py` upgrades an empty database, checks that autogenerate finds no
 difference from the models, and downgrades back to empty.
