@@ -1,0 +1,64 @@
+# Privacy
+
+## Principles
+
+1. **Local by default.** ProspectAI has no server, account, cloud database or telemetry.
+2. **Outside the repository.** All runtime data lives in the OS app-data folder, and the
+   app refuses to use a folder inside the source code.
+3. **Minimum sharing.** Claude only ever sees the exchange folder and the task text.
+4. **No guessing.** Location, work authorization and contact details are never inferred.
+5. **The user is in control.** Nothing is sent, published or submitted automatically.
+
+## What is stored, and where
+
+| Data | Location | Notes |
+|---|---|---|
+| Profile (skills, targets, countries) | SQLite in the data root | Only what you entered or approved |
+| CV file | `<data root>/cv/` with a random file name | Replaced when you upload a new one, deleted with your profile |
+| CV text | SQLite | Used for local skill suggestions |
+| Optional API keys | OS keychain (service `ProspectAI`) | Never in files, logs or API responses |
+| Logs | `<data root>/logs/` (rotating, 3 MB max) | Emails, phone numbers and keys are redacted |
+| Backups | `<data root>/backups/` | Created only when you ask |
+| Research tasks and results (Phase 2) | Exchange root | The only place Claude can read or write |
+
+## What Claude sees
+
+When you run research, the task text is sent to Claude, along with whatever Claude finds on
+the web. Anthropic processes it under your Claude account terms and privacy settings.
+ProspectAI includes only:
+
+* target roles, industries, services and countries,
+* your approved skills (not the CV file and not your CV text),
+* campaign keywords and eligibility rules.
+
+It does not include your name, contact details, the CV file or your database.
+
+## Contacts and outreach
+
+* Only **published professional** contact channels are recorded: official application pages,
+  emails published by the organization, and business phone numbers. Private mobile numbers
+  and personal email addresses are not collected.
+* Emails are never guessed. A matching MX record is not treated as proof that a mailbox
+  exists.
+* Every channel keeps its source URL and the date it was checked.
+* The suppression list and jurisdiction rules (Phase 5) block drafts when contacting
+  someone is inappropriate, or when eligibility is unknown.
+
+## Your controls
+
+* **See:** Settings lists every folder. `prospectai paths` prints them.
+* **Back up:** Settings → "Back up database now", or `prospectai backup`.
+* **Delete:** Profile → "Delete profile and CV" removes your profile, CV file and campaign
+  data. To remove everything, delete the folders listed by `prospectai paths`.
+* **Export:** CSV and JSON export arrives in Phase 4.
+
+## For contributors
+
+Private data must never reach Git. Layers of protection:
+
+1. Data lives outside the repo (primary measure, enforced at startup).
+2. `.gitignore` blocks databases, CVs, exports and secrets.
+3. `scripts/privacy_audit.py` scans for emails, phone numbers, home-folder paths, secrets
+   and denylisted terms.
+4. gitleaks runs in pre-commit and CI.
+5. Tests and fixtures use fictional data only. CI uploads no artifacts.
