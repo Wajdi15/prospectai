@@ -1,0 +1,214 @@
+"""Claude Code runner, with a fake process. No real CLI is started in tests."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from prospectai.paths import AppPaths
+from prospectai.services import claude_cli
+from prospectai.services.claude_cli import ClaudeCliStatus
+from prospectai.services.claude_runner import (
+    ClaudeRunner,
+    build_command,
+    extract_result,
+    structured_output_schema,
+)
+from prospectai.services.preferences import ResearchPreferences, save_preferences
+from tests.research_data import make_item, make_result, new_run
+
+HELP = "--print --output-format --tools --permission-mode --restricted --json-schema"
+SUBSCRIPTION = ClaudeCliStatus(installed=True, logged_in=True, auth_method="claude.ai")
+
+
+class FakeProcess:
+    def __init__(self, stdout: str, returncode: int = 0, hang: bool = False) -> None:
+        self.stdout_text = stdout
+        self.returncode = returncode
+        self.hang = hang
+        self.killed = False
+        self.prompt: str | None = None
+
+    def communicate(self, prompt: str | None = None, timeout: float | None = None):
+        if prompt is not None:
+            self.prompt = prompt
+        if self.hang and not self.killed:
+            raise subprocess.TimeoutExpired("claude", timeout or 0)
+        return self.stdout_text, ""
+
+    def poll(self) -> int | None:
+        return None
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def make_runner(
+    client: TestClient, paths: AppPaths, process: FakeProcess, calls: list, *, status=SUBSCRIPTION
+) -> ClaudeRunner:
+    exe = paths.data_root.parent / "claude-bin"
+    exe.write_text("fake", encoding="utf-8")
+
+    def popen(command: list[str], **kwargs: Any) -> FakeProcess:
+        calls.append((command, kwargs))
+        return process
+
+    runner = ClaudeRunner(
+        client.app.state.session_factory,  # type: ignore[attr-defined]
+        paths,
+        lambda: status,
+        which=lambda name: str(exe),
+        popen=popen,
+        help_text=lambda exe: HELP,
+        spawn=lambda target: target(),
+    )
+    client.app.state.claude_runner = runner  # type: ignore[attr-defined]
+    return runner
+
+
+def cli_output(result: dict[str, Any]) -> str:
+    return json.dumps(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "structured_output": result,
+            "session_id": "x",
+            "total_cost_usd": 0.1,
+        }
+    )
+
+
+def test_command_is_restricted() -> None:
+    command = build_command("claude", ResearchPreferences(claude_max_turns=7), HELP)
+    joined = " ".join(command)
+    assert command[command.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert command[command.index("--max-turns") + 1] == "7"
+    assert "WebFetch(domain:localhost)" in joined and "mcp__*" in joined
+    for flag in ("--strict-mcp-config", "--no-session-persistence", "--restricted"):
+        assert flag in command
+    for dangerous in ("--dangerously-skip-permissions", "bypassPermissions", "Bash", "--api-key"):
+        assert dangerous not in joined
+
+
+def test_structured_output_schema_drops_unsupported_constraints() -> None:
+    text = json.dumps(structured_output_schema())
+    for keyword in ("maxLength", "minLength", "maxItems", "$defs", '"pattern"'):
+        assert keyword not in text
+    assert "draft-07" in text and "#/definitions/" in text
+
+
+def test_billing_variables_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in claude_cli.BILLING_ENVIRONMENT:
+        monkeypatch.setenv(name, "set")
+    env = claude_cli.child_environment()
+    assert not set(claude_cli.BILLING_ENVIRONMENT) & set(env)
+
+
+def test_extract_result_reads_structured_output_or_text() -> None:
+    result = make_result("a" * 32, [])
+    assert extract_result(cli_output(result)) == result
+    text_only = json.dumps(
+        {
+            "type": "result",
+            "subtype": "success",
+            "result": "```json\n" + json.dumps(result) + "\n```",
+        }
+    )
+    assert extract_result(text_only) == result
+    with pytest.raises(Exception, match="turn limit"):
+        extract_result(
+            json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        )
+
+
+def test_successful_run_imports_the_result(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    process = FakeProcess(cli_output(make_result(run["task_id"], [make_item()])))
+    calls: list = []
+    make_runner(onboarded, app_paths, process, calls)
+
+    response = onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    assert response.status_code == 202, response.text
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert final["status"] == "imported" and final["imported_count"] == 1
+
+    command, kwargs = calls[0]
+    assert run["task_id"] in (process.prompt or "")  # prompt via stdin, not argv
+    assert all(run["task_id"] not in part for part in command)
+    assert "ANTHROPIC_API_KEY" not in kwargs["env"]
+    workdir = Path(kwargs["cwd"])
+    assert not workdir.exists()  # temporary, removed afterwards
+    assert not workdir.is_relative_to(app_paths.data_root)
+    assert list(app_paths.results_dir.glob("*.json")) == []
+    assert len(list((app_paths.archive_dir / "imported").glob("*.json"))) == 1
+
+
+def test_run_requires_subscription_login(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    api_login = ClaudeCliStatus(installed=True, logged_in=True, auth_method="api_key")
+    make_runner(onboarded, app_paths, FakeProcess(""), [], status=api_login)
+    response = onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    assert response.status_code == 409
+    assert "subscription" in response.json()["detail"]
+
+
+def test_timeout_marks_the_run_failed(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    process = FakeProcess("", hang=True)
+    make_runner(onboarded, app_paths, process, [])
+    onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert process.killed
+    assert final["status"] == "failed" and "did not finish" in final["error_message"]
+
+
+def test_invalid_output_marks_the_run_failed(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    make_runner(onboarded, app_paths, FakeProcess("not json", returncode=0), [])
+    onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert final["status"] == "failed" and "JSON" in final["error_message"]
+
+
+def test_daily_limit(onboarded: TestClient, app_paths: AppPaths) -> None:
+    save_preferences(app_paths, ResearchPreferences(claude_max_runs_per_day=1))
+    first = new_run(onboarded, mode="claude_code")
+    make_runner(
+        onboarded, app_paths, FakeProcess(cli_output(make_result(first["task_id"], []))), []
+    )
+    assert onboarded.post(f"/api/research/runs/{first['id']}/claude").status_code == 202
+    second = new_run(onboarded, mode="claude_code")
+    response = onboarded.post(f"/api/research/runs/{second['id']}/claude")
+    assert response.status_code == 409 and "Daily limit" in response.json()["detail"]
+
+
+def test_windows_cmd_wrapper_is_never_executed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claude_cli.os, "name", "nt")
+    wrapper = tmp_path / "claude.cmd"
+    wrapper.write_text("@echo off", encoding="utf-8")
+    assert claude_cli.resolve_executable(lambda name: str(wrapper)) is None
+    native = tmp_path.joinpath(*claude_cli.NATIVE_BINARY)
+    native.parent.mkdir(parents=True)
+    native.write_text("exe", encoding="utf-8")
+    assert claude_cli.resolve_executable(lambda name: str(wrapper)) == str(native)
+
+
+def test_cli_error_reported_on_stdout_is_shown(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    stdout = json.dumps(
+        {"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 21}
+    )
+    make_runner(onboarded, app_paths, FakeProcess(stdout, returncode=1), [])
+    onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert final["status"] == "failed"
+    assert "turn limit (21 turns)" in final["error_message"]

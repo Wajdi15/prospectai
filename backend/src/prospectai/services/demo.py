@@ -1,0 +1,383 @@
+"""Synthetic demo of the research workflow.
+
+Creates one research run per hunter, writes a result file into results/ as Claude would,
+and imports it through the normal importer. Every organization, person, address and page
+is fictional and uses domains reserved for documentation (example.com, .org, .net).
+Every row created is marked `is_demo` and can be removed with `remove_demo`.
+
+Each demo result also contains items that must be rejected or deduplicated, so the import
+report shows those rules working.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from prospectai.db.base import utcnow
+from prospectai.db.enums import ResearchAgent, ResearchMode
+from prospectai.db.models import (
+    Contact,
+    ContactChannel,
+    Evidence,
+    Opportunity,
+    Organization,
+    Prospect,
+    ResearchRun,
+)
+from prospectai.paths import AppPaths
+from prospectai.services.exchange_files import write_atomic
+from prospectai.services.research_import import FolderImport, import_result_file
+from prospectai.services.research_tasks import RunRequest, create_run, task_paths
+
+# A personal webmail address, built at runtime: the demo shows that these are rejected.
+PERSONAL_MAILBOX = "hiring.manager.demo@" + "mail.com"
+
+
+def _day(days_ago: int) -> str:
+    return (utcnow() - timedelta(days=days_ago)).date().isoformat()
+
+
+def _evidence(url: str, title: str, excerpt: str, source_type: str = "official_website"):
+    return {
+        "source_url": url,
+        "source_title": title,
+        "source_type": source_type,
+        "retrieved_at": utcnow().isoformat(),
+        "excerpt": excerpt,
+    }
+
+
+def _job_items() -> list[dict[str, Any]]:
+    northwind_url = "https://careers.northwind.example.com/jobs/backend-engineer-python"
+    northwind = {
+        "kind": "job",
+        "title": "Backend Engineer (Python, FastAPI)",
+        "url": northwind_url,
+        "organization": {
+            "name": "Northwind Example GmbH",
+            "website": "https://northwind.example.com",
+            "country": "DE",
+            "org_type": "company",
+            "description": "Fictional logistics software company used for the demo.",
+        },
+        "location_text": "Berlin, Germany (hybrid, 2 office days)",
+        "country": "DE",
+        "remote_policy": "hybrid",
+        "posted_at": _day(4),
+        "summary": "Builds shipment-tracking APIs with Python, FastAPI and PostgreSQL.",
+        "requirements_text": '"You need a valid EU work permit. English required, German a plus."',
+        "fit_notes": "Python, FastAPI and PostgreSQL appear in the profile skills.",
+        "evidence": [
+            _evidence(
+                northwind_url,
+                "Backend Engineer - Northwind Example",
+                "Join our platform team as a Backend Engineer working with Python and FastAPI.",
+            )
+        ],
+        "channels": [
+            {
+                "type": "application_url",
+                "value": f"{northwind_url}/apply",
+                "source_url": northwind_url,
+            },
+            {
+                "type": "published_organizational_email",
+                "value": "jobs@northwind.example.com",
+                "source_url": "https://northwind.example.com/careers",
+                "excerpt": "Questions about open roles? Write to jobs@northwind.example.com.",
+            },
+        ],
+        "contacts": [
+            {
+                "full_name": "Jordan Sample",
+                "role_title": "Head of Engineering",
+                "is_decision_maker": True,
+                "source_url": "https://northwind.example.com/about/team",
+                "excerpt": "Jordan Sample, Head of Engineering, leads our platform teams.",
+            }
+        ],
+    }
+    bluebird_url = "https://jobs.example.org/bluebird/platform-engineer"
+    bluebird = {
+        "kind": "job",
+        "title": "Platform Engineer",
+        "url": bluebird_url,
+        "organization": {
+            "name": "Bluebird Example B.V.",
+            "website": "https://bluebird.example.org",
+            "country": "NL",
+        },
+        "location_text": "Remote (EU time zones)",
+        "country": "NL",
+        "remote_policy": "remote",
+        "posted_at": _day(9),
+        "summary": "Runs Kubernetes infrastructure and CI pipelines for a payments product.",
+        "requirements_text": '"Candidates must live in the EU."',
+        "evidence": [
+            _evidence(
+                bluebird_url,
+                "Platform Engineer at Bluebird Example",
+                "Bluebird Example is hiring a Platform Engineer to run our Kubernetes clusters.",
+                "job_board_api",
+            )
+        ],
+        "channels": [
+            {
+                "type": "application_url",
+                "value": f"{bluebird_url}#apply",
+                "source_url": bluebird_url,
+            }
+        ],
+    }
+    harbor_url = "https://harbor.example.net/careers/ml-engineer"
+    harbor = {
+        "kind": "job",
+        "title": "Machine Learning Engineer, Clinical NLP",
+        "url": harbor_url,
+        "organization": {
+            "name": "Harbor Example Health",
+            "website": "https://harbor.example.net",
+            "country": "DE",
+        },
+        "location_text": "Munich, Germany",
+        "country": "DE",
+        "remote_policy": "onsite",
+        "posted_at": _day(2),
+        "deadline_at": _day(-30),
+        "summary": "Trains language models on de-identified clinical notes.",
+        "evidence": [
+            _evidence(
+                harbor_url,
+                "ML Engineer - Harbor Example Health",
+                "We are looking for a Machine Learning Engineer for clinical NLP in Munich.",
+            )
+        ],
+        "channels": [
+            {"type": "application_url", "value": f"{harbor_url}/apply", "source_url": harbor_url}
+        ],
+    }
+    guessed_email = {
+        **harbor,
+        "title": "Python Developer (contract)",
+        "url": "https://harbor.example.net/careers/python-developer",
+        "channels": [
+            {
+                "type": "published_professional_email",
+                "value": PERSONAL_MAILBOX,
+                "source_url": "https://harbor.example.net/careers/python-developer",
+                "excerpt": f"Apply via {PERSONAL_MAILBOX}",
+            }
+        ],
+    }
+    no_evidence = {
+        **bluebird,
+        "title": "Data Engineer",
+        "url": f"{bluebird_url}-data",
+        "evidence": [],
+    }
+    same_posting_again = {**northwind, "url": f"{northwind_url}?utm_source=newsletter"}
+    return [northwind, bluebird, harbor, guessed_email, no_evidence, same_posting_again]
+
+
+def _client_items() -> list[dict[str, Any]]:
+    cargoline_url = "https://cargoline.example.com/news/seed-round"
+    cargoline = {
+        "kind": "client",
+        "title": "Seed-funded logistics startup hiring its first backend engineer",
+        "url": cargoline_url,
+        "organization": {
+            "name": "Cargoline Example Ltd",
+            "website": "https://cargoline.example.com",
+            "country": "GB",
+            "description": "Fictional freight-booking startup used for the demo.",
+        },
+        "country": "GB",
+        "summary": "Announced a seed round and plans to rebuild its booking API this year.",
+        "fit_notes": "Matches the offered API development service.",
+        "evidence": [
+            _evidence(
+                cargoline_url,
+                "Cargoline Example raises seed round",
+                "Cargoline Example closed its seed round and is rebuilding its booking API.",
+            )
+        ],
+        "contacts": [
+            {
+                "full_name": "Casey Placeholder",
+                "role_title": "Co-founder and CTO",
+                "is_decision_maker": True,
+                "source_url": "https://cargoline.example.com/about",
+                "excerpt": "Casey Placeholder, co-founder and CTO, leads product and engineering.",
+            }
+        ],
+        "channels": [
+            {
+                "type": "application_url",
+                "value": "https://cargoline.example.com/contact",
+                "source_url": "https://cargoline.example.com/contact",
+            },
+            {
+                "type": "business_phone",
+                "value": "+44 20 7946 0991",
+                "source_url": "https://cargoline.example.com/contact",
+                "excerpt": "Call our London office on +44 20 7946 0991.",
+            },
+        ],
+    }
+    mediwell_url = "https://tenders.example.org/mediwell/patient-portal-api"
+    mediwell = {
+        "kind": "client",
+        "title": "Clinic network tender for a patient-portal API",
+        "url": mediwell_url,
+        "organization": {
+            "name": "Mediwell Example Clinics",
+            "website": "https://mediwell.example.org",
+            "country": "NL",
+            "org_type": "nonprofit",
+        },
+        "country": "NL",
+        "deadline_at": _day(-21),
+        "summary": "Public tender for building and maintaining a patient-portal API.",
+        "evidence": [
+            _evidence(
+                mediwell_url,
+                "Tender: patient-portal API",
+                "Mediwell Example Clinics invites proposals to build a patient-portal API.",
+                "public_dataset",
+            )
+        ],
+        "channels": [
+            {
+                "type": "published_organizational_email",
+                "value": "procurement@mediwell.example.org",
+                "source_url": mediwell_url,
+                "excerpt": "Questions: procurement@mediwell.example.org (before the deadline).",
+            }
+        ],
+    }
+    wrong_kind = {**mediwell, "kind": "job", "url": f"{mediwell_url}-2"}
+    return [cargoline, mediwell, wrong_kind]
+
+
+def _research_items() -> list[dict[str, Any]]:
+    phd_url = "https://uni.example.org/jobs/phd-trustworthy-ml-health"
+    phd = {
+        "kind": "research",
+        "title": "Funded PhD position: trustworthy machine learning for health records",
+        "url": phd_url,
+        "organization": {
+            "name": "Example University",
+            "website": "https://uni.example.org",
+            "country": "DE",
+            "org_type": "university",
+        },
+        "country": "DE",
+        "remote_policy": "onsite",
+        "deadline_at": _day(-45),
+        "summary": "Four-year funded PhD in a machine learning group working with hospitals.",
+        "requirements_text": '"MSc in computer science or a related field. English C1."',
+        "evidence": [
+            _evidence(
+                phd_url,
+                "PhD position - Example University",
+                "The Trustworthy ML group offers a funded PhD position starting in spring.",
+                "official_website",
+            )
+        ],
+        "channels": [
+            {"type": "application_url", "value": f"{phd_url}/apply", "source_url": phd_url}
+        ],
+        "contacts": [
+            {
+                "full_name": "Dr. Riley Example",
+                "role_title": "Group leader, Trustworthy ML",
+                "is_decision_maker": True,
+                "source_url": "https://uni.example.org/groups/trustworthy-ml",
+                "excerpt": "The group is led by Dr. Riley Example.",
+                "channels": [
+                    {
+                        "type": "published_professional_email",
+                        "value": "r.example@uni.example.org",
+                        "source_url": phd_url,
+                        "excerpt": "Informal questions: r.example@uni.example.org",
+                    }
+                ],
+            }
+        ],
+    }
+    rse_url = "https://climate.example.net/vacancies/research-software-engineer"
+    rse = {
+        "kind": "research",
+        "title": "Research Software Engineer, Climate Modelling Group",
+        "url": rse_url,
+        "organization": {
+            "name": "Example Institute for Climate Research",
+            "website": "https://climate.example.net",
+            "country": "NL",
+            "org_type": "research_institute",
+        },
+        "country": "NL",
+        "posted_at": _day(6),
+        "summary": "Maintains Python tooling for climate model output.",
+        "evidence": [
+            _evidence(
+                rse_url,
+                "Vacancy: Research Software Engineer",
+                "We are hiring a Research Software Engineer for our climate modelling group.",
+            )
+        ],
+        "channels": [
+            {"type": "application_url", "value": f"{rse_url}/apply", "source_url": rse_url}
+        ],
+    }
+    return [phd, rse]
+
+
+DEMO_SETS = (
+    (ResearchAgent.JOB_HUNTER, _job_items),
+    (ResearchAgent.CLIENT_HUNTER, _client_items),
+    (ResearchAgent.RESEARCH_HUNTER, _research_items),
+)
+
+
+def load_demo(session: Session, paths: AppPaths) -> list[FolderImport]:
+    outcomes = []
+    for agent, items_factory in DEMO_SETS:
+        items = items_factory()
+        run = create_run(
+            session, paths, RunRequest(agent, ResearchMode.MANUAL, count=len(items)), demo=True
+        )
+        result = {
+            "format": "prospectai.research_result.v1",
+            "task_id": run.task_uuid,
+            "items": items,
+            "notes": "Synthetic demo data. Every organization and person is fictional.",
+        }
+        target = paths.results_dir / f"{run.task_uuid}.json"
+        write_atomic(target, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+        outcomes.append(import_result_file(session, paths, target))
+    return outcomes
+
+
+def remove_demo(session: Session, paths: AppPaths) -> int:
+    """Delete every demo row and the demo task files. Returns the number of rows removed."""
+    task_ids = session.scalars(
+        sa.select(ResearchRun.task_uuid).where(ResearchRun.is_demo.is_(True))
+    ).all()
+    removed = 0
+    for model in (Evidence, Prospect, ContactChannel, Contact, Opportunity, Organization):
+        removed += session.execute(sa.delete(model).where(model.is_demo.is_(True))).rowcount
+    removed += session.execute(sa.delete(ResearchRun).where(ResearchRun.is_demo.is_(True))).rowcount
+    session.commit()
+    for task_id in filter(None, task_ids):
+        for file in task_paths(paths, task_id):
+            file.unlink(missing_ok=True)
+        for bucket in ("imported", "failed"):
+            for file in (paths.archive_dir / bucket).glob(f"{task_id}-*.json"):
+                file.unlink(missing_ok=True)
+    return removed

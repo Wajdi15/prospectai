@@ -1,0 +1,236 @@
+"""Research runs: task generation, result import, Claude Code runs and the demo."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+import sqlalchemy as sa
+from fastapi import APIRouter, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session
+
+from prospectai.agents import AGENTS
+from prospectai.api.deps import PathsDep, SessionDep
+from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
+from prospectai.db.models import ResearchRun
+from prospectai.schemas.research import AGENT_KIND
+from prospectai.schemas.research_api import (
+    AgentOut,
+    FolderImportOut,
+    ImportIn,
+    ImportOut,
+    PromptOut,
+    RunCreate,
+    RunOut,
+    SummaryOut,
+)
+from prospectai.services import demo, prospect_queries
+from prospectai.services.claude_runner import ClaudeRunner, ClaudeRunnerError
+from prospectai.services.preferences import (
+    ResearchPreferences,
+    load_preferences,
+    save_preferences,
+)
+from prospectai.services.research_import import (
+    AlreadyImportedError,
+    ResearchImporter,
+    ResultFileError,
+    import_pending_results,
+    parse_result_text,
+)
+from prospectai.services.research_tasks import (
+    RunRequest,
+    TaskError,
+    cowork_instruction,
+    create_run,
+    render_prompt,
+    run_task,
+)
+
+router = APIRouter(prefix="/api/research", tags=["research"])
+
+
+def _run_out(run: ResearchRun, *, with_report: bool = False) -> RunOut:
+    return RunOut(
+        id=run.id,
+        agent=run.agent,
+        mode=run.mode.value,
+        status=run.status,
+        campaign_id=run.campaign_id,
+        task_id=run.task_uuid,
+        task_file=run.task_file,
+        result_file=run.result_file,
+        requested_count=run.requested_count,
+        imported_count=run.imported_count,
+        duplicate_count=run.duplicate_count,
+        rejected_count=run.rejected_count,
+        error_message=run.error_message,
+        is_demo=run.is_demo,
+        created_at=run.created_at,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        import_report=run.import_report if with_report else None,
+    )
+
+
+def _get_run(session: Session, run_id: int) -> ResearchRun:
+    run = session.get(ResearchRun, run_id)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Research run not found.")
+    return run
+
+
+def _runner(request: Request) -> ClaudeRunner:
+    return request.app.state.claude_runner
+
+
+@router.get("/agents", response_model=list[AgentOut])
+def list_agents() -> list[AgentOut]:
+    return [
+        AgentOut(
+            id=spec.id,
+            title=spec.title,
+            description=spec.description,
+            kind=AGENT_KIND.get(ResearchAgent(spec.id)) if spec.returns_prospects else None,
+            runs_research=spec.returns_prospects,
+        )
+        for spec in AGENTS.values()
+    ]
+
+
+@router.post("/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)
+def create_research_run(body: RunCreate, session: SessionDep, paths: PathsDep) -> RunOut:
+    request = RunRequest(
+        agent=body.agent,
+        mode=ResearchMode(body.mode),
+        count=body.count,
+        keywords=body.keywords,
+        countries=body.countries,
+        organizations=body.organizations,
+    )
+    try:
+        run = create_run(session, paths, request)
+    except TaskError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return _run_out(run)
+
+
+@router.get("/runs", response_model=list[RunOut])
+def list_runs(session: SessionDep, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> list[RunOut]:
+    runs = session.scalars(
+        sa.select(ResearchRun)
+        .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
+        .limit(limit)
+    )
+    return [_run_out(run) for run in runs]
+
+
+@router.get("/runs/{run_id}", response_model=RunOut)
+def get_run(run_id: int, session: SessionDep) -> RunOut:
+    return _run_out(_get_run(session, run_id), with_report=True)
+
+
+@router.get("/runs/{run_id}/prompt", response_model=PromptOut)
+def get_prompt(run_id: int, session: SessionDep, paths: PathsDep) -> PromptOut:
+    run = _get_run(session, run_id)
+    try:
+        task = run_task(run)
+    except TaskError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    mode = run.mode if run.mode != ResearchMode.ADAPTER else ResearchMode.MANUAL
+    return PromptOut(
+        prompt=render_prompt(task, mode),
+        task_file=run.task_file or f"tasks/{task.task_id}.json",
+        result_file=task.output.result_file,
+        exchange_root=str(paths.exchange_root),
+        cowork_instruction=cowork_instruction(task.task_id),
+    )
+
+
+@router.post("/runs/{run_id}/import", response_model=ImportOut)
+def import_pasted_result(run_id: int, body: ImportIn, session: SessionDep) -> ImportOut:
+    run = _get_run(session, run_id)
+    try:
+        data = parse_result_text(body.content)
+        summary = ResearchImporter(session).import_result(run, data)
+    except AlreadyImportedError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except ResultFileError as exc:
+        # The run stays open, so the user can fix the JSON and paste it again.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    session.refresh(run)
+    return ImportOut(run=_run_out(run, with_report=True), notes=summary.notes)
+
+
+@router.post("/import-folder", response_model=list[FolderImportOut])
+def import_results_folder(session: SessionDep, paths: PathsDep) -> list[FolderImportOut]:
+    return [
+        FolderImportOut.model_validate(outcome, from_attributes=True)
+        for outcome in import_pending_results(session, paths)
+    ]
+
+
+@router.post("/runs/{run_id}/claude", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)
+def start_claude_code(run_id: int, request: Request, session: SessionDep) -> RunOut:
+    _get_run(session, run_id)
+    try:
+        _runner(request).start(run_id)
+    except ClaudeRunnerError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.expire_all()
+    return _run_out(_get_run(session, run_id))
+
+
+@router.post("/runs/{run_id}/cancel", response_model=RunOut)
+def cancel_run(run_id: int, request: Request, session: SessionDep) -> RunOut:
+    run = _get_run(session, run_id)
+    if _runner(request).cancel(run_id):
+        return _run_out(run)
+    if run.status in (ResearchRunStatus.IMPORTED, ResearchRunStatus.RUNNING):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"A {run.status.value} run cannot be cancelled."
+        )
+    run.status = ResearchRunStatus.CANCELLED
+    session.commit()
+    return _run_out(run)
+
+
+@router.get("/settings", response_model=ResearchPreferences)
+def get_settings(paths: PathsDep) -> ResearchPreferences:
+    return load_preferences(paths)
+
+
+@router.put("/settings", response_model=ResearchPreferences)
+def update_settings(
+    body: ResearchPreferences, request: Request, paths: PathsDep
+) -> ResearchPreferences:
+    save_preferences(paths, body)
+    watcher = request.app.state.result_watcher
+    if body.watch_results:
+        watcher.start()
+    else:
+        watcher.stop()
+    return body
+
+
+@router.get("/summary", response_model=SummaryOut)
+def research_summary(request: Request, session: SessionDep) -> SummaryOut:
+    return prospect_queries.summary(session, _runner(request).active_run_id)
+
+
+@router.post("/demo", response_model=list[FolderImportOut], status_code=status.HTTP_201_CREATED)
+def load_demo(session: SessionDep, paths: PathsDep) -> list[FolderImportOut]:
+    try:
+        outcomes = demo.load_demo(session, paths)
+    except TaskError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return [FolderImportOut.model_validate(o, from_attributes=True) for o in outcomes]
+
+
+@router.delete("/demo")
+def remove_demo(
+    session: SessionDep,
+    paths: PathsDep,
+    confirm: Annotated[str, Query(pattern="^DELETE$")],
+) -> dict[str, int]:
+    del confirm
+    return {"removed": demo.remove_demo(session, paths)}

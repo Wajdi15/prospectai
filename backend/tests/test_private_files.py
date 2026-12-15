@@ -38,6 +38,12 @@ def test_onboarding_writes_only_outside_the_repository(
     client.put("/api/profile", json=FICTIONAL_ONBOARDING)
     client.post("/api/profile/complete-onboarding")
     client.post("/api/settings/backup")
+    # Phase 2: research tasks, the synthetic demo and a folder import.
+    assert client.post(
+        "/api/research/runs", json={"agent": "job_hunter", "mode": "cowork"}
+    ).is_success
+    assert client.post("/api/research/demo").is_success
+    client.post("/api/research/import-folder")
 
     assert _repo_snapshot(repo) == before
     created = {

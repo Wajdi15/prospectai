@@ -1,0 +1,389 @@
+"""Optional Claude Code runner (mode B).
+
+Runs the official `claude` CLI in print mode for one research run, only when the user
+clicks "Run", and only when the CLI is signed in with a Claude subscription. Limits:
+
+* tools: WebSearch and WebFetch only (no shell, no file access, no MCP servers);
+* permission mode dontAsk: anything not pre-approved is denied, nothing prompts;
+* a turn limit, a timeout, one run at a time and a daily cap (all configurable);
+* an empty temporary working directory, outside both ProspectAI folders;
+* billing-related environment variables removed, so it never falls back to API billing.
+
+The prompt goes to stdin, so no profile text ends up on a command line. The CLI's JSON
+output is read for `structured_output` or `result` only; the result is then validated and
+imported exactly like a file from Cowork or a manual chat.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, time
+from pathlib import Path
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+
+from prospectai.db.base import utcnow
+from prospectai.db.enums import ResearchMode, ResearchRunStatus
+from prospectai.db.models import ResearchRun
+from prospectai.logging_setup import redact
+from prospectai.paths import AppPaths
+from prospectai.schemas.research import ResearchResultDocument
+from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
+from prospectai.services.preferences import ResearchPreferences, load_preferences
+from prospectai.services.research_import import (
+    ResultFileError,
+    import_result_file,
+    mark_failed,
+    parse_result_text,
+)
+from prospectai.services.research_tasks import render_prompt, run_task
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_TOOLS = "WebSearch,WebFetch"
+DENIED_TOOLS = "WebFetch(domain:localhost),WebFetch(domain:127.0.0.1),mcp__*"
+# Documented flags. Optional ones are used only when `claude --help` lists them.
+OPTIONAL_FLAGS = ("--restricted", "--json-schema")
+REQUIRED_FLAGS = ("--print", "--output-format", "--tools", "--permission-mode")
+UNSUPPORTED_SCHEMA_KEYS = frozenset(
+    {
+        "minLength",
+        "maxLength",
+        "maxItems",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "pattern",
+        "default",
+    }
+)
+
+
+class ClaudeRunnerError(RuntimeError):
+    """The run cannot start, or Claude Code did not return a usable result."""
+
+
+def structured_output_schema() -> dict[str, Any]:
+    """A draft-07 version of the result schema without constraints Claude does not support.
+
+    Strict validation still happens locally after the run.
+    """
+
+    def simplify(node: Any) -> Any:
+        if isinstance(node, dict):
+            result = {}
+            for key, value in node.items():
+                if key in UNSUPPORTED_SCHEMA_KEYS:
+                    continue
+                if key == "minItems":
+                    value = min(int(value), 1)
+                if key == "$ref" and isinstance(value, str):
+                    value = value.replace("#/$defs/", "#/definitions/")
+                result["definitions" if key == "$defs" else key] = simplify(value)
+            return result
+        if isinstance(node, list):
+            return [simplify(item) for item in node]
+        return node
+
+    schema = simplify(ResearchResultDocument.model_json_schema())
+    return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
+
+
+def build_command(executable: str, preferences: ResearchPreferences, help_text: str) -> list[str]:
+    command = [
+        executable,
+        "--print",
+        "--output-format",
+        "json",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        ALLOWED_TOOLS,
+        "--allowedTools",
+        ALLOWED_TOOLS,
+        "--disallowedTools",
+        DENIED_TOOLS,
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--max-turns",
+        str(preferences.claude_max_turns),
+    ]
+    if "--restricted" in help_text:
+        command.append("--restricted")
+    if "--json-schema" in help_text:
+        command += ["--json-schema", json.dumps(structured_output_schema(), separators=(",", ":"))]
+    return command
+
+
+def extract_result(stdout: str) -> dict[str, Any]:
+    """Read the result from `claude --print --output-format json`."""
+    try:
+        data = json.loads(stdout)
+    except ValueError as exc:
+        raise ClaudeRunnerError("Claude Code did not return JSON output.") from exc
+    if isinstance(data, list):
+        data = next(
+            (m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {}
+        )
+    if not isinstance(data, dict):
+        raise ClaudeRunnerError("Unexpected output from Claude Code.")
+    logger.info(
+        "Claude Code finished: subtype=%s, turns=%s", data.get("subtype"), data.get("num_turns")
+    )
+    if data.get("is_error") or data.get("subtype") not in (None, "success"):
+        reason = str(data.get("subtype") or "error")
+        if reason == "error_max_turns":
+            raise ClaudeRunnerError(
+                f"Claude Code reached the turn limit ({data.get('num_turns')} turns) before "
+                "finishing. Raise the turn limit in Settings or ask for fewer items."
+            )
+        errors = data.get("errors")
+        detail = f": {redact(str(errors[0]))[:300]}" if isinstance(errors, list) and errors else ""
+        raise ClaudeRunnerError(f"Claude Code stopped ({reason}){detail}")
+    structured = data.get("structured_output")
+    if isinstance(structured, dict):
+        return structured
+    text = data.get("result")
+    if isinstance(text, str) and text.strip():
+        try:
+            return parse_result_text(text)
+        except ResultFileError as exc:
+            raise ClaudeRunnerError(str(exc)) from exc
+    raise ClaudeRunnerError("Claude Code returned no result.")
+
+
+@dataclass
+class _Active:
+    run_id: int
+    process: subprocess.Popen[str] | None = None
+    cancelled: bool = False
+
+
+class ClaudeRunner:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        paths: AppPaths,
+        detector: Callable[[], ClaudeCliStatus],
+        *,
+        which: Callable[[str], str | None] = shutil.which,
+        popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
+        help_text: Callable[[str], str] | None = None,
+        spawn: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self.session_factory = session_factory
+        self.paths = paths
+        self.detector = detector
+        self.which = which
+        self.popen = popen
+        self.help_text = help_text or _cli_help
+        self.spawn = spawn or _spawn_thread
+        self._lock = threading.Lock()
+        self._active: _Active | None = None
+
+    @property
+    def active_run_id(self) -> int | None:
+        active = self._active
+        return active.run_id if active else None
+
+    def start(self, run_id: int) -> None:
+        with self._lock:
+            if self._active is not None:
+                raise ClaudeRunnerError("Another Claude Code run is in progress.")
+            preferences = load_preferences(self.paths)
+            executable = self._check_cli()
+            help_text = self.help_text(executable)
+            missing = [flag for flag in REQUIRED_FLAGS if flag not in help_text]
+            if missing:
+                raise ClaudeRunnerError(
+                    "This Claude Code version lacks required options. Update Claude Code."
+                )
+            with self.session_factory() as session:
+                run = self._startable_run(session, run_id, preferences)
+                prompt = render_prompt(run_task(run), ResearchMode.CLAUDE_CODE)
+                run.status = ResearchRunStatus.RUNNING
+                run.started_at = utcnow()
+                run.finished_at = None
+                run.error_message = None
+                session.commit()
+                task_id = run.task_uuid or ""
+            command = build_command(executable, preferences, help_text)
+            self._active = _Active(run_id)
+        timeout = preferences.claude_timeout_minutes * 60
+        self.spawn(lambda: self._execute(run_id, task_id, command, prompt, timeout))
+
+    def cancel(self, run_id: int) -> bool:
+        active = self._active
+        if active is None or active.run_id != run_id:
+            return False
+        active.cancelled = True
+        if active.process is not None and active.process.poll() is None:
+            active.process.kill()
+        return True
+
+    # --- internals -----------------------------------------------------------------------
+
+    def _check_cli(self) -> str:
+        status = self.detector()
+        if not status.installed:
+            raise ClaudeRunnerError("Claude Code is not installed. Use Cowork or manual mode.")
+        if not status.logged_in or status.auth_method != "claude.ai":
+            raise ClaudeRunnerError(
+                "Claude Code must be signed in with a Claude subscription (run `claude` and "
+                "sign in). ProspectAI never uses API keys."
+            )
+        executable = resolve_executable(self.which)
+        if executable is None:
+            raise ClaudeRunnerError(
+                "Could not find the Claude Code program. On Windows, reinstall Claude Code "
+                "so that claude.exe is available."
+            )
+        return executable
+
+    def _startable_run(
+        self, session: Session, run_id: int, preferences: ResearchPreferences
+    ) -> ResearchRun:
+        run = session.get(ResearchRun, run_id)
+        if run is None:
+            raise ClaudeRunnerError("Research run not found.")
+        if run.status not in (ResearchRunStatus.EXPORTED, ResearchRunStatus.FAILED):
+            raise ClaudeRunnerError(f"A run with status '{run.status.value}' cannot be started.")
+        day_start = datetime.combine(utcnow().date(), time.min, tzinfo=UTC)
+        started_today = session.scalar(
+            sa.select(sa.func.count(ResearchRun.id)).where(
+                ResearchRun.mode == ResearchMode.CLAUDE_CODE,
+                ResearchRun.started_at >= day_start,
+            )
+        )
+        if (started_today or 0) >= preferences.claude_max_runs_per_day:
+            raise ClaudeRunnerError(
+                f"Daily limit of {preferences.claude_max_runs_per_day} Claude Code runs reached. "
+                "Change it in Settings, or use Cowork or manual mode."
+            )
+        run.mode = ResearchMode.CLAUDE_CODE
+        return run
+
+    def _execute(
+        self, run_id: int, task_id: str, command: list[str], prompt: str, timeout: int
+    ) -> None:
+        workdir = Path(tempfile.mkdtemp(prefix="prospectai-claude-"))
+        try:
+            stdout = self._run_process(command, prompt, timeout, workdir)
+            if stdout is None:
+                return
+            result = extract_result(stdout)
+            self._deliver(task_id, result)
+        except ClaudeRunnerError as exc:
+            self._fail(run_id, str(exc))
+        except Exception:
+            logger.exception("Claude Code run %s failed", run_id)
+            self._fail(run_id, "The Claude Code run failed unexpectedly; see the log file.")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+            with self._lock:
+                self._active = None
+
+    def _run_process(
+        self, command: list[str], prompt: str, timeout: int, workdir: Path
+    ) -> str | None:
+        active = self._active
+        if active is None:  # pragma: no cover - set by start()
+            raise ClaudeRunnerError("No active run.")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        process = self.popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=workdir,
+            env=child_environment(),
+            creationflags=flags,
+        )
+        active.process = process
+        try:
+            stdout, stderr = process.communicate(prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise ClaudeRunnerError(
+                f"Claude Code did not finish within {timeout // 60} minutes and was stopped."
+            ) from None
+        if active.cancelled:
+            self._set_status(active.run_id, ResearchRunStatus.CANCELLED, "Cancelled by the user.")
+            return None
+        if process.returncode != 0:
+            # The CLI reports errors such as error_max_turns as JSON on stdout.
+            if (stdout or "").lstrip().startswith(("{", "[")):
+                extract_result(stdout)  # raises with the CLI's own reason
+                return stdout
+            detail = redact((stderr or "").strip())[-300:]
+            raise ClaudeRunnerError(
+                f"Claude Code exited with code {process.returncode}."
+                + (f" {detail}" if detail else "")
+            )
+        return stdout
+
+    def _deliver(self, task_id: str, result: dict[str, Any]) -> None:
+        """Place the result in results/ (atomically) and import it like any other file."""
+        results = self.paths.results_dir
+        results.mkdir(parents=True, exist_ok=True)
+        target = results / f"{task_id}.json"
+        fd, tmp = tempfile.mkstemp(dir=results, prefix=".tmp-", suffix=".part")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(result, handle, ensure_ascii=False, indent=2)
+        Path(tmp).replace(target)
+        with self.session_factory() as session:
+            outcome = import_result_file(session, self.paths, target)
+        logger.info("Claude Code run imported: %s", outcome.status)
+
+    def _fail(self, run_id: int, message: str) -> None:
+        with self.session_factory() as session:
+            run = session.get(ResearchRun, run_id)
+            if run is not None and run.status == ResearchRunStatus.RUNNING:
+                mark_failed(session, run, message)
+
+    def _set_status(self, run_id: int, status: ResearchRunStatus, message: str) -> None:
+        with self.session_factory() as session:
+            run = session.get(ResearchRun, run_id)
+            if run is not None:
+                run.status = status
+                run.error_message = message
+                run.finished_at = utcnow()
+                session.commit()
+
+
+def _spawn_thread(target: Callable[[], None]) -> None:
+    threading.Thread(target=target, name="claude-code-run", daemon=True).start()
+
+
+def _cli_help(executable: str) -> str:
+    try:
+        completed = subprocess.run(
+            [executable, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            env=child_environment(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return completed.stdout or ""

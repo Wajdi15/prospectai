@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 TIMEOUT_SECONDS = 15
@@ -33,10 +34,43 @@ class ClaudeCliStatus:
         return asdict(self)
 
 
+# Variables that would switch Claude Code to pay-per-use API billing or another provider.
+BILLING_ENVIRONMENT = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+)
+NATIVE_BINARY = ("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+
+
 def child_environment() -> dict[str, str]:
     env = dict(os.environ)
-    env.pop("ANTHROPIC_API_KEY", None)
+    for name in BILLING_ENVIRONMENT:
+        env.pop(name, None)
     return env
+
+
+def resolve_executable(which: Callable[[str], str | None] = shutil.which) -> str | None:
+    """Path of the claude executable.
+
+    On Windows, npm installs a .cmd wrapper. Batch files are run through cmd.exe, which
+    parses arguments differently, so the native binary next to it is used instead.
+    """
+    found = which("claude")
+    if not found:
+        return None
+    path = Path(found)
+    if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat", ""):
+        native = path.parent.joinpath(*NATIVE_BINARY)
+        if native.is_file():
+            return str(native)
+        if path.suffix.lower() in (".cmd", ".bat"):
+            return None
+    return str(path)
 
 
 def detect_claude_cli(
@@ -44,7 +78,7 @@ def detect_claude_cli(
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> ClaudeCliStatus:
     api_key_set = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    executable = which("claude")
+    executable = resolve_executable(which)
     if not executable:
         return ClaudeCliStatus(
             installed=False,

@@ -34,9 +34,11 @@ def cmd_paths(args: argparse.Namespace) -> int:
 def cmd_init(args: argparse.Namespace) -> int:
     from prospectai.db.migrate import upgrade_to_head
     from prospectai.db.session import create_db_engine
+    from prospectai.services.exchange_files import install_exchange_files
 
     paths = resolve_paths(_settings(args))
     paths.ensure()
+    install_exchange_files(paths)
     engine = create_db_engine(paths.database_file)
     upgrade_to_head(engine)
     engine.dispose()

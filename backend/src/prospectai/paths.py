@@ -19,7 +19,7 @@ from prospectai.config import Settings
 APP_NAME = "ProspectAI"
 EXCHANGE_NAME = "ProspectAI-Exchange"
 DATA_SUBDIRS = ("db", "cv", "campaigns", "drafts", "reports", "backups", "logs", "config")
-EXCHANGE_SUBDIRS = ("tasks", "results", "archive")
+EXCHANGE_SUBDIRS = ("tasks", "results", "archive", "agents", "schemas")
 DATABASE_FILENAME = "prospectai.sqlite3"
 
 EXCHANGE_README = """# ProspectAI exchange folder
@@ -27,6 +27,9 @@ EXCHANGE_README = """# ProspectAI exchange folder
 ProspectAI writes research task files to `tasks/`.
 Claude (Cowork, Claude Code or a manual chat) writes JSON results to `results/`.
 Imported results are moved to `archive/`.
+
+Instructions for Claude are in `COWORK.md`, `CLAUDE.md` and `agents/`. The result format
+is in `schemas/`. ProspectAI rewrites those files when it starts.
 
 This folder contains only what is needed for research tasks. Your database, CV and
 private notes are stored in a separate folder that Claude is never given.
@@ -104,6 +107,14 @@ class AppPaths:
     @property
     def results_dir(self) -> Path:
         return self.exchange_root / "results"
+
+    @property
+    def archive_dir(self) -> Path:
+        return self.exchange_root / "archive"
+
+    @property
+    def preferences_file(self) -> Path:
+        return self.config_dir / "preferences.json"
 
     def ensure(self) -> None:
         """Create every directory. On POSIX systems they are readable by the owner only."""

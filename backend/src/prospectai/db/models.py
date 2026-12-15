@@ -214,6 +214,8 @@ class Opportunity(TimestampMixin, Base):
     # sha256 of kind + organization + title + country, used to catch the same opening
     # published under different URLs.
     fingerprint: Mapped[str] = mapped_column(sa.String(64), index=True)
+    # Stated requirements (work permit, language, residence), quoted from the source.
+    requirements_text: Mapped[str | None] = mapped_column(sa.Text)
     posted_at: Mapped[datetime | None]
     deadline_at: Mapped[datetime | None]
     first_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -237,6 +239,10 @@ class ResearchRun(TimestampMixin, Base):
         default=ResearchRunStatus.PENDING,
         index=True,
     )
+    # Random id shared with the task and result files.
+    task_uuid: Mapped[str | None] = mapped_column(sa.String(32), unique=True)
+    # The task as sent to Claude (minimal profile context only), kept to re-render prompts.
+    task_payload: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
     # File names relative to the exchange root, never absolute paths.
     task_file: Mapped[str | None] = mapped_column(sa.String(255))
     result_file: Mapped[str | None] = mapped_column(sa.String(255))
@@ -245,6 +251,9 @@ class ResearchRun(TimestampMixin, Base):
     duplicate_count: Mapped[int] = mapped_column(default=0)
     rejected_count: Mapped[int] = mapped_column(default=0)
     error_message: Mapped[str | None] = mapped_column(sa.Text)
+    # Per-item outcome of the last import: [{"index", "title", "outcome", "reason"}].
+    import_report: Mapped[list[dict[str, Any]] | None] = mapped_column(sa.JSON)
+    is_demo: Mapped[bool] = mapped_column(default=False)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
 
@@ -286,6 +295,8 @@ class Prospect(TimestampMixin, Base):
         enum_type(EligibilityStatus, "eligibility_status"), default=EligibilityStatus.UNKNOWN
     )
     eligibility_reasons: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    # Why the research agent thought this matches. Model output: shown as unverified.
+    agent_notes: Mapped[str | None] = mapped_column(sa.Text)
     notes: Mapped[str | None] = mapped_column(sa.Text)
     is_demo: Mapped[bool] = mapped_column(default=False)
 

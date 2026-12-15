@@ -8,6 +8,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from prospectai.config import Settings
 from prospectai.main import create_app
@@ -79,3 +80,17 @@ def make_pdf(text: str, pages: int = 1) -> bytes:
 @pytest.fixture
 def fictional_pdf() -> bytes:
     return make_pdf(FICTIONAL_CV_TEXT)
+
+
+@pytest.fixture
+def session(client: TestClient) -> Iterator[Session]:
+    with client.app.state.session_factory() as db_session:  # type: ignore[attr-defined]
+        yield db_session
+
+
+@pytest.fixture
+def onboarded(client: TestClient) -> TestClient:
+    from tests.research_data import onboard
+
+    onboard(client)
+    return client

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from prospectai import __version__
-from prospectai.api import meta, profile
+from prospectai.api import meta, profile, prospects, research
 from prospectai.api import settings as settings_api
 from prospectai.config import LOOPBACK_HOSTNAMES, Settings
 from prospectai.db.migrate import upgrade_to_head
@@ -22,6 +22,10 @@ from prospectai.logging_setup import configure_logging, shutdown_logging
 from prospectai.paths import AppPaths, resolve_paths, source_repo_root
 from prospectai.security import CLIENT_HEADER, RequestGuardMiddleware
 from prospectai.services.claude_cli import ClaudeCliStatus, detect_claude_cli
+from prospectai.services.claude_runner import ClaudeRunner
+from prospectai.services.exchange_files import install_exchange_files
+from prospectai.services.preferences import load_preferences
+from prospectai.services.result_watcher import ResultWatcher
 from prospectai.services.secrets import KeyringSecretStore, SecretStore
 
 logger = logging.getLogger("prospectai")
@@ -69,6 +73,7 @@ def create_app(
     settings = settings or Settings.from_env()
     paths = paths or resolve_paths(settings)
     paths.ensure()
+    install_exchange_files(paths)
     configure_logging(paths)
 
     engine = create_db_engine(paths.database_file)
@@ -77,7 +82,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info("ProspectAI %s started", __version__)
+        if load_preferences(paths).watch_results:
+            _app.state.result_watcher.start()
         yield
+        _app.state.result_watcher.stop()
         engine.dispose()
         shutdown_logging()
 
@@ -96,6 +104,12 @@ def create_app(
     app.state.secret_store = secret_store or KeyringSecretStore()
     app.state.claude_detector = claude_detector
     app.state.claude_status_cache = {}
+    app.state.claude_runner = ClaudeRunner(app.state.session_factory, paths, claude_detector)
+    app.state.result_watcher = ResultWatcher(
+        app.state.session_factory,
+        paths,
+        lambda: load_preferences(paths).watch_interval_seconds,
+    )
 
     # Added first = innermost. CORS is outermost so even rejections carry CORS headers
     # for allowed origins, which keeps errors readable in the UI.
@@ -116,6 +130,8 @@ def create_app(
     app.include_router(meta.router)
     app.include_router(profile.router)
     app.include_router(settings_api.router)
+    app.include_router(research.router)
+    app.include_router(prospects.router)
 
     dist = _frontend_dist(settings)
     if dist is not None:
