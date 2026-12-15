@@ -6,10 +6,16 @@ import { cn } from "@/lib/utils";
 import { Dashboard } from "@/pages/Dashboard";
 import { Onboarding } from "@/pages/Onboarding";
 import { ProfilePage } from "@/pages/Profile";
+import { ProspectDetailPage } from "@/pages/ProspectDetail";
+import { ProspectsPage } from "@/pages/Prospects";
+import { ResearchPage } from "@/pages/Research";
+import { ResearchRunPage } from "@/pages/ResearchRunPage";
 import { SettingsPage } from "@/pages/Settings";
 
 const NAV = [
   { to: "/", label: "Dashboard" },
+  { to: "/research", label: "Research" },
+  { to: "/prospects", label: "Prospects" },
   { to: "/profile", label: "Profile" },
   { to: "/settings", label: "Settings" },
 ];
@@ -33,7 +39,7 @@ function Shell({ profile, children }: { profile: Profile; children: React.ReactN
                 <li key={item.to}>
                   <NavLink
                     to={item.to}
-                    end
+                    end={item.to === "/"}
                     className={({ isActive }) =>
                       cn(
                         "rounded-md px-3 py-2 text-sm hover:bg-accent",
@@ -108,6 +114,10 @@ function AppRoutes() {
     <Shell profile={profile}>
       <Routes>
         <Route path="/" element={<Dashboard profile={profile} />} />
+        <Route path="/research" element={<ResearchPage profile={profile} />} />
+        <Route path="/research/:id" element={<ResearchRunPage />} />
+        <Route path="/prospects" element={<ProspectsPage />} />
+        <Route path="/prospects/:id" element={<ProspectDetailPage />} />
         <Route path="/profile" element={<ProfilePage profile={profile} onChange={reload} />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

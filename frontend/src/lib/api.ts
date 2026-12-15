@@ -99,6 +99,183 @@ export interface DataLocations {
   remote_processing_note: string;
 }
 
+export type ProspectKind = "job" | "client" | "research";
+export type RunStatus = "pending" | "exported" | "running" | "imported" | "failed" | "cancelled";
+export type ChannelType =
+  | "published_professional_email"
+  | "published_organizational_email"
+  | "verified_email"
+  | "unverified_email"
+  | "application_url"
+  | "business_phone";
+
+export interface AgentInfo {
+  id: string;
+  title: string;
+  description: string;
+  kind: ProspectKind | null;
+  runs_research: boolean;
+}
+
+export interface ItemReport {
+  index: number;
+  title: string | null;
+  outcome: "imported" | "duplicate" | "rejected";
+  reason: string | null;
+  prospect_id: number | null;
+  warnings: string[];
+}
+
+export interface ResearchRun {
+  id: number;
+  agent: string;
+  mode: string;
+  status: RunStatus;
+  campaign_id: number | null;
+  task_id: string | null;
+  task_file: string | null;
+  result_file: string | null;
+  requested_count: number;
+  imported_count: number;
+  duplicate_count: number;
+  rejected_count: number;
+  error_message: string | null;
+  is_demo: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  import_report: ItemReport[] | null;
+}
+
+export interface RunCreate {
+  agent: string;
+  mode: ClaudeMode;
+  count?: number;
+  keywords?: string[];
+  countries?: string[];
+  organizations?: string[];
+}
+
+export interface RunPrompt {
+  prompt: string;
+  task_file: string;
+  result_file: string;
+  exchange_root: string;
+  cowork_instruction: string;
+}
+
+export interface FolderImport {
+  file: string;
+  run_id: number | null;
+  status: "imported" | "failed" | "skipped";
+  message: string;
+  imported: number;
+  duplicates: number;
+  rejected: number;
+}
+
+export interface ResearchSettings {
+  watch_results: boolean;
+  watch_interval_seconds: number;
+  claude_timeout_minutes: number;
+  claude_max_turns: number;
+  claude_max_runs_per_day: number;
+}
+
+export interface KindCounts {
+  job: number;
+  client: number;
+  research: number;
+}
+
+export interface ResearchSummary {
+  today: KindCounts;
+  total: KindCounts;
+  demo_prospects: number;
+  runs_waiting: number;
+  claude_code_running: number | null;
+}
+
+export interface Evidence {
+  id: number;
+  source_url: string;
+  source_title: string | null;
+  source_type: string;
+  retrieved_at: string;
+  excerpt: string | null;
+  is_demo: boolean;
+}
+
+export interface Channel {
+  id: number;
+  type: ChannelType;
+  value: string;
+  source_url: string;
+  verified_at: string | null;
+  verification_method: string | null;
+  is_demo: boolean;
+  evidence: Evidence[];
+}
+
+export interface Contact {
+  id: number;
+  full_name: string;
+  role_title: string | null;
+  is_decision_maker: boolean;
+  profile_url: string | null;
+  is_demo: boolean;
+  channels: Channel[];
+  evidence: Evidence[];
+}
+
+export interface ProspectRow {
+  id: number;
+  kind: ProspectKind;
+  status: string;
+  title: string | null;
+  organization_name: string | null;
+  country: string | null;
+  remote_policy: string | null;
+  url: string | null;
+  evidence_count: number;
+  contact_count: number;
+  score_total: number | null;
+  eligibility_status: "unknown" | "eligible" | "ineligible";
+  research_run_id: number | null;
+  is_demo: boolean;
+  created_at: string;
+}
+
+export interface ProspectDetail extends ProspectRow {
+  summary: string | null;
+  location_text: string | null;
+  requirements_text: string | null;
+  posted_at: string | null;
+  deadline_at: string | null;
+  agent_notes: string | null;
+  organization: {
+    id: number;
+    name: string;
+    org_type: string;
+    country: string | null;
+    domain: string | null;
+    website_url: string | null;
+    description: string | null;
+    is_demo: boolean;
+  } | null;
+  evidence: Evidence[];
+  contacts: Contact[];
+  channels: Channel[];
+}
+
+export interface ProspectQuery {
+  kind?: ProspectKind | "";
+  q?: string;
+  include_demo?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -175,4 +352,36 @@ export const api = {
     request<void>(`/api/settings/providers/${encodeURIComponent(id)}/key`, json("PUT", { api_key: apiKey })),
   deleteProviderKey: (id: string) =>
     request<void>(`/api/settings/providers/${encodeURIComponent(id)}/key`, { method: "DELETE" }),
+
+  agents: () => request<AgentInfo[]>("/api/research/agents"),
+  createRun: (data: RunCreate) => request<ResearchRun>("/api/research/runs", json("POST", data)),
+  runs: () => request<ResearchRun[]>("/api/research/runs"),
+  run: (id: number) => request<ResearchRun>(`/api/research/runs/${id}`),
+  runPrompt: (id: number) => request<RunPrompt>(`/api/research/runs/${id}/prompt`),
+  importResult: (id: number, content: string) =>
+    request<{ run: ResearchRun; notes: string | null }>(
+      `/api/research/runs/${id}/import`,
+      json("POST", { content }),
+    ),
+  importFolder: () => request<FolderImport[]>("/api/research/import-folder", { method: "POST" }),
+  startClaude: (id: number) =>
+    request<ResearchRun>(`/api/research/runs/${id}/claude`, { method: "POST" }),
+  cancelRun: (id: number) =>
+    request<ResearchRun>(`/api/research/runs/${id}/cancel`, { method: "POST" }),
+  researchSettings: () => request<ResearchSettings>("/api/research/settings"),
+  updateResearchSettings: (data: ResearchSettings) =>
+    request<ResearchSettings>("/api/research/settings", json("PUT", data)),
+  summary: () => request<ResearchSummary>("/api/research/summary"),
+  loadDemo: () => request<FolderImport[]>("/api/research/demo", { method: "POST" }),
+  removeDemo: () =>
+    request<{ removed: number }>("/api/research/demo?confirm=DELETE", { method: "DELETE" }),
+  prospects: (query: ProspectQuery = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== "") params.set(key, String(value));
+    }
+    const suffix = params.size ? `?${params}` : "";
+    return request<{ items: ProspectRow[]; total: number }>(`/api/prospects${suffix}`);
+  },
+  prospect: (id: number) => request<ProspectDetail>(`/api/prospects/${id}`),
 };

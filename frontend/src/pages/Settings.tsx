@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type ClaudeCliStatus, type DataLocations } from "@/lib/api";
+import { ResearchSettingsCard } from "@/components/ResearchSettingsCard";
 import { ProvidersPanel } from "@/pages/Onboarding";
 
 export function SettingsPage() {
@@ -59,7 +60,7 @@ export function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Claude Code CLI</CardTitle>
-          <CardDescription>Optional. Used only in Claude Code mode (Phase 2).</CardDescription>
+          <CardDescription>Optional. Used only for research runs in Claude Code mode.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           {cli ? (
@@ -83,6 +84,8 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      <ResearchSettingsCard />
 
       <Card>
         <CardHeader>
