@@ -19,6 +19,7 @@ const baseRun: ResearchRun = {
   mode: "manual",
   status: "exported",
   campaign_id: 1,
+  campaign_name: "Jobs",
   task_id: "a".repeat(32),
   task_file: `tasks/${"a".repeat(32)}.json`,
   result_file: null,
@@ -36,6 +37,7 @@ const baseRun: ResearchRun = {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.spyOn(api, "campaigns").mockResolvedValue([]);
   vi.spyOn(api, "agents").mockResolvedValue([
     { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true },
     { id: "company_researcher", title: "Company Researcher", description: "Named orgs.", kind: "client", runs_research: true },

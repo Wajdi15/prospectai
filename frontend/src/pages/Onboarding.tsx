@@ -70,7 +70,7 @@ export const MODE_INFO: Record<ClaudeMode, { title: string; text: string }> = {
   },
 };
 
-const emptyDraft = (profile: Profile | null): ProfileUpdate => ({
+export const emptyDraft = (profile: Profile | null): ProfileUpdate => ({
   skills: profile?.skills ?? [],
   qualifications: profile?.qualifications ?? [],
   current_country: profile?.current_country ?? null,
@@ -238,7 +238,7 @@ export function Onboarding({ profile, onComplete }: OnboardingProps) {
   );
 }
 
-function CvStep({
+export function CvStep({
   cv,
   onUploaded,
   onError,
@@ -292,7 +292,7 @@ function CvStep({
   );
 }
 
-function SkillsStep({
+export function SkillsStep({
   skills,
   suggestions,
   onChange,
@@ -331,7 +331,7 @@ function SkillsStep({
   );
 }
 
-function QualificationsStep({
+export function QualificationsStep({
   draft,
   suggestions,
   kinds,
@@ -415,7 +415,7 @@ function QualificationsStep({
   );
 }
 
-function CountryStep({ value, options, onChange }: { value: string; options: Options | null; onChange: (code: string) => void }) {
+export function CountryStep({ value, options, onChange }: { value: string; options: Options | null; onChange: (code: string) => void }) {
   const id = useId();
   return (
     <div className="space-y-2">
@@ -434,7 +434,7 @@ function CountryStep({ value, options, onChange }: { value: string; options: Opt
   );
 }
 
-function TargetsStep({ draft, options, onChange }: { draft: ProfileUpdate; options: Options | null; onChange: (patch: ProfileUpdate) => void }) {
+export function TargetsStep({ draft, options, onChange }: { draft: ProfileUpdate; options: Options | null; onChange: (patch: ProfileUpdate) => void }) {
   const id = useId();
   const targets = draft.target_countries ?? [];
   const auth = draft.work_authorization ?? {};
@@ -494,7 +494,7 @@ function TargetsStep({ draft, options, onChange }: { draft: ProfileUpdate; optio
   );
 }
 
-function DailyStep({ draft, onChange }: { draft: ProfileUpdate; onChange: (patch: ProfileUpdate) => void }) {
+export function DailyStep({ draft, onChange }: { draft: ProfileUpdate; onChange: (patch: ProfileUpdate) => void }) {
   const targets = draft.daily_targets ?? { job: 15, client: 10, research: 5 };
   const fields = [
     ["job", "Job prospects"],
@@ -526,7 +526,7 @@ function DailyStep({ draft, onChange }: { draft: ProfileUpdate; onChange: (patch
   );
 }
 
-function ClaudeStep({ value, onChange }: { value: ClaudeMode; onChange: (mode: ClaudeMode) => void }) {
+export function ClaudeStep({ value, onChange }: { value: ClaudeMode; onChange: (mode: ClaudeMode) => void }) {
   const [cli, setCli] = useState<ClaudeCliStatus | null>(null);
   useEffect(() => {
     api.claudeCli().then(setCli).catch(() => setCli(null));

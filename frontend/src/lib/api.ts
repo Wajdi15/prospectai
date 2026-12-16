@@ -200,6 +200,7 @@ export interface ResearchRun {
   mode: string;
   status: RunStatus;
   campaign_id: number | null;
+  campaign_name: string | null;
   task_id: string | null;
   task_file: string | null;
   result_file: string | null;
@@ -222,6 +223,7 @@ export interface RunCreate {
   keywords?: string[];
   countries?: string[];
   organizations?: string[];
+  campaign_id?: number;
 }
 
 export interface RunPrompt {
@@ -298,31 +300,75 @@ export interface Contact {
   evidence: Evidence[];
 }
 
+export type ProspectStatus =
+  | "new"
+  | "reviewing"
+  | "shortlisted"
+  | "contacted"
+  | "applied"
+  | "interviewing"
+  | "offer"
+  | "rejected"
+  | "archived";
+export type RemotePolicy = "onsite" | "hybrid" | "remote" | "unknown";
+export type ProspectSort = "newest" | "score" | "deadline" | "posted" | "organization";
+
 export interface ProspectRow {
   id: number;
   kind: ProspectKind;
-  status: string;
+  status: ProspectStatus;
   title: string | null;
   organization_name: string | null;
   country: string | null;
-  remote_policy: string | null;
+  remote_policy: RemotePolicy | null;
   url: string | null;
+  source_name: string | null;
   evidence_count: number;
   contact_count: number;
   score_total: number | null;
   eligibility_status: "unknown" | "eligible" | "ineligible";
+  campaign_id: number;
+  campaign_name: string;
   research_run_id: number | null;
+  posted_at: string | null;
+  deadline_at: string | null;
   is_demo: boolean;
   created_at: string;
+}
+
+export interface ScoreCriterion {
+  key: ScoreKey;
+  label: string;
+  weight: number;
+  fraction: number;
+  points: number;
+  reasons: string[];
+}
+
+export interface Score {
+  total: number;
+  weights: Weights;
+  criteria: ScoreCriterion[];
+  scored_at: string;
+}
+
+export interface Activity {
+  id: number;
+  kind: string;
+  description: string | null;
+  occurred_at: string;
 }
 
 export interface ProspectDetail extends ProspectRow {
   summary: string | null;
   location_text: string | null;
   requirements_text: string | null;
-  posted_at: string | null;
-  deadline_at: string | null;
   agent_notes: string | null;
+  notes: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  score: Score | null;
+  activities: Activity[];
   organization: {
     id: number;
     name: string;
@@ -343,11 +389,136 @@ export interface ProspectDetail extends ProspectRow {
 }
 
 export interface ProspectQuery {
+  campaign_id?: number | "";
   kind?: ProspectKind | "";
+  status?: ProspectStatus[];
+  country?: string;
+  source?: string;
+  remote_policy?: RemotePolicy | "";
+  min_score?: number | "";
+  has_contact?: boolean | "";
   q?: string;
+  include_demo?: boolean;
+  sort?: ProspectSort;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ProspectFilterOptions {
+  countries: string[];
+  sources: string[];
+}
+
+export type ScoreKey = "fit" | "relevance" | "evidence" | "location" | "freshness";
+export type Weights = Record<ScoreKey, number>;
+export type CampaignKind = "job" | "client" | "research" | "mixed";
+export type CampaignStatus = "active" | "paused" | "archived";
+
+export interface ScoringCriterion {
+  key: ScoreKey;
+  label: string;
+  default_weight: number;
+}
+
+export interface Campaign {
+  id: number;
+  name: string;
+  kind: CampaignKind;
+  status: CampaignStatus;
+  daily_target: number;
+  target_countries: string[];
+  keywords: string[];
+  scoring_weights: Weights;
+  uses_default_weights: boolean;
+  is_demo: boolean;
+  created_at: string;
+  prospect_count: number;
+  new_today: number;
+  average_score: number | null;
+  by_status: Partial<Record<ProspectStatus, number>>;
+  run_count: number;
+  last_run_at: string | null;
+}
+
+export interface CampaignInput {
+  name?: string;
+  kind?: CampaignKind;
+  status?: CampaignStatus;
+  daily_target?: number;
+  target_countries?: string[];
+  keywords?: string[];
+  scoring_weights?: Weights | null;
+}
+
+export interface RunQuery {
+  campaign_id?: number | "";
+  status?: RunStatus[];
+  agent?: string;
   include_demo?: boolean;
   limit?: number;
   offset?: number;
+}
+
+export type SourceType =
+  | "official_website"
+  | "job_board_api"
+  | "company_registry"
+  | "research_database"
+  | "public_dataset"
+  | "web_search";
+
+export interface EvidenceRow extends Evidence {
+  research_run_id: number | null;
+  supports: {
+    kind: "opportunity" | "organization" | "contact" | "channel" | "none";
+    label: string;
+    prospect_id: number | null;
+  };
+}
+
+export interface EvidenceQuery {
+  q?: string;
+  source_type?: SourceType | "";
+  research_run_id?: number;
+  prospect_id?: number;
+  include_demo?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+/** Query string from an object. Empty values are left out; arrays repeat the key. */
+export function queryString(query: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) value.forEach((item) => params.append(key, String(item)));
+    else params.set(key, String(value));
+  }
+  return params.size ? `?${params}` : "";
+}
+
+/** Fetches a file with the required header and saves it through the browser. */
+export async function download(path: string): Promise<string> {
+  const response = await fetch(path, {
+    headers: { "X-ProspectAI-Request": "1" },
+    credentials: "omit",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined);
+    const detail = body && typeof body === "object" && "detail" in body ? body.detail : body;
+    throw new ApiError(response.status, messageFrom(detail, response.status), detail);
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "prospectai-export";
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return name;
 }
 
 export class ApiError extends Error {
@@ -466,7 +637,8 @@ export const api = {
 
   agents: () => request<AgentInfo[]>("/api/research/agents"),
   createRun: (data: RunCreate) => request<ResearchRun>("/api/research/runs", json("POST", data)),
-  runs: () => request<ResearchRun[]>("/api/research/runs"),
+  runs: (query: RunQuery = {}) =>
+    request<ResearchRun[]>(`/api/research/runs${queryString(query)}`),
   run: (id: number) => request<ResearchRun>(`/api/research/runs/${id}`),
   runPrompt: (id: number) => request<RunPrompt>(`/api/research/runs/${id}/prompt`),
   importResult: (id: number, content: string) =>
@@ -486,13 +658,30 @@ export const api = {
   loadDemo: () => request<FolderImport[]>("/api/research/demo", { method: "POST" }),
   removeDemo: () =>
     request<{ removed: number }>("/api/research/demo?confirm=DELETE", { method: "DELETE" }),
-  prospects: (query: ProspectQuery = {}) => {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined && value !== "") params.set(key, String(value));
-    }
-    const suffix = params.size ? `?${params}` : "";
-    return request<{ items: ProspectRow[]; total: number }>(`/api/prospects${suffix}`);
-  },
+  prospects: (query: ProspectQuery = {}) =>
+    request<{ items: ProspectRow[]; total: number }>(`/api/prospects${queryString(query)}`),
+  prospectFilters: () => request<ProspectFilterOptions>("/api/prospects/filters"),
   prospect: (id: number) => request<ProspectDetail>(`/api/prospects/${id}`),
+  updateProspect: (id: number, data: { status?: ProspectStatus; notes?: string }) =>
+    request<ProspectDetail>(`/api/prospects/${id}`, json("PATCH", data)),
+  bulkStatus: (ids: number[], status: ProspectStatus) =>
+    request<{ updated: number }>("/api/prospects/bulk-status", json("POST", { ids, status })),
+  exportProspects: (format: "csv" | "json", query: ProspectQuery = {}) => {
+    const { limit: _limit, offset: _offset, ...filters } = query;
+    return download(`/api/exports/prospects.${format}${queryString(filters)}`);
+  },
+
+  scoringCriteria: () => request<ScoringCriterion[]>("/api/campaigns/scoring"),
+  campaigns: () => request<Campaign[]>("/api/campaigns"),
+  campaign: (id: number) => request<Campaign>(`/api/campaigns/${id}`),
+  createCampaign: (data: CampaignInput) =>
+    request<Campaign>("/api/campaigns", json("POST", data)),
+  updateCampaign: (id: number, data: CampaignInput) =>
+    request<Campaign>(`/api/campaigns/${id}`, json("PATCH", data)),
+  deleteCampaign: (id: number) => request<void>(`/api/campaigns/${id}`, { method: "DELETE" }),
+  rescoreCampaign: (id: number) =>
+    request<{ scored: number }>(`/api/campaigns/${id}/rescore`, { method: "POST" }),
+
+  evidence: (query: EvidenceQuery = {}) =>
+    request<{ items: EvidenceRow[]; total: number }>(`/api/evidence${queryString(query)}`),
 };

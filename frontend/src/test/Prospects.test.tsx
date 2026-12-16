@@ -28,8 +28,11 @@ describe("Prospect detail", () => {
       country: "DE", remote_policy: "hybrid", url: "https://careers.northwind.example.com/jobs/1",
       evidence_count: 1, contact_count: 1, score_total: null, eligibility_status: "unknown",
       research_run_id: 1, is_demo: true, created_at: "2026-12-15T10:00:00Z",
+      source_name: "claude_manual", campaign_id: 1, campaign_name: "Jobs",
       summary: "Builds APIs.", location_text: "Berlin", requirements_text: '"EU work permit required."',
       posted_at: null, deadline_at: null, agent_notes: "Python matches.",
+      notes: null, first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:00:00Z",
+      score: null, activities: [],
       organization: {
         id: 1, name: "Northwind Example GmbH", org_type: "company", country: "DE",
         domain: "northwind.example.com", website_url: "https://northwind.example.com",
@@ -60,7 +63,7 @@ describe("Prospect detail", () => {
     // Demo data is never sent to a provider or fetched from the web.
     expect(screen.queryByRole("button", { name: /Check with/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Read contact pages" })).toBeNull();
-    expect(screen.getByText("Eligibility: unknown")).toBeInTheDocument();
+    expect(screen.getByText("Contact check: unknown")).toBeInTheDocument();
     expect(screen.getByText(/unverified\)/)).toBeInTheDocument();
     expect(screen.getByText("We are hiring.")).toBeInTheDocument();
   });
@@ -72,8 +75,10 @@ function realDetail(): ProspectDetail {
     country: "GB", remote_policy: "unknown", url: "https://www.cargoline.example.com/",
     evidence_count: 1, contact_count: 0, score_total: null, eligibility_status: "unknown",
     research_run_id: 2, is_demo: false, created_at: "2026-12-15T10:00:00Z",
+    source_name: "claude_manual", campaign_id: 2, campaign_name: "Clients",
     summary: null, location_text: null, requirements_text: null, posted_at: null, deadline_at: null,
-    agent_notes: null,
+    agent_notes: null, notes: null, first_seen_at: null, last_seen_at: null, score: null,
+    activities: [],
     organization: {
       id: 7, name: "Cargoline Example Ltd", org_type: "company", country: "GB",
       domain: "cargoline.example.com", website_url: "https://www.cargoline.example.com/",

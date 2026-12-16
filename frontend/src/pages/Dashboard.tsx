@@ -7,8 +7,11 @@ import { api, type Profile, type ResearchSummary } from "@/lib/api";
 import { MODE_INFO } from "@/pages/Onboarding";
 
 const ROADMAP = [
-  { phase: "Phase 4", text: "Campaigns, scoring with explanations, eligibility checks, filters and exports" },
-  { phase: "Phase 5", text: "Individual outreach drafts, application tracking and suppression lists" },
+  {
+    phase: "Phase 5",
+    text: "Individual outreach drafts, contact eligibility checks, application tracking and suppression lists",
+  },
+  { phase: "Phase 6", text: "End-to-end tests, installation tests on each system, and a release checklist" },
 ];
 
 export function Dashboard({ profile }: { profile: Profile }) {

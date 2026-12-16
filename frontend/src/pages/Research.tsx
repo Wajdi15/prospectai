@@ -9,6 +9,7 @@ import { Alert, Input, Label, Select } from "@/components/ui/form";
 import {
   api,
   type AgentInfo,
+  type Campaign,
   type ClaudeMode,
   type FolderImport,
   type Profile,
@@ -35,6 +36,8 @@ export function ResearchPage({ profile }: { profile: Profile }) {
   const [count, setCount] = useState("");
   const [keywords, setKeywords] = useState<string[]>([]);
   const [organizations, setOrganizations] = useState<string[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [campaignId, setCampaignId] = useState<number | "">("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,11 +50,17 @@ export function ResearchPage({ profile }: { profile: Profile }) {
 
   useEffect(() => {
     api.agents().then((all) => setAgents(all.filter((a) => a.runs_research)));
+    api.campaigns().then(setCampaigns).catch(() => setCampaigns([]));
     reload();
   }, []);
 
   const selected = agents.find((a) => a.id === agent);
   const needsOrganizations = agent === "company_researcher";
+  // Campaigns that can take this agent's prospects. Empty choice: the default campaign.
+  const usable = campaigns.filter(
+    (c) => c.status === "active" && (c.kind === "mixed" || c.kind === selected?.kind),
+  );
+  const campaign = usable.find((c) => c.id === campaignId);
 
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -74,6 +83,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
         count: count ? Number(count) : undefined,
         keywords,
         organizations: needsOrganizations ? organizations : [],
+        campaign_id: campaign?.id,
       });
       navigate(`/research/${run.id}`);
     });
@@ -99,13 +109,28 @@ export function ResearchPage({ profile }: { profile: Profile }) {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-4">
             <div className="space-y-2">
               <Label htmlFor="agent">Agent</Label>
               <Select id="agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.title}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="run-campaign">Campaign</Label>
+              <Select
+                id="run-campaign"
+                value={campaign?.id ?? ""}
+                onChange={(e) => setCampaignId(Number(e.target.value) || "")}
+              >
+                <option value="">Default for this type</option>
+                {usable.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
                   </option>
                 ))}
               </Select>
@@ -148,7 +173,11 @@ export function ResearchPage({ profile }: { profile: Profile }) {
             />
           )}
           <p className="text-xs text-muted-foreground">
-            Countries: {profile.target_countries.join(", ") || "none"} (from your profile).
+            {campaign && campaign.target_countries.length > 0
+              ? `Countries: ${campaign.target_countries.join(", ")} (from the campaign).`
+              : `Countries: ${profile.target_countries.join(", ") || "none"} (from your profile).`}
+            {campaign && campaign.keywords.length > 0 && keywords.length === 0 &&
+              ` Keywords: ${campaign.keywords.join(", ")} (from the campaign).`}
           </p>
           <Button
             onClick={create}

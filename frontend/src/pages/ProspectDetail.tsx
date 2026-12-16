@@ -5,17 +5,20 @@ import {
   DemoBadge,
   ExternalLink,
   formatDate,
+  formatDateTime,
   KIND_LABELS,
 } from "@/components/research";
+import { ScoreBadge, ScoreExplanation, STATUS_LABELS, STATUSES } from "@/components/prospects";
 import { OrganizationTools } from "@/components/OrganizationTools";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Alert, Badge } from "@/components/ui/form";
+import { Alert, Badge, Label, Select } from "@/components/ui/form";
 import {
   api,
   type Channel,
   type Evidence,
   type ProspectDetail as Detail,
+  type ProspectStatus,
   type VerificationStatus,
 } from "@/lib/api";
 
@@ -133,6 +136,73 @@ function ChannelList({ channels, onChanged }: { channels: Channel[]; onChanged: 
   );
 }
 
+function Workflow({ detail, onSaved }: { detail: Detail; onSaved: (detail: Detail) => void }) {
+  const [notes, setNotes] = useState(detail.notes ?? "");
+  const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  const save = async (data: { status?: ProspectStatus; notes?: string }, done: string) => {
+    try {
+      const updated = await api.updateProspect(detail.id, data);
+      onSaved(updated);
+      setMessage({ kind: "info", text: done });
+    } catch (e) {
+      setMessage({ kind: "error", text: (e as Error).message });
+    }
+  };
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div className="space-y-1">
+        <Label htmlFor="prospect-status">Status</Label>
+        <Select
+          id="prospect-status"
+          value={detail.status}
+          onChange={(e) => {
+            const status = e.target.value as ProspectStatus;
+            save({ status }, `Status set to ${STATUS_LABELS[status]}.`);
+          }}
+        >
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {STATUS_LABELS[s]}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="prospect-notes">Notes</Label>
+        <textarea
+          id="prospect-notes"
+          className="min-h-24 w-full rounded-md border border-input bg-card px-3 py-2 text-sm"
+          maxLength={4000}
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={notes === (detail.notes ?? "")}
+          onClick={() => save({ notes }, "Notes saved.")}
+        >
+          Save notes
+        </Button>
+      </div>
+      {message && <Alert variant={message.kind}>{message.text}</Alert>}
+      <div className="space-y-1">
+        <p className="font-medium">Timeline</p>
+        <ol className="space-y-1 text-muted-foreground">
+          {detail.activities.map((a) => (
+            <li key={a.id}>
+              {formatDateTime(a.occurred_at)} · {a.description ?? a.kind.replaceAll("_", " ")}
+            </li>
+          ))}
+          <li>{formatDateTime(detail.created_at)} · Added to {detail.campaign_name}</li>
+        </ol>
+      </div>
+    </div>
+  );
+}
+
 export function ProspectDetailPage() {
   const id = Number(useParams().id);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -162,10 +232,16 @@ export function ProspectDetailPage() {
           ← All prospects
         </Link>
         <h1 className="text-2xl font-semibold">{detail.title ?? `Prospect #${detail.id}`}</h1>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ScoreBadge score={detail.score_total} />
           <Badge variant="outline">{KIND_LABELS[detail.kind]}</Badge>
-          <Badge variant="outline">Status: {detail.status}</Badge>
-          <Badge variant="outline">Eligibility: {detail.eligibility_status}</Badge>
+          <Badge variant="outline">
+            Campaign:{" "}
+            <Link className="hover:underline" to={`/prospects?campaign=${detail.campaign_id}`}>
+              {detail.campaign_name}
+            </Link>
+          </Badge>
+          <Badge variant="outline">Contact check: {detail.eligibility_status}</Badge>
           {detail.is_demo && <DemoBadge />}
         </div>
         {detail.is_demo && (
@@ -173,6 +249,35 @@ export function ProspectDetailPage() {
             This is fictional demo data. The organizations, people and pages do not exist.
           </Alert>
         )}
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Your progress</CardTitle>
+            <CardDescription>
+              Private to you. Changing the status only records it: nothing is sent.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Workflow detail={detail} onSaved={setDetail} />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Score</CardTitle>
+            <CardDescription>How the {detail.score?.total ?? "—"} points add up.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {detail.score ? (
+              <ScoreExplanation score={detail.score} />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Not scored yet. Use “Recalculate scores” on the Campaigns page.
+              </p>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <Card>
@@ -200,6 +305,20 @@ export function ProspectDetailPage() {
             <dd>{formatDate(detail.posted_at)}</dd>
             <dt className="font-medium">Deadline</dt>
             <dd>{formatDate(detail.deadline_at)}</dd>
+            <dt className="font-medium">Source</dt>
+            <dd>
+              {detail.source_name?.replaceAll("_", " ") ?? "—"}
+              {detail.research_run_id && (
+                <>
+                  {" · "}
+                  <Link className="text-primary hover:underline" to={`/research/${detail.research_run_id}`}>
+                    research run #{detail.research_run_id}
+                  </Link>
+                </>
+              )}
+            </dd>
+            <dt className="font-medium">First seen</dt>
+            <dd>{formatDate(detail.first_seen_at)}</dd>
           </dl>
           {detail.summary && <p>{detail.summary}</p>}
           {detail.requirements_text && (
@@ -226,7 +345,12 @@ export function ProspectDetailPage() {
       <Card>
         <CardHeader>
           <CardTitle>Evidence</CardTitle>
-          <CardDescription>The pages this opportunity was found on.</CardDescription>
+          <CardDescription>
+            The pages this opportunity was found on.{" "}
+            <Link className="text-primary hover:underline" to={`/evidence?prospect=${detail.id}`}>
+              All evidence for this prospect
+            </Link>
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <EvidenceList items={detail.evidence} />

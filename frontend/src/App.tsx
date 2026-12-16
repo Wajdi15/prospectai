@@ -3,7 +3,10 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "re
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type Profile } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { CampaignsPage } from "@/pages/Campaigns";
 import { Dashboard } from "@/pages/Dashboard";
+import { EvidencePage } from "@/pages/Evidence";
+import { HistoryPage } from "@/pages/History";
 import { Onboarding } from "@/pages/Onboarding";
 import { ProfilePage } from "@/pages/Profile";
 import { ProspectDetailPage } from "@/pages/ProspectDetail";
@@ -15,7 +18,10 @@ import { SettingsPage } from "@/pages/Settings";
 const NAV = [
   { to: "/", label: "Dashboard" },
   { to: "/research", label: "Research" },
+  { to: "/campaigns", label: "Campaigns" },
   { to: "/prospects", label: "Prospects" },
+  { to: "/history", label: "History" },
+  { to: "/evidence", label: "Evidence" },
   { to: "/profile", label: "Profile" },
   { to: "/settings", label: "Settings" },
 ];
@@ -116,6 +122,9 @@ function AppRoutes() {
         <Route path="/" element={<Dashboard profile={profile} />} />
         <Route path="/research" element={<ResearchPage profile={profile} />} />
         <Route path="/research/:id" element={<ResearchRunPage />} />
+        <Route path="/campaigns" element={<CampaignsPage />} />
+        <Route path="/history" element={<HistoryPage />} />
+        <Route path="/evidence" element={<EvidencePage />} />
         <Route path="/prospects" element={<ProspectsPage />} />
         <Route path="/prospects/:id" element={<ProspectDetailPage />} />
         <Route path="/profile" element={<ProfilePage profile={profile} onChange={reload} />} />
