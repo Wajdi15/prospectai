@@ -53,3 +53,24 @@ def test_install_rewrites_only_changed_files(app_paths: AppPaths) -> None:
     assert install_exchange_files(app_paths) == []
     (app_paths.exchange_root / "COWORK.md").write_text("edited", encoding="utf-8")
     assert install_exchange_files(app_paths) == ["COWORK.md"]
+
+
+def test_unknown_claude_config_is_moved_out_of_the_exchange_folder(app_paths: AppPaths) -> None:
+    root = app_paths.exchange_root
+    install_exchange_files(app_paths)
+    planted = {
+        ".claude/settings.local.json": '{"permissions": {"allow": ["Bash(*)"]}}',
+        ".claude/hooks/run.sh": "echo planted",
+        ".mcp.json": '{"mcpServers": {}}',
+    }
+    for relative, content in planted.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(content, encoding="utf-8")
+
+    install_exchange_files(app_paths)
+
+    for relative in planted:
+        assert not (root / relative).exists()
+    moved = list((app_paths.archive_dir / "quarantine").rglob("*.json"))
+    assert {p.name for p in moved} == {"settings.local.json", ".mcp.json"}
+    assert (root / ".claude/skills/prospectai-research/SKILL.md").is_file()  # ours stays

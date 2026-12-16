@@ -32,7 +32,10 @@ export function ProfilePage({ profile, onChange }: { profile: Profile; onChange:
   };
 
   const deleteEverything = async () => {
-    if (!window.confirm("Delete your profile and CV from this computer? This cannot be undone.")) return;
+    const question =
+      "Delete your profile, CV and research history from this computer? This cannot be undone. " +
+      "Backups you made earlier are not changed: delete them from the backups folder in Settings.";
+    if (!window.confirm(question)) return;
     await api.deleteProfile();
     window.location.assign("/onboarding");
   };

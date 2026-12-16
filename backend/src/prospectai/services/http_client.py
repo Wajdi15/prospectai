@@ -9,12 +9,17 @@ Every request ProspectAI makes itself goes through `SafeHttpClient`:
   DNS answer cannot change between the check and the connection;
 * redirects are followed by hand (at most 5) and every target is checked again;
 * no proxies from the environment and no cookies are kept;
-* every response body has a size limit;
+* every response body has a size limit, and every exchange (connecting, sending, reading
+  the headers and the body) has an overall deadline on top of the per-read timeout;
+* bodies are decoded only with character sets that decode in linear time;
 * requests to the same host are spaced by a minimum interval.
 """
 
 from __future__ import annotations
 
+import codecs
+import contextlib
+import contextvars
 import functools
 import ipaddress
 import json
@@ -23,7 +28,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -41,12 +46,35 @@ ROBOTS_TOKEN = "ProspectAI"  # noqa: S105 - robots.txt product token, not a secr
 DEFAULT_MAX_BYTES = 2_000_000
 MAX_REDIRECTS = 5
 CONNECT_ATTEMPTS = 2
+# Seconds one exchange may take in total, however slowly the server drips its answer.
+TOTAL_TIMEOUT = 30.0
 
 logger = logging.getLogger(__name__)
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 ALLOWED_PORTS = {"http": 80, "https": 443}
+# Building or parsing a URL raises these for malformed or non-IDNA host names.
+URL_ERRORS = (httpx.InvalidURL, UnicodeError, ValueError)
 
 Resolver = Callable[[str, int], list[str]]
+
+# IPv6 ranges that embed or translate an IPv4 address. Older Python versions count some of
+# them as global, so they are handled here.
+NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")  # RFC 6052: the last 32 bits are IPv4
+BLOCKED_IPV6_NETWORKS = (
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # RFC 8215: local-use IPv4/IPv6 translation
+    ipaddress.IPv6Network("::/96"),  # deprecated IPv4-compatible addresses
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),  # RFC 2765 (SIIT): IPv4-translated addresses
+)
+
+# Character sets a response may be decoded with. Others (for example "punycode", whose
+# decoder is quadratic, or "idna", which rejects errors="replace") fall back to UTF-8.
+_SAFE_CHARSET_LABELS = (
+    "utf-8", "utf-16", "utf-16-le", "utf-16-be", "ascii", "latin-1",
+    *(f"iso-8859-{n}" for n in range(1, 17)),
+    *(f"windows-{n}" for n in range(1250, 1259)),
+    "shift_jis", "euc-jp", "euc-kr", "gb2312", "gbk", "gb18030", "big5", "koi8-r", "koi8-u",
+)  # fmt: skip
+MAX_CHARSET_LABEL = 40
 
 
 class HttpError(RuntimeError):
@@ -67,16 +95,22 @@ def is_public_address(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
-        mapped = ip.ipv4_mapped or ip.sixtofour
-        if mapped is not None:
-            ip = mapped
+        if any(ip in network for network in BLOCKED_IPV6_NETWORKS):
+            return False
+        if ip in NAT64_PREFIX:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFF_FFFF)
+        else:
+            mapped = ip.ipv4_mapped or ip.sixtofour
+            if mapped is not None:
+                ip = mapped
     return ip.is_global and not ip.is_multicast
 
 
 def system_resolver(host: str, port: int) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
+        # UnicodeError: the name cannot be IDNA-encoded (for example a label that is too long).
         raise HttpError(f"Could not resolve {host}.") from exc
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
@@ -86,18 +120,77 @@ def check_url(url: str, *, allow_http: bool = True) -> str:
     try:
         parts = urlsplit(url)
         port = parts.port
-    except ValueError as exc:
+        parsed = httpx.URL(url)
+        # Also check the host as httpx sends it (IDNA-encoded, so full-width dots become
+        # dots) and decoded again, which fails for malformed names like "xn--.example.org".
+        hosts = (parts.hostname, parsed.raw_host.decode("ascii"), parsed.host)
+    except URL_ERRORS as exc:
         raise BlockedUrlError("Not a valid URL.") from exc
     schemes = ("http", "https") if allow_http else ("https",)
     if parts.scheme not in schemes:
         raise BlockedUrlError(f"Only {' and '.join(schemes)} URLs are fetched.")
     if parts.username or parts.password:
         raise BlockedUrlError("URLs with credentials are not fetched.")
-    if not parts.hostname or not is_public_hostname(parts.hostname):
+    if not all(host and is_public_hostname(host) for host in hosts):
         raise BlockedUrlError("Only public host names are fetched.")
     if port is not None and port != ALLOWED_PORTS[parts.scheme]:
         raise BlockedUrlError("Only default ports are fetched.")
     return url
+
+
+_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "prospectai_http_deadline", default=None
+)
+
+
+@contextlib.contextmanager
+def request_deadline(seconds: float) -> Iterator[float]:
+    """Every socket operation in this block must finish within `seconds` in total."""
+    deadline = time.monotonic() + seconds
+    token = _DEADLINE.set(deadline)
+    try:
+        yield deadline
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _time_left(timeout: float | None, error: type[Exception]) -> float | None:
+    """The per-operation timeout, shortened to the time left before the deadline."""
+    deadline = _DEADLINE.get()
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise error("The request took too long.")
+    return left if timeout is None else min(timeout, left)
+
+
+class DeadlineStream(httpcore.NetworkStream):
+    """Wraps a connection so that no read or write can outlast the request deadline."""
+
+    def __init__(self, stream: httpcore.NetworkStream) -> None:
+        self._stream = stream
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _time_left(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, _time_left(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        left = _time_left(timeout, httpcore.ConnectTimeout)
+        return DeadlineStream(self._stream.start_tls(ssl_context, server_hostname, left))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
 
 
 class GuardedBackend(httpcore.SyncBackend):
@@ -117,7 +210,9 @@ class GuardedBackend(httpcore.SyncBackend):
         addresses = self.resolver(host, port)
         if not addresses or not all(is_public_address(a) for a in addresses):
             raise BlockedUrlError(f"{host} does not resolve to a public address.")
-        return super().connect_tcp(addresses[0], port, timeout, local_address, socket_options)
+        timeout = _time_left(timeout, httpcore.ConnectTimeout)
+        stream = super().connect_tcp(addresses[0], port, timeout, local_address, socket_options)
+        return DeadlineStream(stream)
 
 
 @functools.cache
@@ -160,6 +255,25 @@ class RateLimiter:
             self._sleep(start - now)
 
 
+def _codec_name(label: str) -> str | None:
+    try:
+        return codecs.lookup(label).name
+    except (LookupError, ValueError):
+        return None
+
+
+SAFE_CHARSETS = frozenset(
+    name for name in (_codec_name(label) for label in _SAFE_CHARSET_LABELS) if name
+)
+
+
+def safe_charset(label: str) -> str:
+    """The codec to decode a response with: the declared one if it is on the allowlist of
+    character sets that decode in linear time, otherwise UTF-8."""
+    name = _codec_name(label.strip()[:MAX_CHARSET_LABEL]) if label else None
+    return name if name in SAFE_CHARSETS else "utf-8"
+
+
 @dataclass(frozen=True)
 class FetchResult:
     url: str
@@ -183,8 +297,8 @@ class FetchResult:
             if key.lower() == "charset" and value:
                 charset = value.strip("\"'")
         try:
-            return self.content.decode(charset, errors="replace")
-        except LookupError:
+            return self.content.decode(safe_charset(charset), errors="replace")
+        except (LookupError, UnicodeError):
             return self.content.decode("utf-8", errors="replace")
 
     def json(self) -> Any:
@@ -202,9 +316,11 @@ class SafeHttpClient:
         resolver: Resolver = system_resolver,
         rate_limiter: RateLimiter | None = None,
         timeout: float = 15.0,
+        total_timeout: float = TOTAL_TIMEOUT,
         user_agent: str = USER_AGENT,
     ) -> None:
         self.rate_limiter = rate_limiter or RateLimiter()
+        self.total_timeout = total_timeout
         self._client = httpx.Client(
             transport=transport or GuardedTransport(resolver),
             timeout=httpx.Timeout(timeout, connect=5.0),
@@ -244,9 +360,13 @@ class SafeHttpClient:
             location = result.headers.get("location")
             if not follow_redirects or result.status_code not in REDIRECT_CODES or not location:
                 return result
-            target = str(httpx.URL(result.url).join(location))
+            try:
+                target = str(httpx.URL(result.url).join(location))
+                same_host = urlsplit(target).hostname == urlsplit(current).hostname
+            except URL_ERRORS as exc:
+                raise BlockedUrlError("The redirect target is not a valid URL.") from exc
             # Never send credentials to another host after a redirect.
-            if urlsplit(target).hostname != urlsplit(current).hostname:
+            if not same_host:
                 auth = None
                 headers = None
             current, current_params = target, None
@@ -316,31 +436,30 @@ class SafeHttpClient:
         max_bytes: int,
     ) -> FetchResult:
         try:
-            with self._client.stream(
+            request = self._client.build_request(
                 method,
                 url,
                 params=dict(params) if params else None,
                 json=dict(json_body) if json_body is not None else None,
                 headers=dict(headers) if headers else None,
-                auth=auth,
-            ) as response:
-                declared = response.headers.get("content-length", "")
-                if declared.isdigit() and int(declared) > max_bytes:
-                    raise ResponseTooLargeError(f"The response from {host} is too large.")
-                chunks: list[bytes] = []
-                size = 0
-                for chunk in response.iter_bytes():
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise ResponseTooLargeError(f"The response from {host} is too large.")
-                    chunks.append(chunk)
-                return FetchResult(
-                    url=str(response.url),
-                    status_code=response.status_code,
-                    headers=response.headers,
-                    content=b"".join(chunks),
-                    retrieved_at=utcnow(),
-                )
+            )
+        except URL_ERRORS as exc:
+            # The URL itself was checked by check_url; this is a parameter or a header.
+            raise HttpError(f"The request to {host} could not be prepared.") from exc
+        try:
+            with request_deadline(self.total_timeout) as deadline:
+                try:
+                    response = self._client.send(request, auth=auth, stream=True)
+                except URL_ERRORS as exc:
+                    # httpx parses the Location header of a redirect even when it does not
+                    # follow it, and raises these for a malformed or non-IDNA host name.
+                    raise BlockedUrlError(
+                        f"{host} answered with an address that is not valid."
+                    ) from exc
+                try:
+                    return self._read(response, host, max_bytes, deadline)
+                finally:
+                    response.close()
         except httpx.TimeoutException as exc:
             raise HttpError(f"{host} did not answer in time.") from exc
         except httpx.ConnectError:
@@ -349,3 +468,26 @@ class SafeHttpClient:
             raise HttpError(f"Could not reach {host}.") from exc
         finally:
             self._client.cookies.clear()
+
+    def _read(
+        self, response: httpx.Response, host: str, max_bytes: int, deadline: float
+    ) -> FetchResult:
+        declared = response.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit() and int(declared) > max_bytes:
+            raise ResponseTooLargeError(f"The response from {host} is too large.")
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in response.iter_bytes():
+            size += len(chunk)
+            if size > max_bytes:
+                raise ResponseTooLargeError(f"The response from {host} is too large.")
+            if time.monotonic() > deadline:
+                raise HttpError(f"{host} did not answer in time.")
+            chunks.append(chunk)
+        return FetchResult(
+            url=str(response.url),
+            status_code=response.status_code,
+            headers=response.headers,
+            content=b"".join(chunks),
+            retrieved_at=utcnow(),
+        )

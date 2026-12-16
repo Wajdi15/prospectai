@@ -4,6 +4,10 @@
 * The longest matching rule wins; on a tie `Allow` wins. `*` and `$` are supported.
 * 4xx responses mean "no rules"; 5xx responses and network errors mean "do not fetch".
 * Files are cached for 24 hours; only the first 500 KiB is parsed.
+* Patterns are matched without regular expressions, in time linear in the path length, and
+  the number and length of rules and the length of the path are capped. Caps only ever make
+  the rules stricter: over-long `Allow` rules are dropped, over-long `Disallow` rules are
+  shortened (which makes them match more), and over-long paths are not fetched.
 
 Python's `urllib.robotparser` applies the first matching rule instead of the longest one,
 so it is not used.
@@ -13,14 +17,19 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import re
+import math
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
-from prospectai.services.http_client import ROBOTS_TOKEN, HttpError, SafeHttpClient
+from prospectai.services.http_client import (
+    ROBOTS_TOKEN,
+    BlockedUrlError,
+    HttpError,
+    SafeHttpClient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +37,9 @@ MAX_ROBOTS_BYTES = 500 * 1024
 CACHE_SECONDS = 24 * 3600
 ERROR_CACHE_SECONDS = 600
 MAX_CRAWL_DELAY = 30.0
+MAX_RULES = 1000  # per group, and in total for the groups that apply
+MAX_RULE_CHARS = 512
+MAX_PATH_CHARS = 2048
 
 
 @dataclass
@@ -42,11 +54,49 @@ def _normalize_path(path: str) -> str:
     return unquote(path) or "/"
 
 
-def _pattern_regex(pattern: str) -> re.Pattern[str]:
+def _bounded_rule(allow: bool, pattern: str) -> tuple[bool, str] | None:
+    if len(pattern) <= MAX_RULE_CHARS:
+        return allow, pattern
+    if allow:
+        return None  # dropping an Allow rule can only make the rules stricter
+    # A shorter Disallow pattern matches every path the full one matches (and more), as
+    # long as it does not end in a "$" anchor or a cut-off %-escape.
+    cut = pattern[:MAX_RULE_CHARS]
+    while cut and (cut.endswith("$") or "%" in cut[-2:]):
+        cut = cut[:-1]
+    return (False, cut) if cut else None
+
+
+def _pattern_matches(pattern: str, target: str) -> bool:
+    """RFC 9309 matching: `*` matches any characters, a final `$` anchors the end.
+
+    Segments between wildcards are found left to right with str.find, which takes linear
+    time; a regular expression with several `.*` can backtrack for minutes.
+    """
     anchored = pattern.endswith("$")
-    body = pattern[:-1] if anchored else pattern
-    regex = ".*".join(re.escape(part) for part in _normalize_path(body).split("*"))
-    return re.compile(regex + ("$" if anchored else ""))
+    first, *rest = _normalize_path(pattern[:-1] if anchored else pattern).split("*")
+    if not target.startswith(first):
+        return False
+    if not rest:
+        return target == first if anchored else True
+    *middle, last = rest
+    position = len(first)
+    for segment in middle:
+        if segment:  # repeated `*` leave empty segments
+            found = target.find(segment, position)
+            if found < 0:
+                return False
+            position = found + len(segment)
+    if anchored:
+        return target.endswith(last) and len(target) - len(last) >= position
+    return target.find(last, position) >= 0
+
+
+def _split(url: str) -> SplitResult:
+    try:
+        return urlsplit(url)
+    except ValueError as exc:
+        raise BlockedUrlError("Not a valid URL.") from exc
 
 
 @dataclass
@@ -62,12 +112,14 @@ class RobotsRules:
             return False
         if path_and_query.split("?", 1)[0] == "/robots.txt":
             return True
+        if len(path_and_query) > MAX_PATH_CHARS:
+            return False  # too long to match safely; contact pages never have such paths
         target = _normalize_path(path_and_query)
         best: tuple[int, bool] | None = None
         for allow, pattern in self.rules:
             if not pattern:
                 continue
-            if _pattern_regex(pattern).match(target):
+            if _pattern_matches(pattern, target):
                 candidate = (len(pattern), allow)
                 if best is None or candidate > best:
                     best = candidate
@@ -91,18 +143,23 @@ def parse_robots(text: str, token: str = ROBOTS_TOKEN) -> RobotsRules:
             current.agents.append(value.lower())
             in_agents = True
         elif current is not None and key in ("allow", "disallow"):
-            current.rules.append((key == "allow", value))
+            rule = _bounded_rule(key == "allow", value)
+            if rule is not None and len(current.rules) < MAX_RULES:
+                current.rules.append(rule)
             in_agents = False
         elif current is not None and key == "crawl-delay":
             with contextlib.suppress(ValueError):
-                current.crawl_delay = min(float(value), MAX_CRAWL_DELAY)
+                delay = float(value)
+                # "nan" or a negative delay would switch the spacing between requests off.
+                if not math.isnan(delay) and delay >= 0:
+                    current.crawl_delay = min(delay, MAX_CRAWL_DELAY)
             in_agents = False
 
     token = token.lower()
     matching = [g for g in groups if any(a.split("/", 1)[0] == token for a in g.agents)]
     if not matching:
         matching = [g for g in groups if "*" in g.agents]
-    rules = [rule for g in matching for rule in g.rules]
+    rules = [rule for g in matching for rule in g.rules][:MAX_RULES]
     delays = [g.crawl_delay for g in matching if g.crawl_delay is not None]
     return RobotsRules(rules=rules, crawl_delay=max(delays) if delays else None)
 
@@ -115,7 +172,7 @@ class RobotsCache:
         self._lock = threading.Lock()
 
     def rules_for(self, url: str) -> RobotsRules:
-        parts = urlsplit(url)
+        parts = _split(url)
         origin = f"{parts.scheme}://{parts.netloc}".lower()
         now = self._clock()
         with self._lock:
@@ -128,7 +185,7 @@ class RobotsCache:
         return rules
 
     def allowed(self, url: str) -> bool:
-        parts = urlsplit(url)
+        parts = _split(url)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query

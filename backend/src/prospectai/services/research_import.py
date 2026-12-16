@@ -105,15 +105,16 @@ def parse_result_text(text: str) -> dict[str, Any]:
         raise ResultFileError(f"The result is larger than {MAX_RESULT_BYTES // 1024} KB.")
     text = text.strip().lstrip("﻿")
     candidates = [text]
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
-    if fenced:
-        candidates.append(fenced.group(1))
+    # Plain string searches only: a regex over untrusted text can take quadratic time.
+    fence = text.find("```")
+    if fence != -1 and (end := text.rfind("```")) > fence:
+        candidates.append(text[fence + 3 : end].strip().removeprefix("json"))
     if "{" in text and "}" in text:
         candidates.append(text[text.index("{") : text.rindex("}") + 1])
     for candidate in candidates:
         try:
             data = json.loads(candidate)
-        except ValueError:
+        except (ValueError, RecursionError):  # deeply nested input raises RecursionError
             continue
         if isinstance(data, dict):
             return data
@@ -522,9 +523,11 @@ def _import_result_file(session: Session, paths: AppPaths, file: Path) -> Folder
         _archive(paths, file, "failed")
         return FolderImport(file.name, None, "failed", "No research run has this task id.")
     try:
-        if file.stat().st_size > MAX_RESULT_BYTES:
+        with file.open("rb") as handle:  # never read more than the limit
+            raw = handle.read(MAX_RESULT_BYTES + 1)
+        if len(raw) > MAX_RESULT_BYTES:
             raise ResultFileError("The result file is too large.")
-        data = parse_result_text(file.read_text(encoding="utf-8", errors="replace"))
+        data = parse_result_text(raw.decode("utf-8", errors="replace"))
         summary = ResearchImporter(session).import_result(run, data)
     except AlreadyImportedError as exc:
         _archive(paths, file, "failed")

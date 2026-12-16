@@ -21,19 +21,19 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
 from pathlib import Path
 from typing import Any
 
-import sqlalchemy as sa
+import platformdirs
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ResearchMode, ResearchRunStatus
+from prospectai.db.enums import QuotaPeriod, ResearchMode, ResearchRunStatus
 from prospectai.db.models import ResearchRun
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
@@ -47,11 +47,28 @@ from prospectai.services.research_import import (
     parse_result_text,
 )
 from prospectai.services.research_tasks import render_prompt, run_task
+from prospectai.services.sources.quota import QuotaGuard
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_TOOLS = "WebSearch,WebFetch"
-DENIED_TOOLS = "WebFetch(domain:localhost),WebFetch(domain:127.0.0.1),mcp__*"
+# Local and cloud-metadata hosts. Permission rules match host names, not address ranges,
+# so private IP ranges cannot be listed here; see SECURITY.md.
+DENIED_HOSTS = (
+    "localhost",
+    "*.localhost",
+    "127.0.0.1",
+    "[::1]",
+    "0.0.0.0",  # noqa: S104 - a host to deny, not a bind address
+    "169.254.169.254",
+    "metadata.google.internal",
+    "*.internal",
+    "*.local",
+    "*.home.arpa",
+)
+DENIED_TOOLS = ",".join([*(f"WebFetch(domain:{h})" for h in DENIED_HOSTS), "mcp__*"])
+# Every start counts against the daily cap, including restarts of a failed run.
+USAGE_ID = "claude_code"
 # Documented flags. Optional ones are used only when `claude --help` lists them.
 OPTIONAL_FLAGS = ("--restricted", "--json-schema")
 REQUIRED_FLAGS = ("--print", "--output-format", "--tools", "--permission-mode")
@@ -69,6 +86,24 @@ UNSUPPORTED_SCHEMA_KEYS = frozenset(
         "default",
     }
 )
+
+
+def private_temp_root() -> Path | None:
+    """Parent folder for run working directories; None means the system temp folder.
+
+    The working directory is never inside the data root, so Claude cannot reach the
+    database or CV. Claude Code also reads CLAUDE.md files from parent folders, so the
+    parent must not be writable by other users: the system temp folder is per-user on
+    Windows and macOS, but /tmp is shared on Linux.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and Path(runtime).is_dir():
+        return Path(runtime)
+    root = Path(platformdirs.user_cache_dir("ProspectAI-Claude", appauthor=False))
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return root
 
 
 class ClaudeRunnerError(RuntimeError):
@@ -263,25 +298,21 @@ class ClaudeRunner:
             raise ClaudeRunnerError("This run came from a public source, not from Claude.")
         if run.status not in (ResearchRunStatus.EXPORTED, ResearchRunStatus.FAILED):
             raise ClaudeRunnerError(f"A run with status '{run.status.value}' cannot be started.")
-        day_start = datetime.combine(utcnow().date(), time.min, tzinfo=UTC)
-        started_today = session.scalar(
-            sa.select(sa.func.count(ResearchRun.id)).where(
-                ResearchRun.mode == ResearchMode.CLAUDE_CODE,
-                ResearchRun.started_at >= day_start,
-            )
-        )
-        if (started_today or 0) >= preferences.claude_max_runs_per_day:
+        usage = QuotaGuard(session, USAGE_ID, QuotaPeriod.DAY).usage()
+        if usage.request_count >= preferences.claude_max_runs_per_day:
             raise ClaudeRunnerError(
                 f"Daily limit of {preferences.claude_max_runs_per_day} Claude Code runs reached. "
                 "Change it in Settings, or use Cowork or manual mode."
             )
+        usage.request_count += 1
+        usage.last_request_at = utcnow()
         run.mode = ResearchMode.CLAUDE_CODE
         return run
 
     def _execute(
         self, run_id: int, task_id: str, command: list[str], prompt: str, timeout: int
     ) -> None:
-        workdir = Path(tempfile.mkdtemp(prefix="prospectai-claude-"))
+        workdir = Path(tempfile.mkdtemp(prefix="prospectai-claude-", dir=private_temp_root()))
         try:
             stdout = self._run_process(command, prompt, timeout, workdir)
             if stdout is None:

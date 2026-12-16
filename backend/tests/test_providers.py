@@ -261,3 +261,49 @@ def test_demo_and_non_email_channels_are_never_sent(
         response = onboarded.post(f"/api/channels/{channel_id}/verify", json={"provider": "hunter"})
         assert response.status_code == 422
     assert session.get(Organization, org) is not None
+
+
+def test_hunter_never_searches_when_the_balance_is_unknown(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    account = hunter_account(0)
+    for bucket in account["data"]["requests"].values():
+        del bucket["remaining"], bucket["available"]
+    fake_web.add(f"{HUNTER}/account", json_body=account)
+    fake_web.add(f"{HUNTER}/domain-search", json_body=DOMAIN_SEARCH)
+    enable(onboarded, "hunter", api_key=FAKE_KEY)
+    org = add_organization(session)
+    response = onboarded.post(f"/api/organizations/{org}/hunter")
+    assert response.status_code == 422 and "remaining allowance" in response.json()["detail"]
+    assert not any(r.url.path.endswith("/domain-search") for r in fake_web.requests)
+
+
+def test_hunter_balance_falls_back_to_available_minus_used() -> None:
+    from prospectai.services.sources.hunter import _remaining
+
+    assert _remaining({"used": 20, "available": 25}) == 5
+    assert _remaining({"used": 1, "available": 25, "remaining": 3}) == 3
+    assert _remaining({"used": 1}) is None
+
+
+def test_balance_check_and_call_hold_the_provider_lock(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, monkeypatch
+) -> None:
+    from prospectai.services import contact_intel
+    from prospectai.services.sources.hunter import HunterClient, Verification
+
+    held = []
+
+    def fake_verify(self: HunterClient, address: str) -> Verification:
+        held.append(contact_intel.PAID_CALL_LOCKS["hunter"].locked())
+        return Verification(VerificationStatus.RISKY, "Hunter", "accept all")
+
+    monkeypatch.setattr(HunterClient, "verify", fake_verify)
+    fake_web.add(f"{HUNTER}/account", json_body=hunter_account(10))
+    enable(onboarded, "hunter", api_key=FAKE_KEY)
+    org = add_organization(session)
+    channel_id = add_channel(session, org, "jordan.sample@acme.example.com")
+    response = onboarded.post(f"/api/channels/{channel_id}/verify", json={"provider": "hunter"})
+    assert response.status_code == 200
+    assert held == [True]
+    assert not contact_intel.PAID_CALL_LOCKS["hunter"].locked()

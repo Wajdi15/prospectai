@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import socket
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import httpcore
 import httpx
 import pytest
 
 from prospectai.services.http_client import (
     BlockedUrlError,
+    DeadlineStream,
+    FetchResult,
     GuardedBackend,
     HttpError,
     RateLimiter,
@@ -14,6 +23,8 @@ from prospectai.services.http_client import (
     SafeHttpClient,
     check_url,
     is_public_address,
+    request_deadline,
+    system_resolver,
 )
 from prospectai.services.robots import RobotsCache, parse_robots
 from tests.conftest import FakeWeb
@@ -208,3 +219,157 @@ def test_mock_transport_is_used_without_network() -> None:
         rate_limiter=RateLimiter(sleep=lambda _s: None),
     )
     assert client.get("https://anything.example.com/").status_code == 204
+
+
+# --- audit regressions ---------------------------------------------------------------------
+
+
+# "example" and "." in full-width form (U+FF45..., U+FF0E), built here to keep the source ASCII.
+FULL_WIDTH_EXAMPLE = "".join(chr(ord(c) + 0xFEE0) for c in "example")
+FULL_WIDTH_DOT = chr(0xFF0E)
+
+
+def mock_client(handler: Any, **kwargs: Any) -> SafeHttpClient:
+    return SafeHttpClient(
+        transport=httpx.MockTransport(handler),
+        rate_limiter=RateLimiter(sleep=lambda _s: None),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::a9fe:a9fe",  # NAT64 of 169.254.169.254
+        "64:ff9b::7f00:1",  # NAT64 of 127.0.0.1
+        "64:ff9b::a00:1",  # NAT64 of 10.0.0.1
+        "64:ff9b:1::5db8:d70e",  # local-use translation prefix, even with a public IPv4
+        "::7f00:1",  # IPv4-compatible 127.0.0.1
+        "::5db8:d70e",  # IPv4-compatible addresses are deprecated: always refused
+        "::ffff:0:7f00:1",  # SIIT IPv4-translated 127.0.0.1
+        "::ffff:0:5db8:d70e",
+    ],
+)
+def test_ipv6_translation_prefixes_are_not_public(address: str) -> None:
+    assert not is_public_address(address)
+
+
+def test_nat64_of_a_public_ipv4_address_is_public() -> None:
+    assert is_public_address("64:ff9b::5db8:d70e")  # NAT64 of 93.184.215.14
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://xn--.example.org/",  # malformed A-label: IDNAError inside httpx
+        f"https://{FULL_WIDTH_EXAMPLE}.org/",  # full-width letters
+        f"https://127.0.0.1{FULL_WIDTH_DOT}/",  # a full-width dot: httpx sends "127.0.0.1."
+        "https://[::1/",
+    ],
+)
+def test_malformed_host_names_are_blocked(url: str) -> None:
+    with pytest.raises(BlockedUrlError):
+        check_url(url)
+    with pytest.raises(BlockedUrlError):
+        mock_client(lambda request: httpx.Response(200)).get(url)
+
+
+@pytest.mark.parametrize("follow", [True, False])
+def test_malformed_redirect_target_is_an_http_error(follow: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/idna":
+            return httpx.Response(302, headers={"location": "https://xn--.example.org/"})
+        full_width = f"https://{FULL_WIDTH_EXAMPLE}.org/".encode()
+        return httpx.Response(302, headers=[(b"location", full_width)])
+
+    client = mock_client(handler)
+    with pytest.raises(BlockedUrlError):
+        client.get("https://www.example.com/idna", follow_redirects=follow)
+    with pytest.raises(HttpError):
+        client.get("https://www.example.com/wide", follow_redirects=follow)
+
+
+def test_resolver_errors_are_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise UnicodeError("label too long")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    with pytest.raises(HttpError):
+        system_resolver("a" * 64 + ".example.com", 443)
+
+
+def test_odd_content_length_is_ignored() -> None:
+    # "²".isdigit() is True, but int("²") raises ValueError.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"),
+                              headers=[(b"content-length", "²".encode("latin-1"))])  # fmt: skip
+
+    assert mock_client(handler).get("https://www.example.com/").content == b"ok"
+
+
+def fetched(content: bytes, content_type: str) -> FetchResult:
+    headers = httpx.Headers({"content-type": content_type})
+    return FetchResult("https://www.example.com/", 200, headers, content, datetime.now(UTC))
+
+
+def test_only_safe_charsets_are_used_for_decoding() -> None:
+    assert fetched("é".encode(), "text/html; charset=idna").text() == "é"
+    assert fetched(b"caf\xe9", "text/html; charset=ISO-8859-1").text() == "café"
+    assert fetched(b"\x80", 'text/html; charset="windows-1252"').text() == "€"
+    assert fetched("日本".encode("shift_jis"), "text/html; charset=Shift_JIS").text() == "日本"
+    assert fetched(b"ok", "text/html; charset=no-such-charset").text() == "ok"
+    # Python's punycode decoder is quadratic: this took about 30 seconds.
+    hostile = b"x" * 400_000 + b"-" + b"a" * 400_000
+    start = time.perf_counter()
+    text = fetched(hostile, "text/html; charset=punycode").text()
+    assert time.perf_counter() - start < 2
+    assert text.startswith("xxx")
+
+
+class SlowBody(httpx.SyncByteStream):
+    def __iter__(self) -> Iterator[bytes]:
+        for _ in range(200):  # 10 seconds in all
+            time.sleep(0.05)
+            yield b"x"
+
+
+def test_overall_deadline_stops_a_slow_body() -> None:
+    client = mock_client(lambda request: httpx.Response(200, stream=SlowBody()),
+                         total_timeout=0.3)  # fmt: skip
+    start = time.perf_counter()
+    with pytest.raises(HttpError, match="did not answer in time"):
+        client.get("https://slow.example.com/")
+    assert time.perf_counter() - start < 2
+
+
+class RecordingStream(httpcore.NetworkStream):
+    def __init__(self) -> None:
+        self.timeouts: list[float | None] = []
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        self.timeouts.append(timeout)
+        return b""
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self.timeouts.append(timeout)
+
+    def start_tls(self, *args: Any, **kwargs: Any) -> httpcore.NetworkStream:
+        return self
+
+
+def test_deadline_shortens_and_ends_socket_operations() -> None:
+    inner = RecordingStream()
+    stream = DeadlineStream(inner)
+    stream.read(10, timeout=15.0)
+    assert inner.timeouts == [15.0]  # no deadline set: unchanged
+    with request_deadline(5.0):
+        stream.read(10, timeout=15.0)
+        stream.write(b"x", timeout=None)
+    assert all(t is not None and t <= 5.0 for t in inner.timeouts[1:])
+    with request_deadline(-1.0):
+        with pytest.raises(httpcore.ReadTimeout):
+            stream.read(10, timeout=15.0)
+        with pytest.raises(httpcore.WriteTimeout):
+            stream.write(b"x", timeout=15.0)
+        with pytest.raises(httpcore.ConnectTimeout):
+            stream.start_tls(None)  # type: ignore[arg-type]

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from prospectai.paths import AppPaths
+
 FICTIONAL_ONBOARDING = {
     "display_name": "Alex Example",
     "headline": "Backend engineer",
@@ -115,3 +117,30 @@ def test_options_endpoint(client: TestClient) -> None:
     assert names.index("Åland Islands") < names.index("Albania")
     assert options["claude_modes"] == ["cowork", "claude_code", "manual"]
     assert "unknown" in options["work_authorization"]
+
+
+def test_delete_profile_removes_runs_task_files_and_leaves_no_copy(
+    client: TestClient, app_paths: AppPaths
+) -> None:
+    from tests.research_data import new_run, onboard
+
+    marker = "Zorblaxian Quantum Gardening"  # a fictional skill no other test uses
+    onboard(client)
+    cv = client.post("/api/profile/cv", files={"file": ("cv.txt", marker.encode(), "text/plain")})
+    assert cv.status_code == 201
+    assert client.put("/api/profile", json={"headline": marker}).status_code == 200
+    run = new_run(client)
+    task_files = list(app_paths.tasks_dir.glob(f"{run['task_id']}*"))
+    assert task_files
+
+    database = app_paths.database_file
+    files = (database, database.with_name(database.name + "-wal"))
+
+    def stored_copies() -> int:
+        return sum(f.read_bytes().count(marker.encode()) for f in files if f.exists())
+
+    assert stored_copies() > 0
+    assert client.delete("/api/profile", params={"confirm": "DELETE"}).status_code == 204
+    assert client.get("/api/research/runs").json() == []
+    assert not any(f.exists() for f in task_files)
+    assert stored_copies() == 0

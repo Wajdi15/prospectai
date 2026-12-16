@@ -15,7 +15,13 @@ _REDACTIONS: list[tuple[re.Pattern[str], str]] = [
         r"\1\2[redacted]",
     ),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{10,}"), "[redacted-key]"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[email]"),
+    # Bounded repeats and a lookbehind keep these linear on long runs of characters.
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}"
+        ),
+        "[email]",
+    ),
     (
         re.compile(r"(?<![\w+])\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?!\w)"),
         "[phone]",

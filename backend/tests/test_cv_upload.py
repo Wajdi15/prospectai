@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import re
 
 from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
 
 from prospectai.paths import AppPaths
 from tests.conftest import make_pdf
@@ -60,6 +62,34 @@ def test_rejects_too_many_pages(client: TestClient) -> None:
     response = upload(client, "long.pdf", make_pdf("page", pages=4))
     assert response.status_code == 422
     assert "pages" in response.json()["detail"]
+
+
+def test_rejects_password_protected_pdf(client: TestClient, fictional_pdf: bytes) -> None:
+    reader = PdfReader(io.BytesIO(fictional_pdf))
+    writer = PdfWriter(clone_from=reader)
+    writer.encrypt(user_password="fictional-pw", algorithm="RC4-128")  # privacy-audit: allow
+    locked = io.BytesIO()
+    writer.write(locked)
+    response = upload(client, "locked.pdf", locked.getvalue())
+    assert response.status_code == 422
+    assert "Password-protected" in response.json()["detail"]
+
+
+def test_rejects_broken_pdf_without_storing_it(client: TestClient, app_paths: AppPaths) -> None:
+    response = upload(client, "broken.pdf", b"%PDF-1.7\n1 0 obj << /Type /Catalog >>\ntrailer")
+    assert response.status_code == 422
+    assert "could not be read" in response.json()["detail"]
+    assert not any(app_paths.cv_dir.iterdir())
+
+
+def test_compressed_pdf_is_read_but_a_pdf_bomb_is_rejected(client: TestClient) -> None:
+    small = make_pdf("Python and React developer", padding=10_000)
+    assert upload(client, "cv.pdf", small).status_code == 201
+    bomb = make_pdf("Python", padding=12 * 1024 * 1024)  # 12 KB that expands to 12 MB
+    assert len(bomb) < 100_000
+    response = upload(client, "bomb.pdf", bomb)
+    assert response.status_code == 422
+    assert "could not be read" in response.json()["detail"]
 
 
 def test_rejects_files_over_the_size_limit(client: TestClient) -> None:

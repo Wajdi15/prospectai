@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prospectai.paths import AppPaths
-from prospectai.services import claude_cli
+from prospectai.services import claude_cli, claude_runner
 from prospectai.services.claude_cli import ClaudeCliStatus
 from prospectai.services.claude_runner import (
     ClaudeRunner,
@@ -212,3 +212,30 @@ def test_cli_error_reported_on_stdout_is_shown(onboarded: TestClient, app_paths:
     final = onboarded.get(f"/api/research/runs/{run['id']}").json()
     assert final["status"] == "failed"
     assert "turn limit (21 turns)" in final["error_message"]
+
+
+def test_restarting_a_failed_run_counts_against_the_daily_limit(
+    onboarded: TestClient, app_paths: AppPaths
+) -> None:
+    save_preferences(app_paths, ResearchPreferences(claude_max_runs_per_day=1))
+    run = new_run(onboarded, mode="claude_code")
+    make_runner(onboarded, app_paths, FakeProcess("not json", returncode=0), [])
+    assert onboarded.post(f"/api/research/runs/{run['id']}/claude").status_code == 202
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["status"] == "failed"
+    response = onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    assert response.status_code == 409 and "Daily limit" in response.json()["detail"]
+
+
+def test_web_fetch_is_denied_for_local_and_metadata_hosts() -> None:
+    for host in ("localhost", "127.0.0.1", "[::1]", "169.254.169.254", "*.internal"):
+        assert f"WebFetch(domain:{host})" in claude_runner.DENIED_TOOLS
+
+
+def test_linux_runs_never_use_the_shared_tmp_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claude_runner.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert claude_runner.private_temp_root() == tmp_path
+    monkeypatch.setattr(claude_runner.sys, "platform", "win32")
+    assert claude_runner.private_temp_root() is None

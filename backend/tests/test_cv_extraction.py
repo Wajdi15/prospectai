@@ -48,3 +48,13 @@ def test_short_ambiguous_names_are_case_sensitive() -> None:
     assert "Go" not in texts
     assert "R" not in texts
     assert "Go" in {s.text for s in extract_suggestions("Backend services in Go and Rust")}
+
+
+def test_one_huge_line_is_handled_quickly() -> None:
+    import time
+
+    started = time.perf_counter()
+    suggestions = extract_suggestions("Python " + "a" * 99_000 + " React")
+    assert time.perf_counter() - started < 2
+    assert {s.text for s in suggestions} >= {"Python", "React"}
+    assert all(len(s.source_line) <= 160 for s in suggestions)

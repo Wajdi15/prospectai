@@ -93,7 +93,11 @@ class WebsiteReader:
         """Fetch one HTML page, checking robots.txt at every redirect. None if not read."""
         current = url
         for _ in range(MAX_HOPS + 1):
-            host = urlsplit(current).hostname or ""
+            try:
+                host = urlsplit(current).hostname or ""
+            except ValueError:
+                visits.append(PageVisit(current, "error", "Not a valid URL."))
+                return None
             if is_denied_host(host):
                 visits.append(PageVisit(current, "denied", "Site terms forbid automated access."))
                 return None
@@ -123,7 +127,11 @@ class WebsiteReader:
                 return None
             location = result.headers.get("location")
             if result.status_code in REDIRECT_CODES and location:
-                current = urljoin(current, location)
+                try:
+                    current = urljoin(current, location)
+                except ValueError:
+                    visits.append(PageVisit(current, "error", "Redirected to an invalid URL."))
+                    return None
                 continue
             return self._page(result, visits)
         visits.append(PageVisit(url, "error", "Too many redirects."))

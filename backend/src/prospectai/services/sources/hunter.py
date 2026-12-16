@@ -79,6 +79,17 @@ def _error(result: FetchResult) -> SourceError:
     return SourceError(f"Hunter answered with HTTP {result.status_code}.")
 
 
+def _remaining(bucket: dict[str, Any]) -> float | None:
+    """`remaining`, or `available - used` if only those are given (docs read 2026-12-16)."""
+    remaining = bucket.get("remaining")
+    if isinstance(remaining, int | float):
+        return float(remaining)
+    available, used = bucket.get("available"), bucket.get("used")
+    if isinstance(available, int | float) and isinstance(used, int | float):
+        return float(available - used)
+    return None
+
+
 def _parse_date(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
@@ -118,14 +129,16 @@ class HunterClient:
         data = (result.json() or {}).get("data") or {}
         requests = data.get("requests") or {}
         bucket = requests.get("credits") or requests.get(pool) or {}
-        remaining = bucket.get("remaining")
-        remaining = float(remaining) if isinstance(remaining, int | float) else None
+        remaining = _remaining(bucket)
         resets_at = _parse_date(data.get("reset_date"))
         plan = str(data.get("plan_name") or "") or None
         label = "credits" if "credits" in requests else pool
-        detail = (
-            f"{remaining:g} {label} left" if remaining is not None else f"{label}: unknown"
-        ) + (f", resets {resets_at:%Y-%m-%d}" if resets_at else "")
+        if remaining is None:
+            # Never spend without knowing the balance: the check is the hard stop.
+            raise SourceError("Hunter did not report the remaining allowance, so no call was made.")
+        detail = f"{remaining:g} {label} left" + (
+            f", resets {resets_at:%Y-%m-%d}" if resets_at else ""
+        )
         return Balance(remaining=remaining, resets_at=resets_at, plan=plan, detail=detail)
 
     def domain_search(self, domain: str, limit: int) -> list[HunterEmail]:

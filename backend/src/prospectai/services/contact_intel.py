@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -80,6 +81,9 @@ REGISTRY_EVIDENCE_TYPE = {
 # Providers whose "limit reached" answer means a quota for the rest of the period, not a
 # short rate limit.
 QUOTA_PROVIDERS = ("hunter", "verifalia", "openalex")
+# Held from the balance check to the recorded call, so two requests at the same time cannot
+# both see the last free credit and spend a paid one.
+PAID_CALL_LOCKS = {"hunter": threading.Lock(), "verifalia": threading.Lock()}
 
 
 @dataclass
@@ -469,16 +473,17 @@ class ContactIntel:
             raise SourceError("Add the organization's website first.")
         client = HunterClient(self.http, self.credential("hunter", "api_key") or "")
         guard = self.guard("hunter")
-        balance = client.balance("searches")
-        guard.ensure_available(1, balance)
-        limit = 10 if balance.remaining is None else min(10, math.floor(balance.remaining))
-        try:
-            emails = client.domain_search(organization.domain, limit)
-        except QuotaExhaustedError as exc:
-            self._limited(guard, exc, balance.resets_at)
-            raise
-        finally:
-            guard.record_call()
+        with PAID_CALL_LOCKS["hunter"]:  # balance check and call as one step
+            balance = client.balance("searches")
+            guard.ensure_available(1, balance)
+            limit = min(10, math.floor(balance.remaining or 0))
+            try:
+                emails = client.domain_search(organization.domain, limit)
+            except QuotaExhaustedError as exc:
+                self._limited(guard, exc, balance.resets_at)
+                raise
+            finally:
+                guard.record_call()
         outcome = Outcome(messages=[f"Hunter: {balance.detail} before this search."])
         confirm = self.preferences.source("websites").enabled
         reader = WebsiteReader(self.http, self.robots)
@@ -551,31 +556,11 @@ class ContactIntel:
             raise SourceError("Only email addresses can be verified.")
         if channel.is_demo:
             raise SourceError("Demo addresses are fictional and are never sent to a provider.")
-        self.require(provider)
-        guard = self.guard(provider)
-        if provider == "hunter":
-            hunter = HunterClient(self.http, self.credential("hunter", "api_key") or "")
-            balance = hunter.balance("verifications")
-            guard.ensure_available(0.5, balance)
-            check = hunter.verify
-        elif provider == "verifalia":
-            verifalia = VerifaliaClient(
-                self.http,
-                self.credential("verifalia", "username") or "",
-                self.credential("verifalia", "password") or "",
-            )
-            balance = verifalia.balance()
-            guard.ensure_available(CREDITS_PER_CHECK, balance)
-            check = verifalia.verify
-        else:
+        if provider not in PAID_CALL_LOCKS:
             raise SourceError("Unknown verification provider.")
-        try:
-            verification = check(channel.value)
-        except QuotaExhaustedError as exc:
-            self._limited(guard, exc, balance.resets_at)
-            raise
-        finally:
-            guard.record_call()
+        self.require(provider)
+        with PAID_CALL_LOCKS[provider]:  # two checks at once must not both pass the balance
+            verification = self._check_address(channel.value, provider)
         channel.verification_status = verification.status
         channel.verified_at = utcnow()
         channel.verification_method = verification.method
@@ -587,6 +572,30 @@ class ContactIntel:
             channel.channel_type = ChannelType.VERIFIED_EMAIL
         self.session.commit()
         return verification
+
+    def _check_address(self, address: str, provider: str) -> Verification:
+        guard = self.guard(provider)
+        if provider == "hunter":
+            hunter = HunterClient(self.http, self.credential("hunter", "api_key") or "")
+            balance = hunter.balance("verifications")
+            guard.ensure_available(0.5, balance)
+            check = hunter.verify
+        else:
+            verifalia = VerifaliaClient(
+                self.http,
+                self.credential("verifalia", "username") or "",
+                self.credential("verifalia", "password") or "",
+            )
+            balance = verifalia.balance()
+            guard.ensure_available(CREDITS_PER_CHECK, balance)
+            check = verifalia.verify
+        try:
+            return check(address)
+        except QuotaExhaustedError as exc:
+            self._limited(guard, exc, balance.resets_at)
+            raise
+        finally:
+            guard.record_call()
 
 
 _BRACKETS = re.compile(r"\([^)]*\)")

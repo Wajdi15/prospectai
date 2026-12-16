@@ -30,3 +30,12 @@ def test_log_file_is_redacted(app_paths: AppPaths) -> None:
     content = (app_paths.logs_dir / "prospectai.log").read_text(encoding="utf-8")
     assert "sam@example.com" not in content
     assert "user [email] failed" in content
+
+
+def test_redaction_stays_fast_on_long_runs() -> None:
+    import time
+
+    started = time.perf_counter()
+    redact("a" * 100_000 + " " + "1." * 50_000)
+    assert time.perf_counter() - started < 2
+    assert redact("write to alex@example.com") == "write to [email]"

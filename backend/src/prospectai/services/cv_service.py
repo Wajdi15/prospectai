@@ -7,19 +7,35 @@ under a random name, so a crafted filename can never choose where the file is wr
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from uuid import uuid4
 
-import pymupdf
+from pypdf import PdfReader, apply_configuration
 
 from prospectai.paths import AppPaths
 from prospectai.security import display_filename, ensure_within
 
 ALLOWED_SUFFIXES = (".pdf", ".txt")
 MAX_TEXT_CHARS = 100_000
+# A CV page's content stream is a few kilobytes. pypdf's default caps are 75 MB per stream;
+# lower caps stop a small crafted file from expanding into gigabytes. No external decoder
+# program (jbig2dec) is ever started.
+_PDF_LIMIT = 10 * 1024 * 1024
+PDF_LIMITS = {
+    "maximum_declared_stream_length": _PDF_LIMIT,
+    "array_based_stream_maximum_output_length": _PDF_LIMIT,
+    "zlib_maximum_output_length": _PDF_LIMIT,
+    "lzw_maximum_output_length": _PDF_LIMIT,
+    "run_length_maximum_output_length": _PDF_LIMIT,
+    "brotli_maximum_output_length": _PDF_LIMIT,
+    "jbig2_maximum_output_length": _PDF_LIMIT,
+    "stream_decoding_work_maximum_length": 5 * _PDF_LIMIT,
+    "jbig2dec_binary": None,
+}
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -42,19 +58,32 @@ def _clean(text: str) -> str:
 
 
 def _pdf_text(data: bytes, max_pages: int) -> str:
+    """Text of a PDF via pypdf, which caps decompressed stream sizes against PDF bombs."""
     if b"%PDF-" not in data[:1024]:
         raise CvRejectedError("The file is not a valid PDF.")
     try:
-        document = pymupdf.open(stream=data, filetype="pdf")
-    except Exception as exc:
+        with apply_configuration(**PDF_LIMITS):
+            return _clean(_read_pdf(data, max_pages))
+    except CvRejectedError:
+        raise
+    except Exception as exc:  # pypdf raises many types on malformed input
         raise CvRejectedError("The PDF could not be read.") from exc
-    with document:
-        if document.needs_pass or document.is_encrypted:
-            raise CvRejectedError("Password-protected PDFs are not supported.")
-        if document.page_count > max_pages:
-            raise CvRejectedError(f"The PDF has more than {max_pages} pages.")
-        text = "\n".join(page.get_text("text") for page in document)
-    return _clean(text)
+
+
+def _read_pdf(data: bytes, max_pages: int) -> str:
+    reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted:
+        raise CvRejectedError("Password-protected PDFs are not supported.")
+    if len(reader.pages) > max_pages:
+        raise CvRejectedError(f"The PDF has more than {max_pages} pages.")
+    parts: list[str] = []
+    size = 0
+    for page in reader.pages:
+        parts.append(page.extract_text() or "")
+        size += len(parts[-1])
+        if size >= MAX_TEXT_CHARS:
+            break
+    return "\n".join(parts)
 
 
 def _txt_text(data: bytes) -> str:

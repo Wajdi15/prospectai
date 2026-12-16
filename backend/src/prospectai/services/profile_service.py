@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import WorkAuthorization
-from prospectai.db.models import UserProfile
+from prospectai.db.models import ResearchRun, UserProfile
+from prospectai.db.session import compact_database
 from prospectai.paths import AppPaths
 from prospectai.schemas.profile import CvInfo, DailyTargets, ProfileOut, ProfileUpdate
 from prospectai.services.cv_service import StoredCv, delete_cv_file
+from prospectai.services.exchange_files import delete_run_files
 
 DEFAULT_DAILY_TARGETS = DailyTargets().model_dump()
 
@@ -103,9 +105,15 @@ class ProfileService:
         if profile is None:
             return False
         storage_name = profile.cv_storage_name
+        # Research runs keep a copy of the profile context in their task payload, and the
+        # exchange folder holds their task and result files: they go with the profile.
+        task_ids = self.session.scalars(sa.select(ResearchRun.task_uuid)).all()
+        self.session.execute(sa.delete(ResearchRun))
         self.session.delete(profile)
         self.session.commit()
         delete_cv_file(paths, storage_name)
+        delete_run_files(paths, filter(None, task_ids))
+        compact_database(self.session.get_bind())
         return True
 
 

@@ -51,12 +51,13 @@ def delete_profile(
 
 
 @router.post("/cv", response_model=CvUploadResult, status_code=status.HTTP_201_CREATED)
-async def upload_cv(
+def upload_cv(
     file: UploadFile, session: SessionDep, paths: PathsDep, settings: SettingsDep
 ) -> CvUploadResult:
-    # Read in chunks and stop as soon as the limit is passed.
+    # A plain `def` endpoint runs in a worker thread, so parsing a large or crafted PDF never
+    # blocks other requests. Read in chunks and stop as soon as the limit is passed.
     data = bytearray()
-    while chunk := await file.read(CHUNK_SIZE):
+    while chunk := file.file.read(CHUNK_SIZE):
         data.extend(chunk)
         if len(data) > settings.max_upload_bytes:
             raise HTTPException(

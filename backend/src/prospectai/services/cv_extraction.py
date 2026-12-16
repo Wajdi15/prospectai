@@ -183,7 +183,8 @@ _LANGUAGE_PATTERNS = [(lang, re.compile(_BOUNDARY.format(lang))) for lang in LAN
 
 
 def _snippet(line: str) -> str:
-    return redact(" ".join(line.split()))[:160]
+    # Cut before redacting: the redaction patterns are slow on very long lines.
+    return redact(" ".join(line[:400].split()))[:160]
 
 
 def extract_suggestions(text: str) -> list[Suggestion]:

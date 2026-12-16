@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -27,7 +28,7 @@ HOME = """<html><head><title>Acme Example</title><script>var x = "evil@acme.exam
 <a href="/brochure.pdf">Brochure</a> <a href="javascript:alert(1)">x</a></nav>
 <p>Write to <a href="mailto:info@acme.example.com?subject=Hi">our team</a>.</p>
 </body></html>"""
-# Mobile-shaped numbers that must be skipped. Fictional.
+# A mobile number that must be skipped, from Ofcom's range reserved for drama (07700 900xxx).
 MOBILE = "+44 7700 900123"
 MOBILE_TEL = "+447700900123"
 CONTACT = f"""<html><head><title>Kontakt - Acme Example</title></head><body>
@@ -158,6 +159,37 @@ def test_redirect_to_another_site_is_not_followed(
     outcome = onboarded.post(f"/api/organizations/{org}/scan-website").json()
     assert outcome["created"] == 0
     assert "https://parked.example.net/" not in fake_web.urls()
+
+
+@pytest.mark.parametrize(
+    "location", ["https://xn--.example.org/", "https://a\uff03@www.acme.example.com/"]
+)
+def test_malformed_redirects_are_skipped_not_a_server_error(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, location: str
+) -> None:
+    # A full-width "#" in the user info passes httpx but made urljoin raise ValueError.
+    fake_web.add(f"{SITE}/", status=302, headers={"location": location})
+    enable(onboarded, "websites")
+    org = add_organization(session)
+    response = onboarded.post(f"/api/organizations/{org}/scan-website")
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] == 0
+
+
+def test_hostile_charset_and_broken_markup_are_read(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    # charset=idna used to raise UnicodeError and "<![ " AssertionError in the HTML parser.
+    fake_web.add(
+        f"{SITE}/",
+        text="<p>Write to info@acme.example.com</p><![ broken",
+        content_type="text/html; charset=idna",
+    )
+    enable(onboarded, "websites")
+    org = add_organization(session)
+    response = onboarded.post(f"/api/organizations/{org}/scan-website")
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] == 1
 
 
 def test_demo_organizations_are_never_fetched(onboarded: TestClient, session: Session) -> None:

@@ -2,10 +2,13 @@
 
 Pages are untrusted: they are parsed as data with the standard library parser, scripts and
 styles are ignored, nothing is executed, and only short excerpts are kept as evidence.
+Input and output sizes are capped and every regular expression is bounded, so a hostile
+page cannot make parsing take long.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -25,8 +28,22 @@ BLOCK_TAGS = {
 }  # fmt: skip
 EXCERPT_RADIUS = 120
 MAX_TEXT_CHARS = 400_000
+# HTML handed to the parser. Lower than the fetch limit: before Python 3.12.11 / 3.13.5 the
+# standard library parser has slow paths (CVE-2025-6069), so the input stays small.
+MAX_HTML_CHARS = 1_000_000
+# HTMLParser.close() is quadratic (or worse) on a long unfinished construct such as an
+# unclosed tag at the end of the page, so it is only called when the rest is short.
+MAX_UNPARSED_TAIL = 1024
 
-EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}")
+logger = logging.getLogger(__name__)
+
+# Bounded on purpose: the local part has at most 64 characters, every domain label at most
+# 63, and a match cannot start inside a run of address characters, so a long run without
+# an "@" is scanned once instead of once per starting position.
+EMAIL_IN_TEXT = re.compile(
+    r"(?<![\w.%+'-])[A-Za-z0-9._%+'-]{1,64}"
+    r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,63}"
+)
 PHONE_LABEL = re.compile(
     r"(?:tel(?:ephone|efon|éfono)?|t[ée]l[ée]phone|phone|fon|switchboard|zentrale)\.?\s*[:.]?\s*"
     r"(\+?\(?\d[\d\s()./-]{6,20}\d)",
@@ -213,8 +230,9 @@ class _PageParser(HTMLParser):
         if self._in_title:
             self.title_parts.append(data)
             return
-        if self._skip or self.size > MAX_TEXT_CHARS:
+        if self._skip or self.size >= MAX_TEXT_CHARS:
             return
+        data = data[: MAX_TEXT_CHARS - self.size]
         self.parts.append(data)
         self.size += len(data)
         if self._href is not None:
@@ -223,8 +241,17 @@ class _PageParser(HTMLParser):
 
 def parse_page(html: str, url: str) -> Page:
     parser = _PageParser(url)
-    parser.feed(html[: MAX_TEXT_CHARS * 4])
-    parser.close()
+    try:
+        parser.feed(html[:MAX_HTML_CHARS])
+        # What is left is an unfinished construct at the end (or text waiting for more
+        # input). Closing finishes it; skip that when it is long and starts with markup.
+        tail = parser.rawdata
+        if len(tail) <= MAX_UNPARSED_TAIL or not tail.startswith("<"):
+            parser.close()
+    except Exception:
+        # The parser fails on some malformed markup (on Python 3.12.1, "<![ " raises
+        # AssertionError). Keep the text read so far.
+        logger.debug("The HTML parser stopped early.", exc_info=True)
     raw_lines = "".join(parser.parts).split("\n")
     lines = (re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in raw_lines)
     text = "\n".join(line for line in lines if line)

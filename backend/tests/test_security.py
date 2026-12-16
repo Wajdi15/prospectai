@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from prospectai.config import Settings
 from prospectai.security import display_filename, ensure_within
 
 
@@ -46,14 +47,16 @@ def test_rejects_cross_site_fetch_metadata(client: TestClient) -> None:
     assert response.status_code == 403
 
 
-def test_allows_dev_frontend_origin(client: TestClient) -> None:
-    response = client.put(
-        "/api/profile",
-        json={"display_name": "Alex Example"},
-        headers={"Origin": "http://localhost:5173", "Sec-Fetch-Site": "same-site"},
-    )
-    assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+def test_dev_frontend_origin_is_trusted_only_in_dev_mode(client: TestClient) -> None:
+    headers = {"Origin": "http://localhost:5173", "Sec-Fetch-Site": "same-site"}
+    response = client.put("/api/profile", json={"display_name": "Alex Example"}, headers=headers)
+    assert response.status_code == 403
+
+
+def test_allows_dev_frontend_origin_in_dev_mode() -> None:
+    settings = Settings.from_env({"PROSPECTAI_DEV": "1"})
+    assert "http://localhost:5173" in settings.allowed_origins
+    assert "http://localhost:5173" not in Settings.from_env({}).allowed_origins
 
 
 def test_cors_preflight_for_foreign_origin_gets_no_allow_header(client: TestClient) -> None:

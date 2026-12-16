@@ -30,9 +30,9 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.paths import AppPaths
-from prospectai.services.exchange_files import write_atomic
+from prospectai.services.exchange_files import delete_run_files, write_atomic
 from prospectai.services.research_import import FolderImport, import_result_file
-from prospectai.services.research_tasks import RunRequest, create_run, task_paths
+from prospectai.services.research_tasks import RunRequest, create_run
 
 # A personal webmail address, built at runtime: the demo shows that these are rejected.
 PERSONAL_MAILBOX = "hiring.manager.demo@" + "mail.com"
@@ -374,10 +374,5 @@ def remove_demo(session: Session, paths: AppPaths) -> int:
         removed += session.execute(sa.delete(model).where(model.is_demo.is_(True))).rowcount
     removed += session.execute(sa.delete(ResearchRun).where(ResearchRun.is_demo.is_(True))).rowcount
     session.commit()
-    for task_id in filter(None, task_ids):
-        for file in task_paths(paths, task_id):
-            file.unlink(missing_ok=True)
-        for bucket in ("imported", "failed"):
-            for file in (paths.archive_dir / bucket).glob(f"{task_id}-*.json"):
-                file.unlink(missing_ok=True)
+    delete_run_files(paths, filter(None, task_ids))
     return removed
