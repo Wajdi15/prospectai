@@ -15,13 +15,17 @@ The denylist is a plain-text file with one term per line (for example your own n
 or email). Keep it OUTSIDE the repository. It can also be given through the
 PROSPECTAI_PRIVACY_DENYLIST environment variable.
 
-A line that must contain a flagged pattern on purpose can carry the marker
-`privacy-audit: allow`.
+A line that must contain a flagged email address, phone number or home path on purpose
+can carry the marker `privacy-audit: allow`. The marker never hides possible secrets.
+
+Limits: binary files (images, archives) are not opened, so metadata such as image EXIF is
+not checked; such file types are either forbidden below or must be reviewed by hand.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -52,9 +56,24 @@ FORBIDDEN_SUFFIXES = {
     ".p12",
     ".pfx",
     ".bak",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".sqlite3-wal",
+    ".sqlite3-shm",
+    ".sqlite3-journal",
+    ".db-journal",
+    ".xls",
+    ".xlsx",
+    ".ods",
+    ".zip",
+    ".vcf",
+    ".msg",
+    ".mbox",
 }
 FORBIDDEN_NAMES = {"privacy_denylist.txt", "credentials.json", "token.json", "secrets.json"}
-SKIP_CONTENT_FILES = {"frontend/package-lock.json"}
+# Lockfiles are full of hashes, so instead of a text scan every download URL is checked.
+LOCKFILES = {"frontend/package-lock.json"}
+NPM_REGISTRY = "https://registry.npmjs.org/"
 # Folders that hold dependencies or build output, never project data.
 IGNORED_TREE_PARTS = {
     "node_modules",
@@ -75,8 +94,13 @@ ALLOWED_EMAIL_DOMAINS = re.compile(
 )
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 PHONE_RE = re.compile(r"(?<![\w+])\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}(?!\w)")
-# Fictional ranges: UK Ofcom drama numbers and North American 555-01xx.
-FICTIONAL_PHONE_RE = re.compile(r"(7946\s?0\d{3}|555[\s.-]?01\d\d)")
+# National formats without a country code: "0X XX XX XX XX" (French style), "(XXX) XXX-XXXX".
+NATIONAL_PHONE_RE = re.compile(
+    r"(?<![\w.+-])(?:0[1-9](?:[\s.-]\d{2}){4}|\(\d{3}\)\s?\d{3}[\s.-]\d{4})(?![\w-])"
+)
+# Fictional ranges: UK Ofcom drama numbers (020 7946 0xxx, 07700 900xxx) and North
+# American 555-01xx.
+FICTIONAL_PHONE_RE = re.compile(r"(7946\s?0\d{3}|7700\s?900\d{3}|555[\s.-]?01\d\d)")
 HOME_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\\\?Users\\\\?|/home/|/Users/)([A-Za-z0-9._-]+)", re.IGNORECASE
 )
@@ -135,10 +159,50 @@ def git(repo: Path, *args: str) -> list[str]:
     return [line for line in result.stdout.splitlines() if line.strip()]
 
 
+def git_paths(repo: Path, *args: str) -> list[str]:
+    """Paths printed by git, NUL-separated and unquoted, so non-ASCII names stay readable."""
+    # git is resolved from PATH on purpose; arguments are fixed strings.
+    command = ["git", "-c", "core.quotePath=false", *args, "-z"]
+    result = subprocess.run(command, cwd=repo, capture_output=True, check=True)
+    return [p for p in result.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p]
+
+
 def candidate_files(repo: Path, staged: bool) -> list[str]:
     if staged:
-        return git(repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
-    return git(repo, "ls-files", "--cached", "--others", "--exclude-standard")
+        return git_paths(repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
+    return git_paths(repo, "ls-files", "--cached", "--others", "--exclude-standard")
+
+
+def decode_text(data: bytes) -> str | None:
+    """Text of a file, or None for binary data. UTF-16 files are decoded, not skipped."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    head = data[:4096]
+    if len(head) >= 8:
+        for codec, zeros in (("utf-16-le", head[1::2]), ("utf-16-be", head[0::2])):
+            if zeros.count(0) >= 0.9 * len(zeros):
+                return data.decode(codec, errors="replace")
+    if b"\x00" in head:
+        return None
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def check_lockfile(rel: str, text: str) -> list[Finding]:
+    try:
+        lock = json.loads(text)
+    except ValueError:
+        return [Finding(rel, 0, "lockfile", "not valid JSON")]
+    packages = lock.get("packages") or {}
+    urls = {
+        str(entry["resolved"])
+        for entry in packages.values()
+        if isinstance(entry, dict) and entry.get("resolved")
+    }
+    return [
+        Finding(rel, 0, "lockfile source", url)
+        for url in sorted(urls)
+        if not url.startswith(NPM_REGISTRY)
+    ]
 
 
 def ignored_private_files(repo: Path) -> list[str]:
@@ -166,20 +230,26 @@ def load_denylist(path: str | None) -> list[str]:
     return terms
 
 
+def personal_data(rel: str, number: int, line: str) -> list[Finding]:
+    findings = []
+    for match in EMAIL_RE.finditer(line):
+        if not ALLOWED_EMAIL_DOMAINS.search(match.group(1)):
+            findings.append(Finding(rel, number, "email address", match.group(0)))
+    for pattern in (PHONE_RE, NATIONAL_PHONE_RE):
+        for match in pattern.finditer(line):
+            if not FICTIONAL_PHONE_RE.search(match.group(0)):
+                findings.append(Finding(rel, number, "phone number", match.group(0)))
+    for match in HOME_PATH_RE.finditer(line):
+        if match.group(1).lower() not in PLACEHOLDER_USERS:
+            findings.append(Finding(rel, number, "home directory path", match.group(0)))
+    return findings
+
+
 def scan_text(rel: str, text: str, denylist: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     for number, line in enumerate(text.splitlines(), start=1):
-        if ALLOW_MARKER in line:
-            continue
-        for match in EMAIL_RE.finditer(line):
-            if not ALLOWED_EMAIL_DOMAINS.search(match.group(1)):
-                findings.append(Finding(rel, number, "email address", match.group(0)))
-        for match in PHONE_RE.finditer(line):
-            if not FICTIONAL_PHONE_RE.search(match.group(0)):
-                findings.append(Finding(rel, number, "phone number", match.group(0)))
-        for match in HOME_PATH_RE.finditer(line):
-            if match.group(1).lower() not in PLACEHOLDER_USERS:
-                findings.append(Finding(rel, number, "home directory path", match.group(0)))
+        if ALLOW_MARKER not in line:
+            findings.extend(personal_data(rel, number, line))
         for label, pattern in SECRET_PATTERNS:
             if pattern.search(line):
                 findings.append(Finding(rel, number, "possible secret", label))
@@ -192,11 +262,17 @@ def scan_text(rel: str, text: str, denylist: list[str]) -> list[Finding]:
 
 def audit(repo: Path, staged: bool, denylist: list[str]) -> list[Finding]:
     findings: list[Finding] = []
+    deleted = set() if staged else set(git_paths(repo, "ls-files", "--deleted"))
     for rel in candidate_files(repo, staged):
         path = repo / rel
-        if not path.is_file():
-            continue
         posix = Path(rel).as_posix()
+        for term in denylist:
+            if term in posix.lower():
+                findings.append(Finding(posix, 0, "denylisted term in file name", "(term hidden)"))
+        if path.is_symlink() or not path.is_file():
+            if rel not in deleted:
+                findings.append(Finding(posix, 0, "not checked", "not a readable regular file"))
+            continue
         name = path.name.lower()
         if path.suffix.lower() in FORBIDDEN_SUFFIXES or name in FORBIDDEN_NAMES:
             findings.append(Finding(posix, 0, "private file type", "must not be committed"))
@@ -205,12 +281,13 @@ def audit(repo: Path, staged: bool, denylist: list[str]) -> list[Finding]:
         if size > MAX_FILE_BYTES:
             findings.append(Finding(posix, 0, "large file", f"{size} bytes"))
             continue
-        if posix in SKIP_CONTENT_FILES:
-            continue
-        data = path.read_bytes()
-        if b"\x00" in data[:4096]:
+        text = decode_text(path.read_bytes())
+        if text is None:
             continue  # binary asset
-        findings.extend(scan_text(posix, data.decode("utf-8", errors="replace"), denylist))
+        if posix in LOCKFILES:
+            findings.extend(check_lockfile(posix, text))
+        else:
+            findings.extend(scan_text(posix, text, denylist))
     if not staged:
         for rel in ignored_private_files(repo):
             findings.append(

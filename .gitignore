@@ -30,8 +30,15 @@ privacy_denylist.txt
 *.odt
 *.rtf
 
-# Exports
+# Exports, spreadsheets, archives (CORDIS downloads) and contact cards
 *.csv
+*.xls
+*.xlsx
+*.ods
+*.zip
+*.vcf
+*.msg
+*.mbox
 /exports/
 
 # --- Secrets ---
@@ -45,6 +52,10 @@ privacy_denylist.txt
 secrets.json
 credentials.json
 token.json
+# Package-manager and network credentials
+.npmrc
+.pypirc
+.netrc
 
 # --- Python ---
 __pycache__/
@@ -76,10 +87,14 @@ test-results/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+.vs/
+*.code-workspace
+.history/
 .DS_Store
 Thumbs.db
 desktop.ini
 
 # --- Local agent settings (personal, machine specific) ---
 .claude/settings.local.json
+.claude/worktrees/
 CLAUDE.local.md
