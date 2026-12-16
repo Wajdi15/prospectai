@@ -54,6 +54,10 @@ def child_environment() -> dict[str, str]:
     return env
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def resolve_executable(which: Callable[[str], str | None] = shutil.which) -> str | None:
     """Path of the claude executable.
 
@@ -64,7 +68,7 @@ def resolve_executable(which: Callable[[str], str | None] = shutil.which) -> str
     if not found:
         return None
     path = Path(found)
-    if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat", ""):
+    if _is_windows() and path.suffix.lower() in (".cmd", ".bat", ""):
         native = path.parent.joinpath(*NATIVE_BINARY)
         if native.is_file():
             return str(native)

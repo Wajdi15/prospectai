@@ -192,7 +192,8 @@ def test_daily_limit(onboarded: TestClient, app_paths: AppPaths) -> None:
 def test_windows_cmd_wrapper_is_never_executed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claude_cli.os, "name", "nt")
+    # Patching os.name itself would make pathlib build Windows paths on Linux and macOS.
+    monkeypatch.setattr(claude_cli, "_is_windows", lambda: True)
     wrapper = tmp_path / "claude.cmd"
     wrapper.write_text("@echo off", encoding="utf-8")
     assert claude_cli.resolve_executable(lambda name: str(wrapper)) is None

@@ -7,8 +7,13 @@ useDefault = true
 description = "Fictional values used in documentation and tests"
 regexTarget = "match"
 regexes = [
-  '''(?i)fictional[-_]?(test)?[-_]?key''',
+  '''(?i)fictional[-_a-z]*key''',
   '''(?i)not-a-real-key''',
+  # Made-up values in the log redaction test (backend/tests/test_logging.py).
+  '''abcdef123456''',
+  '''xyz987654321''',
+  # Code, not a secret: "self.auth, min_interval=0.6" in the Companies House client.
+  '''auth,\s*min_interval=''',
 ]
 paths = [
   '''frontend/package-lock\.json''',
