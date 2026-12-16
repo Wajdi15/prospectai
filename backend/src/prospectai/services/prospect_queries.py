@@ -1,15 +1,20 @@
-"""Read models for prospects: list rows, details with evidence, and dashboard counts."""
+"""Read models for prospects: filtered lists, details with evidence, and dashboard counts."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
+from typing import Any
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ProspectKind, ResearchRunStatus
+from prospectai.db.enums import ProspectKind, ProspectStatus, RemotePolicy, ResearchRunStatus
 from prospectai.db.models import (
+    Activity,
+    Campaign,
     Contact,
     ContactChannel,
     Evidence,
@@ -19,29 +24,42 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.schemas.research_api import (
+    ActivityOut,
     ChannelOut,
     ContactOut,
     EvidenceOut,
     KindCounts,
     OrganizationOut,
     ProspectDetail,
+    ProspectFilters,
     ProspectPage,
     ProspectRow,
+    ScoreOut,
     SummaryOut,
 )
+from prospectai.services.evidence_queries import like_pattern
 
 MAX_PAGE = 200
 
 
-def list_prospects(
-    session: Session,
-    *,
-    kind: ProspectKind | None = None,
-    query: str | None = None,
-    include_demo: bool = True,
-    limit: int = 50,
-    offset: int = 0,
-) -> ProspectPage:
+@dataclass
+class ProspectQuery:
+    """Filters for the prospect list and for exports. Every field is optional."""
+
+    campaign_id: int | None = None
+    kind: ProspectKind | None = None
+    statuses: list[ProspectStatus] = field(default_factory=list)
+    country: str | None = None
+    source: str | None = None
+    remote_policy: RemotePolicy | None = None
+    min_score: int | None = None
+    has_contact: bool | None = None
+    text: str | None = None
+    include_demo: bool = True
+    sort: str = "newest"
+
+
+def _counts() -> tuple[sa.ScalarSelect[int], sa.ScalarSelect[int]]:
     evidence_count = (
         sa.select(sa.func.count(Evidence.id))
         .where(Evidence.opportunity_id == Prospect.opportunity_id)
@@ -54,37 +72,96 @@ def list_prospects(
         .correlate(Prospect)
         .scalar_subquery()
     )
+    return evidence_count, contact_count
+
+
+def filtered(query: ProspectQuery) -> sa.Select[Any]:
+    """Prospects with their opportunity, organization and campaign, filtered and sorted."""
+    evidence_count, contact_count = _counts()
+    country = sa.func.coalesce(Opportunity.country, Organization.country)
     statement = (
-        sa.select(Prospect, Opportunity, Organization, evidence_count, contact_count)
+        sa.select(Prospect, Opportunity, Organization, Campaign, evidence_count, contact_count)
+        .join(Campaign, Campaign.id == Prospect.campaign_id)
         .outerjoin(Opportunity, Opportunity.id == Prospect.opportunity_id)
         .outerjoin(Organization, Organization.id == Prospect.organization_id)
     )
-    if kind is not None:
-        statement = statement.where(Prospect.kind == kind)
-    if not include_demo:
-        statement = statement.where(Prospect.is_demo.is_(False))
-    if query:
-        pattern = f"%{query.strip()[:100]}%"
-        statement = statement.where(
-            sa.or_(Opportunity.title.ilike(pattern), Organization.name.ilike(pattern))
+    if query.campaign_id is not None:
+        statement = statement.where(Prospect.campaign_id == query.campaign_id)
+    if query.kind is not None:
+        statement = statement.where(Prospect.kind == query.kind)
+    if query.statuses:
+        statement = statement.where(Prospect.status.in_(query.statuses))
+    if query.country:
+        statement = statement.where(country == query.country.upper())
+    if query.source:
+        statement = statement.where(Opportunity.source_name == query.source)
+    if query.remote_policy is not None:
+        statement = statement.where(Opportunity.remote_policy == query.remote_policy)
+    if query.min_score is not None:
+        statement = statement.where(Prospect.score_total >= query.min_score)
+    if query.has_contact is not None:
+        has_contact = sa.or_(
+            sa.exists().where(Contact.organization_id == Prospect.organization_id),
+            sa.exists().where(ContactChannel.organization_id == Prospect.organization_id),
         )
+        statement = statement.where(has_contact if query.has_contact else sa.not_(has_contact))
+    if not query.include_demo:
+        statement = statement.where(Prospect.is_demo.is_(False))
+    if query.text and query.text.strip():
+        # LIKE wildcards typed by the user are matched literally.
+        pattern = like_pattern(query.text[:100])
+        statement = statement.where(
+            sa.or_(
+                Opportunity.title.ilike(pattern, escape="\\"),
+                Organization.name.ilike(pattern, escape="\\"),
+                Prospect.notes.ilike(pattern, escape="\\"),
+            )
+        )
+    order = {
+        "score": [Prospect.score_total.desc().nulls_last()],
+        "deadline": [Opportunity.deadline_at.asc().nulls_last()],
+        "posted": [Opportunity.posted_at.desc().nulls_last()],
+        "organization": [sa.func.lower(Organization.name).asc().nulls_last()],
+    }.get(query.sort, [])
+    return statement.order_by(*order, Prospect.created_at.desc(), Prospect.id.desc())
+
+
+def list_prospects(
+    session: Session, query: ProspectQuery, *, limit: int = 50, offset: int = 0
+) -> ProspectPage:
+    statement = filtered(query)
     total = session.scalar(sa.select(sa.func.count()).select_from(statement.subquery())) or 0
-    rows = session.execute(
-        statement.order_by(Prospect.created_at.desc(), Prospect.id.desc())
-        .limit(min(limit, MAX_PAGE))
-        .offset(max(offset, 0))
-    ).all()
-    return ProspectPage(
-        items=[_row(p, o, org, ev or 0, cc or 0) for p, o, org, ev, cc in rows], total=total
+    rows = session.execute(statement.limit(min(limit, MAX_PAGE)).offset(max(offset, 0))).all()
+    return ProspectPage(items=[to_row(*row) for row in rows], total=total)
+
+
+def filter_options(session: Session) -> ProspectFilters:
+    country = sa.func.coalesce(Opportunity.country, Organization.country)
+    countries = session.scalars(
+        sa.select(country)
+        .select_from(Prospect)
+        .outerjoin(Opportunity, Opportunity.id == Prospect.opportunity_id)
+        .outerjoin(Organization, Organization.id == Prospect.organization_id)
+        .where(country.is_not(None))
+        .distinct()
+        .order_by(country)
     )
+    sources = session.scalars(
+        sa.select(Opportunity.source_name)
+        .join(Prospect, Prospect.opportunity_id == Opportunity.id)
+        .distinct()
+        .order_by(Opportunity.source_name)
+    )
+    return ProspectFilters(countries=list(countries), sources=list(sources))
 
 
-def _row(
+def to_row(
     prospect: Prospect,
     opportunity: Opportunity | None,
     organization: Organization | None,
-    evidence_count: int,
-    contact_count: int,
+    campaign: Campaign,
+    evidence_count: int | None,
+    contact_count: int | None,
 ) -> ProspectRow:
     return ProspectRow(
         id=prospect.id,
@@ -96,14 +173,28 @@ def _row(
         or (organization.country if organization else None),
         remote_policy=opportunity.remote_policy if opportunity else None,
         url=opportunity.url if opportunity else None,
-        evidence_count=evidence_count,
-        contact_count=contact_count,
+        source_name=opportunity.source_name if opportunity else None,
+        evidence_count=evidence_count or 0,
+        contact_count=contact_count or 0,
         score_total=prospect.score_total,
         eligibility_status=prospect.eligibility_status,
+        campaign_id=campaign.id,
+        campaign_name=campaign.name,
         research_run_id=prospect.research_run_id,
+        posted_at=opportunity.posted_at if opportunity else None,
+        deadline_at=opportunity.deadline_at if opportunity else None,
         is_demo=prospect.is_demo,
         created_at=prospect.created_at,
     )
+
+
+def score_out(breakdown: dict[str, Any] | None) -> ScoreOut | None:
+    if not breakdown:
+        return None
+    try:
+        return ScoreOut.model_validate(breakdown)
+    except ValidationError:
+        return None
 
 
 def _evidence_for(
@@ -167,15 +258,26 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
                     evidence=_evidence_for(session, Evidence.contact_id, contact.id),
                 )
             )
-    row = _row(prospect, opportunity, organization, len(evidence), len(contacts))
+    row = to_row(
+        prospect, opportunity, organization, prospect.campaign, len(evidence), len(contacts)
+    )
+    activities = session.scalars(
+        sa.select(Activity)
+        .where(Activity.prospect_id == prospect.id)
+        .order_by(Activity.occurred_at.desc(), Activity.id.desc())
+        .limit(100)
+    )
     return ProspectDetail(
         **row.model_dump(),
         summary=opportunity.description if opportunity else None,
         location_text=opportunity.location_text if opportunity else None,
         requirements_text=opportunity.requirements_text if opportunity else None,
-        posted_at=opportunity.posted_at if opportunity else None,
-        deadline_at=opportunity.deadline_at if opportunity else None,
         agent_notes=prospect.agent_notes,
+        notes=prospect.notes,
+        first_seen_at=opportunity.first_seen_at if opportunity else None,
+        last_seen_at=opportunity.last_seen_at if opportunity else None,
+        score=score_out(prospect.score_breakdown),
+        activities=[ActivityOut.model_validate(a, from_attributes=True) for a in activities],
         organization=OrganizationOut.model_validate(organization, from_attributes=True).model_copy(
             update={
                 # Facts about the organization itself (registers), not the posting's pages.

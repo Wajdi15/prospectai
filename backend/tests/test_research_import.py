@@ -48,7 +48,7 @@ def test_import_creates_records_with_evidence(onboarded: TestClient, session: Se
     assert opportunity.requirements_text
     prospect = session.scalars(sa.select(Prospect)).one()
     assert prospect.contact_id is not None  # the decision-maker
-    assert prospect.score_total is None  # scoring arrives in Phase 4
+    assert prospect.score_total is not None  # scored on import (tests/test_scoring.py)
     assert prospect.eligibility_status.value == "unknown"
     assert prospect.agent_notes == "Python and FastAPI match."
 

@@ -24,7 +24,7 @@ from prospectai.db.enums import (
     ResearchMode,
     ResearchRunStatus,
 )
-from prospectai.db.models import Opportunity, ResearchRun, UserProfile
+from prospectai.db.models import Campaign, Opportunity, ResearchRun, UserProfile
 from prospectai.paths import AppPaths
 from prospectai.schemas.research import (
     AGENT_KIND,
@@ -33,7 +33,7 @@ from prospectai.schemas.research import (
     TaskProfile,
     TaskSearch,
 )
-from prospectai.services.campaigns import default_campaign
+from prospectai.services.campaigns import CampaignError, campaign_for_run
 from prospectai.services.profile_service import ProfileService
 
 MAX_EXCLUDE_URLS = 100
@@ -64,6 +64,7 @@ class RunRequest:
     keywords: list[str] = field(default_factory=list)
     countries: list[str] = field(default_factory=list)
     organizations: list[str] = field(default_factory=list)
+    campaign_id: int | None = None
 
 
 def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:
@@ -102,7 +103,12 @@ def known_urls(session: Session, kind: ProspectKind, *, demo: bool) -> list[str]
 
 
 def build_task(
-    session: Session, profile: UserProfile, request: RunRequest, *, demo: bool = False
+    session: Session,
+    profile: UserProfile,
+    request: RunRequest,
+    *,
+    demo: bool = False,
+    campaign: Campaign | None = None,
 ) -> ResearchTask:
     spec = AGENTS[request.agent.value]
     if not spec.returns_prospects or request.agent not in AGENT_KIND:
@@ -110,7 +116,11 @@ def build_task(
     if request.agent == ResearchAgent.COMPANY_RESEARCHER and not request.organizations:
         raise TaskError("Company Researcher needs at least one organization name or website.")
     kind = AGENT_KIND[request.agent]
-    default_count = int((profile.daily_targets or {}).get(kind.value, 5)) or 5
+    default_count = (
+        (campaign.daily_target if campaign else 0)
+        or int((profile.daily_targets or {}).get(kind.value, 5))
+        or 5
+    )
     count = request.count or (
         len(request.organizations)
         if request.agent == ResearchAgent.COMPANY_RESEARCHER
@@ -126,8 +136,10 @@ def build_task(
         profile=task_profile(profile, request.agent),
         search=TaskSearch(
             kind=kind,
-            countries=request.countries or list(profile.target_countries or []),
-            keywords=request.keywords,
+            countries=request.countries
+            or list((campaign.target_countries if campaign else None) or [])
+            or list(profile.target_countries or []),
+            keywords=request.keywords or list((campaign.keywords if campaign else None) or []),
             organizations=request.organizations,
             exclude_urls=known_urls(session, kind, demo=demo),
         ),
@@ -175,8 +187,16 @@ def create_run(
     profile = ProfileService(session).get()
     if profile is None or profile.onboarding_completed_at is None:
         raise TaskError("Finish onboarding before starting research.")
-    task = build_task(session, profile, request, demo=demo)
-    campaign = default_campaign(session, profile, task.search.kind)
+    kind = AGENT_KIND.get(request.agent)
+    campaign = None
+    if kind is not None:
+        try:
+            campaign = campaign_for_run(session, profile, request.campaign_id, kind)
+        except CampaignError as exc:
+            raise TaskError(str(exc)) from exc
+    task = build_task(session, profile, request, demo=demo, campaign=campaign)
+    if campaign is None:  # pragma: no cover - build_task rejects agents without a kind
+        raise TaskError("This agent does not run research tasks.")
     run = ResearchRun(
         campaign_id=campaign.id,
         mode=request.mode,

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from prospectai.agents import AGENTS
 from prospectai.api.deps import PathsDep, SessionDep
 from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
-from prospectai.db.models import ResearchRun
+from prospectai.db.models import Campaign, ResearchRun
 from prospectai.schemas.research import AGENT_KIND
 from prospectai.schemas.research_api import (
     AgentOut,
@@ -49,13 +49,16 @@ from prospectai.services.research_tasks import (
 router = APIRouter(prefix="/api/research", tags=["research"])
 
 
-def _run_out(run: ResearchRun, *, with_report: bool = False) -> RunOut:
+def _run_out(
+    run: ResearchRun, *, with_report: bool = False, campaign_name: str | None = None
+) -> RunOut:
     return RunOut(
         id=run.id,
         agent=run.agent,
         mode=run.mode.value,
         status=run.status,
         campaign_id=run.campaign_id,
+        campaign_name=campaign_name,
         task_id=run.task_uuid,
         task_file=run.task_file,
         result_file=run.result_file,
@@ -106,6 +109,7 @@ def create_research_run(body: RunCreate, session: SessionDep, paths: PathsDep) -
         keywords=body.keywords,
         countries=body.countries,
         organizations=body.organizations,
+        campaign_id=body.campaign_id,
     )
     try:
         run = create_run(session, paths, request)
@@ -115,18 +119,48 @@ def create_research_run(body: RunCreate, session: SessionDep, paths: PathsDep) -
 
 
 @router.get("/runs", response_model=list[RunOut])
-def list_runs(session: SessionDep, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> list[RunOut]:
-    runs = session.scalars(
-        sa.select(ResearchRun)
-        .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
-        .limit(limit)
+def list_runs(
+    session: SessionDep,
+    campaign_id: int | None = None,
+    status_: Annotated[list[ResearchRunStatus] | None, Query(alias="status")] = None,
+    agent: ResearchAgent | None = None,
+    include_demo: bool = True,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[RunOut]:
+    """Research history, newest first."""
+    statement = sa.select(ResearchRun)
+    if campaign_id is not None:
+        statement = statement.where(ResearchRun.campaign_id == campaign_id)
+    if status_:
+        statement = statement.where(ResearchRun.status.in_(status_))
+    if agent is not None:
+        statement = statement.where(ResearchRun.agent == agent)
+    if not include_demo:
+        statement = statement.where(ResearchRun.is_demo.is_(False))
+    runs = list(
+        session.scalars(
+            statement.order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
     )
-    return [_run_out(run) for run in runs]
+    names = _campaign_names(session, {r.campaign_id for r in runs if r.campaign_id})
+    return [_run_out(run, campaign_name=names.get(run.campaign_id)) for run in runs]
+
+
+def _campaign_names(session: Session, ids: set[int]) -> dict[int | None, str]:
+    if not ids:
+        return {}
+    rows = session.execute(sa.select(Campaign.id, Campaign.name).where(Campaign.id.in_(ids)))
+    return {campaign_id: name for campaign_id, name in rows}
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)
 def get_run(run_id: int, session: SessionDep) -> RunOut:
-    return _run_out(_get_run(session, run_id), with_report=True)
+    run = _get_run(session, run_id)
+    names = _campaign_names(session, {run.campaign_id} if run.campaign_id else set())
+    return _run_out(run, with_report=True, campaign_name=names.get(run.campaign_id))
 
 
 @router.get("/runs/{run_id}/prompt", response_model=PromptOut)

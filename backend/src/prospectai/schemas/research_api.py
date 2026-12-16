@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from prospectai.db.enums import (
+    ActivityKind,
     ChannelType,
     EligibilityStatus,
     OrganizationType,
@@ -45,6 +46,7 @@ class RunCreate(BaseModel):
     keywords: ShortTextList = []
     countries: CountryList = []
     organizations: Annotated[list[OrganizationName], Field(max_length=20)] = []
+    campaign_id: int | None = None
 
 
 class ItemReport(BaseModel):
@@ -62,6 +64,7 @@ class RunOut(BaseModel):
     mode: str
     status: ResearchRunStatus
     campaign_id: int | None
+    campaign_name: str | None = None
     task_id: str | None
     task_file: str | None
     result_file: str | None
@@ -178,11 +181,16 @@ class ProspectRow(BaseModel):
     country: str | None
     remote_policy: RemotePolicy | None
     url: str | None
+    source_name: str | None
     evidence_count: int
     contact_count: int
     score_total: int | None
     eligibility_status: EligibilityStatus
+    campaign_id: int
+    campaign_name: str
     research_run_id: int | None
+    posted_at: datetime | None
+    deadline_at: datetime | None
     is_demo: bool
     created_at: datetime
 
@@ -192,14 +200,71 @@ class ProspectPage(BaseModel):
     total: int
 
 
+ProspectSort = Literal["newest", "score", "deadline", "posted", "organization"]
+
+
+class ProspectFilters(BaseModel):
+    """Values that exist in the data, for the filter menus."""
+
+    countries: list[str]
+    sources: list[str]
+
+
+class CriterionOut(BaseModel):
+    key: str
+    label: str
+    weight: int
+    fraction: float
+    points: int
+    reasons: list[str]
+
+
+class ScoreOut(BaseModel):
+    total: int
+    weights: dict[str, int]
+    criteria: list[CriterionOut]
+    scored_at: datetime
+
+
+class ActivityOut(BaseModel):
+    id: int
+    kind: ActivityKind
+    description: str | None
+    occurred_at: datetime
+
+
 class ProspectDetail(ProspectRow):
     summary: str | None
     location_text: str | None
     requirements_text: str | None
-    posted_at: datetime | None
-    deadline_at: datetime | None
     agent_notes: str | None
+    notes: str | None
+    first_seen_at: datetime | None
+    last_seen_at: datetime | None
+    score: ScoreOut | None
+    activities: list[ActivityOut]
     organization: OrganizationOut | None
     evidence: list[EvidenceOut]
     contacts: list[ContactOut]
     channels: list[ChannelOut]
+
+
+Notes = Annotated[str, StringConstraints(max_length=4000)]
+
+
+class ProspectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: ProspectStatus | None = None
+    notes: Notes | None = None
+
+
+class BulkStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: Annotated[list[int], Field(min_length=1, max_length=500)]
+    status: ProspectStatus
+
+
+class BulkResult(BaseModel):
+    updated: int

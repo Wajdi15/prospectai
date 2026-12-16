@@ -48,6 +48,7 @@ from prospectai.schemas.research import (
     ResultItem,
     ResultOrganization,
 )
+from prospectai.services import scoring
 from prospectai.services.contact_store import (
     find_or_create_contact,
     record_channel,
@@ -176,6 +177,10 @@ class ResearchImporter:
         run.import_report = [asdict(o) for o in outcomes]
         run.error_message = None
         run.finished_at = utcnow()
+        # New evidence can change the score of a prospect that already existed, too.
+        scoring.rescore(
+            self.session, prospect_ids=[o.prospect_id for o in outcomes if o.prospect_id]
+        )
         self.session.commit()
 
     def import_result(self, run: ResearchRun, data: dict[str, Any]) -> ImportSummary:

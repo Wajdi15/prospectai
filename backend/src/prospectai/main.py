@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from prospectai import __version__
-from prospectai.api import meta, profile, prospects, research, sources
+from prospectai.api import campaigns, evidence, exports, meta, profile, prospects, research, sources
 from prospectai.api import settings as settings_api
 from prospectai.config import LOOPBACK_HOSTNAMES, Settings
 from prospectai.db.migrate import upgrade_to_head
@@ -139,6 +139,9 @@ def create_app(
     app.include_router(settings_api.router)
     app.include_router(research.router)
     app.include_router(prospects.router)
+    app.include_router(campaigns.router)
+    app.include_router(evidence.router)
+    app.include_router(exports.router)
     app.include_router(sources.router)
 
     dist = _frontend_dist(settings)

@@ -16,10 +16,22 @@ from prospectai.db.models import ResearchRun, UserProfile
 from prospectai.db.session import compact_database
 from prospectai.paths import AppPaths
 from prospectai.schemas.profile import CvInfo, DailyTargets, ProfileOut, ProfileUpdate
+from prospectai.services import scoring
 from prospectai.services.cv_service import StoredCv, delete_cv_file
 from prospectai.services.exchange_files import delete_run_files
 
 DEFAULT_DAILY_TARGETS = DailyTargets().model_dump()
+
+
+# Profile fields that scores depend on. Changing one scores every prospect again.
+SCORED_FIELDS = {
+    "skills",
+    "target_roles",
+    "target_industries",
+    "services_offered",
+    "target_countries",
+    "work_authorization",
+}
 
 
 class OnboardingIncompleteError(ValueError):
@@ -55,6 +67,8 @@ class ProfileService:
             if value is None and field in _LIST_OR_DICT_FIELDS:
                 value = _LIST_OR_DICT_FIELDS[field]()
             setattr(profile, field, value)
+        if SCORED_FIELDS & changes.keys():
+            scoring.rescore(self.session)
         self.session.commit()
         return profile
 
