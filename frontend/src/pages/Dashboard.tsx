@@ -7,7 +7,6 @@ import { api, type Profile, type ResearchSummary } from "@/lib/api";
 import { MODE_INFO } from "@/pages/Onboarding";
 
 const ROADMAP = [
-  { phase: "Phase 3", text: "Public sources (Greenhouse, Lever, OpenAlex, CORDIS, registries) and optional providers" },
   { phase: "Phase 4", text: "Campaigns, scoring with explanations, eligibility checks, filters and exports" },
   { phase: "Phase 5", text: "Individual outreach drafts, application tracking and suppression lists" },
 ];

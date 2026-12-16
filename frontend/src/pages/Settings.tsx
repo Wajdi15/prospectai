@@ -4,7 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type ClaudeCliStatus, type DataLocations } from "@/lib/api";
 import { ResearchSettingsCard } from "@/components/ResearchSettingsCard";
-import { ProvidersPanel } from "@/pages/Onboarding";
+import { CordisPanel, SourcesPanel } from "@/components/SourcesPanel";
 
 export function SettingsPage() {
   const [locations, setLocations] = useState<DataLocations | null>(null);
@@ -89,11 +89,36 @@ export function SettingsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Optional providers</CardTitle>
-          <CardDescription>Free tiers only. Each stops when its quota is used up (Phase 3).</CardDescription>
+          <CardTitle>Public sources</CardTitle>
+          <CardDescription>
+            Free sources ProspectAI can read itself. Each one is used only when you start it.
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <ProvidersPanel />
+          <SourcesPanel kind="public_source" />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>CORDIS data file</CardTitle>
+          <CardDescription>EU-funded research projects, read from a file on this computer.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <CordisPanel />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Optional providers</CardTitle>
+          <CardDescription>
+            Free tiers only. ProspectAI stops when a free allowance is used up and never spends paid
+            credits.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <SourcesPanel kind="provider" />
         </CardContent>
       </Card>
     </div>

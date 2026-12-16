@@ -1,5 +1,6 @@
 import { CheckCircle2, Upload } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { SourcesPanel } from "@/components/SourcesPanel";
 import { TagInput } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,7 +13,6 @@ import {
   type Options,
   type Profile,
   type ProfileUpdate,
-  type ProviderStatus,
   type QualificationKind,
   type Suggestion,
   type WorkAuthorization,
@@ -28,7 +28,7 @@ export const STEPS = [
   { id: "services", title: "Services for clients", description: "What you can offer as a freelancer." },
   { id: "daily", title: "Daily targets", description: "A goal, not a promise. Results depend on what exists." },
   { id: "claude", title: "Claude execution mode", description: "No API key is ever needed." },
-  { id: "providers", title: "Optional free APIs", description: "Skip this unless you already have keys." },
+  { id: "providers", title: "Optional free APIs", description: "Skip this unless you already have keys. All are off by default." },
 ] as const;
 
 type StepId = (typeof STEPS)[number]["id"];
@@ -552,76 +552,12 @@ function ClaudeStep({ value, onChange }: { value: ClaudeMode; onChange: (mode: C
         </label>
       ))}
       <p className="text-xs text-muted-foreground">
-        Research tasks run in Phase 2. Claude processes what you share with it remotely, under your
-        own Claude account.
+        Claude processes what you share with it remotely, under your own Claude account.
       </p>
     </fieldset>
   );
 }
 
 export function ProvidersPanel() {
-  const [providers, setProviders] = useState<ProviderStatus[]>([]);
-  const [keys, setKeys] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
-
-  const load = () => api.providers().then(setProviders).catch((e: Error) => setMessage({ kind: "error", text: e.message }));
-  useEffect(() => {
-    load();
-  }, []);
-
-  const save = async (id: string) => {
-    try {
-      await api.setProviderKey(id, keys[id] ?? "");
-      setKeys({ ...keys, [id]: "" });
-      setMessage({ kind: "info", text: "Key saved to your operating system keychain." });
-      load();
-    } catch (e) {
-      setMessage({ kind: "error", text: (e as Error).message });
-    }
-  };
-
-  const remove = async (id: string) => {
-    await api.deleteProviderKey(id).catch(() => undefined);
-    load();
-  };
-
-  return (
-    <div className="space-y-3">
-      <Alert variant="warning">
-        All providers are disabled by default. Their adapters arrive in Phase 3, after each provider's
-        current free quota has been checked. Keys are stored in your OS keychain, never in files.
-      </Alert>
-      {message && <Alert variant={message.kind}>{message.text}</Alert>}
-      {providers.map((p) => (
-        <div key={p.id} className="space-y-2 rounded-md border p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium">{p.name}</span>
-            <span className="flex gap-2">
-              <Badge variant={p.configured ? "default" : "outline"}>{p.configured ? "Key stored" : "No key"}</Badge>
-              <Badge variant="outline">Disabled</Badge>
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">{p.purpose}</p>
-          <div className="flex gap-2">
-            <Input
-              type="password"
-              autoComplete="off"
-              aria-label={`${p.name} API key`}
-              placeholder="API key"
-              value={keys[p.id] ?? ""}
-              onChange={(e) => setKeys({ ...keys, [p.id]: e.target.value })}
-            />
-            <Button type="button" variant="outline" onClick={() => save(p.id)} disabled={(keys[p.id] ?? "").length < 8}>
-              Save
-            </Button>
-            {p.configured && (
-              <Button type="button" variant="ghost" onClick={() => remove(p.id)}>
-                Remove
-              </Button>
-            )}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  return <SourcesPanel kind="provider" />;
 }

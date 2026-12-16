@@ -23,7 +23,7 @@ beforeEach(() => {
     installed: false, version: null, logged_in: null, auth_method: null,
     subscription_type: null, api_key_in_environment: false, note: "not found",
   });
-  vi.spyOn(api, "providers").mockResolvedValue([]);
+  vi.spyOn(api, "sources").mockResolvedValue([]);
   vi.spyOn(api, "updateProfile").mockResolvedValue(fictionalProfile);
 });
 

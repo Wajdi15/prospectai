@@ -78,15 +78,83 @@ export interface ClaudeCliStatus {
   note: string;
 }
 
-export interface ProviderStatus {
+export interface SourceCredential {
+  name: string;
+  label: string;
+  is_set: boolean;
+}
+
+export interface SourceStatus {
   id: string;
   name: string;
+  kind: "public_source" | "provider";
   purpose: string;
-  website: string;
-  configured: boolean;
+  sends: string;
+  docs_url: string;
+  limits: string;
+  available: boolean;
+  unavailable_reason: string | null;
+  credentials: SourceCredential[];
+  credentials_optional: boolean;
   enabled: boolean;
-  implemented: boolean;
-  note: string;
+  max_requests_per_period: number | null;
+  usage: {
+    period: "day" | "month" | "total";
+    period_start: string;
+    request_count: number;
+    blocked_reason: string | null;
+  };
+  keychain_error: string | null;
+}
+
+export interface SourceBalance {
+  detail: string;
+  remaining: number | null;
+  resets_at: string | null;
+  plan: string | null;
+}
+
+export interface CordisStatus {
+  imports_folder: string;
+  files: string[];
+  indexed_file: string | null;
+  indexed_at: string | null;
+  projects: number;
+  organizations: number;
+}
+
+export interface SourceOutcome {
+  created: number;
+  upgraded: number;
+  unchanged: number;
+  skipped: string[];
+  messages: string[];
+  suggestions: Record<string, string[]>;
+}
+
+export type RegistrySource = "companies_house" | "recherche_entreprises" | "openalex";
+
+export interface RegistryCandidate {
+  source: RegistrySource;
+  registry_id: string;
+  name: string;
+  country: string;
+  status: string | null;
+  summary: string;
+  page_url: string;
+  name_matches: boolean;
+}
+
+export type VerificationStatus =
+  | "not_checked"
+  | "deliverable"
+  | "risky"
+  | "undeliverable"
+  | "unknown";
+
+export interface ImportResult {
+  run: ResearchRun;
+  notes: string | null;
 }
 
 export interface DataLocations {
@@ -213,6 +281,8 @@ export interface Channel {
   source_url: string;
   verified_at: string | null;
   verification_method: string | null;
+  verification_status: VerificationStatus;
+  verification_detail: string | null;
   is_demo: boolean;
   evidence: Evidence[];
 }
@@ -261,7 +331,11 @@ export interface ProspectDetail extends ProspectRow {
     domain: string | null;
     website_url: string | null;
     description: string | null;
+    registry_source: string | null;
+    registry_id: string | null;
+    registry_status: string | null;
     is_demo: boolean;
+    evidence: Evidence[];
   } | null;
   evidence: Evidence[];
   contacts: Contact[];
@@ -347,11 +421,48 @@ export const api = {
   backup: () =>
     request<{ file: string; size_bytes: number }>("/api/settings/backup", { method: "POST" }),
   claudeCli: () => request<ClaudeCliStatus>("/api/settings/claude-cli"),
-  providers: () => request<ProviderStatus[]>("/api/settings/providers"),
-  setProviderKey: (id: string, apiKey: string) =>
-    request<void>(`/api/settings/providers/${encodeURIComponent(id)}/key`, json("PUT", { api_key: apiKey })),
-  deleteProviderKey: (id: string) =>
-    request<void>(`/api/settings/providers/${encodeURIComponent(id)}/key`, { method: "DELETE" }),
+  sources: () => request<SourceStatus[]>("/api/sources"),
+  updateSource: (id: string, data: { enabled: boolean; max_requests_per_period: number | null }) =>
+    request<void>(`/api/sources/${encodeURIComponent(id)}/settings`, json("PUT", data)),
+  setCredentials: (id: string, values: Record<string, string>) =>
+    request<void>(`/api/sources/${encodeURIComponent(id)}/credentials`, json("PUT", { values })),
+  deleteCredentials: (id: string) =>
+    request<void>(`/api/sources/${encodeURIComponent(id)}/credentials`, { method: "DELETE" }),
+  sourceBalance: (id: string) =>
+    request<SourceBalance>(`/api/sources/${encodeURIComponent(id)}/balance`),
+  importJobBoard: (data: {
+    source: "greenhouse" | "lever";
+    board: string;
+    organization?: string;
+    website?: string;
+    keywords: string[];
+    limit?: number;
+  }) => request<ImportResult>("/api/sources/job-board", json("POST", data)),
+  cordis: () => request<CordisStatus>("/api/sources/cordis"),
+  indexCordis: () => request<CordisStatus>("/api/sources/cordis/index", { method: "POST" }),
+  searchCordis: (data: { keywords: string[]; kind: "research" | "client"; limit?: number }) =>
+    request<ImportResult>("/api/sources/cordis/search", json("POST", data)),
+  setWebsite: (organizationId: number, url: string) =>
+    request<void>(`/api/organizations/${organizationId}/website`, json("PUT", { url })),
+  scanWebsite: (organizationId: number) =>
+    request<SourceOutcome>(`/api/organizations/${organizationId}/scan-website`, { method: "POST" }),
+  registrySearch: (organizationId: number, source: RegistrySource, query?: string) =>
+    request<{ candidates: RegistryCandidate[]; note: string | null }>(
+      `/api/organizations/${organizationId}/registry/search`,
+      json("POST", { source, query: query || null }),
+    ),
+  registryLink: (organizationId: number, source: RegistrySource, registryId: string) =>
+    request<SourceOutcome>(
+      `/api/organizations/${organizationId}/registry/link`,
+      json("POST", { source, registry_id: registryId }),
+    ),
+  hunterSearch: (organizationId: number) =>
+    request<SourceOutcome>(`/api/organizations/${organizationId}/hunter`, { method: "POST" }),
+  verifyChannel: (channelId: number, provider: "hunter" | "verifalia") =>
+    request<{ status: VerificationStatus; method: string; detail: string }>(
+      `/api/channels/${channelId}/verify`,
+      json("POST", { provider }),
+    ),
 
   agents: () => request<AgentInfo[]>("/api/research/agents"),
   createRun: (data: RunCreate) => request<ResearchRun>("/api/research/runs", json("POST", data)),
@@ -359,7 +470,7 @@ export const api = {
   run: (id: number) => request<ResearchRun>(`/api/research/runs/${id}`),
   runPrompt: (id: number) => request<RunPrompt>(`/api/research/runs/${id}/prompt`),
   importResult: (id: number, content: string) =>
-    request<{ run: ResearchRun; notes: string | null }>(
+    request<ImportResult>(
       `/api/research/runs/${id}/import`,
       json("POST", { content }),
     ),

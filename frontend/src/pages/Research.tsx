@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { PublicSourcesCard } from "@/components/PublicSourcesCard";
 import { DemoBadge, formatDateTime, MODE_LABELS, RunStatusBadge } from "@/components/research";
 import { TagInput } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
@@ -157,6 +158,8 @@ export function ResearchPage({ profile }: { profile: Profile }) {
           </Button>
         </CardContent>
       </Card>
+
+      <PublicSourcesCard />
 
       <Card>
         <CardHeader>
