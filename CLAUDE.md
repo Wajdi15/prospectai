@@ -20,7 +20,7 @@ prospectai serve            # http://127.0.0.1:8765
 # frontend (from frontend/)
 npm test
 npm run build               # also type-checks
-npm run dev                 # http://127.0.0.1:5173, proxies /api to the backend
+npm run dev                 # http://127.0.0.1:5173; backend needs PROSPECTAI_DEV=1
 
 # repository
 python scripts/privacy_audit.py

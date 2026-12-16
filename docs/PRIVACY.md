@@ -82,8 +82,11 @@ stored. French companies that object to commercial prospecting
 
 * **See:** Settings lists every folder. `prospectai paths` prints them.
 * **Back up:** Settings → "Back up database now", or `prospectai backup`.
-* **Delete:** Profile → "Delete profile and CV" removes your profile, CV file and campaign
-  data. To remove everything, delete the folders listed by `prospectai paths`.
+* **Delete:** Profile → "Delete profile and CV" removes your profile, CV file, campaign
+  data and research history, including the task and result files in the exchange folder.
+  Deleted rows are overwritten in the database file. Backups you made earlier are not
+  changed: delete them from the backups folder. To remove everything, delete the folders
+  listed by `prospectai paths`.
 * **Export:** CSV and JSON export arrives in Phase 4.
 
 ## For contributors

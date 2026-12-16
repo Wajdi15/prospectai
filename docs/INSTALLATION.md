@@ -18,7 +18,7 @@ backend and frontend dependencies, build the UI, and create your private data fo
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://github.com/<owner>/prospectai.git
+git clone https://github.com/Wajdi15/prospectai.git
 cd prospectai
 .\scripts\setup.ps1
 .\scripts\start.ps1
@@ -30,7 +30,7 @@ If PowerShell blocks scripts, allow them for this session only:
 ### macOS and Linux
 
 ```bash
-git clone https://github.com/<owner>/prospectai.git
+git clone https://github.com/Wajdi15/prospectai.git
 cd prospectai
 chmod +x scripts/*.sh
 ./scripts/setup.sh
@@ -63,11 +63,14 @@ prospectai serve
 Run two terminals:
 
 ```bash
-# terminal 1
-cd backend && prospectai serve --no-browser
+# terminal 1: PROSPECTAI_DEV=1 lets the Vite dev server's origin call the API
+cd backend && PROSPECTAI_DEV=1 prospectai serve --no-browser
 # terminal 2
 cd frontend && npm run dev     # http://127.0.0.1:5173
 ```
+
+In PowerShell, set the variable first: `$env:PROSPECTAI_DEV = "1"`. Do not set it for
+everyday use: in development mode any page served on port 5173 can call the API.
 
 ## Configuration (environment variables)
 
@@ -78,6 +81,7 @@ cd frontend && npm run dev     # http://127.0.0.1:5173
 | `PROSPECTAI_PORT` | `8765` | Local port |
 | `PROSPECTAI_HOST` | `127.0.0.1` | Only loopback addresses are accepted |
 | `PROSPECTAI_MAX_UPLOAD_MB` | `5` | CV size limit |
+| `PROSPECTAI_DEV` | off | `1` trusts the Vite dev server (`http://127.0.0.1:5173`); development only |
 
 Both data folders must be outside the repository and separate from each other. Otherwise
 the app refuses to start.

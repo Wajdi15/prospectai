@@ -113,3 +113,26 @@ be read.
   addresses on sites that render contact details with JavaScript.
 * The real OS keychain is still untested (in-memory store in tests).
 
+
+## Security review before the first public release (2026-12-16)
+
+Three independent reviews covered the network and parsing code, the local API and files,
+and the frontend, repository and dependencies. No critical or high findings. Everything
+below was fixed and has a regression test.
+
+| Finding | Fix | Check |
+|---|---|---|
+| Slow regular expressions on hostile input (robots.txt rules, email extraction, result parsing, log redaction, CV snippets) | Linear robots.txt matcher, bounded patterns, plain string search for result code blocks, input capped before slow steps | timing tests in `test_robots_and_parsing.py`, `test_result_parsing.py`, `test_logging.py`, `test_cv_extraction.py` |
+| CV parsing blocked the server; PDF bombs | Upload runs in a worker thread; pypdf replaces PyMuPDF (AGPL) with 10 MB stream caps and no external decoder | `test_cv_upload.py` |
+| Vite dev origin trusted in normal use | Only with `PROSPECTAI_DEV=1` | `test_security.py` |
+| Profile deletion left data behind | Runs, task files and result files deleted; `secure_delete` and compaction | `test_profile_api.py` |
+| Claude Code agent isolation | More denied hosts, per-user temp folder on Linux, every start counts toward the daily cap | `test_claude_runner.py` |
+| Planted Claude Code settings in the exchange folder | Unknown `.claude/`, `.mcp.json` and `CLAUDE.local.md` files moved to quarantine at start | `test_exchange_files.py` |
+| Unknown Hunter balance let calls through; two checks could both spend the last free credit | Unknown balance blocks the call; one lock per provider around check and call | `test_providers.py` |
+| Unexpected parser and URL errors became HTTP 500; no total time limit; IPv6 translation prefixes | Mapped to blocked-URL errors, overall deadline, charset allowlist, embedded IPv4 checked | `test_http_client.py`, `test_robots_and_parsing.py` |
+| Privacy audit skipped non-ASCII file names and UTF-16 files, missed national phone formats | NUL-separated paths, UTF-16 decoding, more patterns and file types, lockfile check | `test_privacy_audit.py` |
+| CI supply chain | Actions pinned by SHA, no stored token, fixed gitleaks checksum, `npm audit` and `pip-audit` jobs, Dependabot | CI on GitHub |
+
+Backend: 308 tests pass, ruff clean. Frontend: 18 tests pass, build succeeds.
+`npm audit` and `pip-audit`: no known vulnerabilities. Remaining risks are listed under
+"Known limitations" in [SECURITY.md](../SECURITY.md).

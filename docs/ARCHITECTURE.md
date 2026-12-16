@@ -225,4 +225,5 @@ never actionable, whatever its score.
 | Own robots.txt parser | The standard library used first-match rules until recent patch releases; RFC 9309 needs longest-match. |
 | CORDIS from a user-downloaded file | `cordis.europa.eu/robots.txt` disallows `/data/` for automated agents, and the REST API puts its key in the URL. |
 | Prospeo not supported | Its API returns addresses without a source page and does not say whether they are pattern-built. |
+| pypdf for CV text | BSD licence, compatible with MIT distribution (PyMuPDF is AGPL). Its stream limits are lowered for CVs so a crafted PDF cannot expand into gigabytes. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |

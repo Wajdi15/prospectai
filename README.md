@@ -1,50 +1,67 @@
 # ProspectAI
 
-**Local-first, open-source prospect research for software engineers, freelancers and
-researchers.** It is inspired by Apollo.io, but it runs on your own computer and uses
-your own Claude subscription. No API key is needed and no paid service is required.
+[![CI](https://github.com/Wajdi15/prospectai/actions/workflows/ci.yml/badge.svg)](https://github.com/Wajdi15/prospectai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Status: Phase 3 of 7 (contact intelligence).** Onboarding, local storage, research tasks
-> for Cowork, Claude Code and manual chat, validated JSON import with evidence and
-> deduplication, and optional public sources (job boards, registers, CORDIS, official
-> websites) and free-tier providers work. A synthetic demo shows the whole flow. Scoring,
-> campaigns and exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Local-first, open-source prospect research for software engineers, freelancers and
+researchers.** ProspectAI finds jobs, freelance clients, decision-makers and research
+positions, and keeps the evidence for every one of them. It runs on your own computer and
+uses your own Claude subscription: no API key, no cloud database, no paid service.
+
+> **Status: Phase 3 of 7 (contact intelligence).** Onboarding, local storage, research with
+> Claude (Cowork, Claude Code or manual chat), validated import with evidence and
+> deduplication, public sources and optional free-tier providers work. Scoring, campaigns
+> and exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 > [docs/PROGRESS.md](docs/PROGRESS.md).
 
-## What ProspectAI does
+## Contents
 
-ProspectAI helps you find and organize, with evidence for every item:
+* [What it does](#what-it-does)
+* [Quick start](#quick-start)
+* [Using Claude without an API key](#using-claude-without-an-api-key)
+* [Where your data is stored](#where-your-data-is-stored)
+* [Public sources and optional providers](#public-sources-and-optional-providers)
+* [Privacy limitations](#privacy-limitations)
+* [Development](#development)
+* [Documentation](#documentation)
+* [Contributing](#contributing) · [License](#license)
+
+## What it does
+
+ProspectAI helps you find and organize, with a source URL for every item:
 
 * software engineering **jobs**,
 * potential **freelance clients**, and the founders and technical decision-makers behind them,
 * **research positions** and PhD openings,
-* **published, professional** contact channels (official application pages, published
-  business emails).
+* **published, professional** contact channels: official application pages, published
+  business emails and business phone numbers.
 
-The default daily goal is 30 qualified opportunities (15 jobs, 10 clients, 5 research), and
-you can change it. **This is a target, not a promise.** What you actually get depends on
-the openings that exist, the public sources available and your Claude usage limits.
-ProspectAI never guarantees contacts, interviews or clients.
+You set a daily goal during onboarding (30 by default: 15 jobs, 10 clients, 5 research).
+**It is a target, not a promise.** What you get depends on the openings that exist, the
+sources you turn on and your Claude usage limits. ProspectAI never guarantees contacts,
+interviews or clients.
 
-**It will never:**
+**ProspectAI will never:**
 
-* invent contacts, qualifications or opportunities (every record needs a source URL),
+* invent contacts, qualifications or opportunities (every record needs evidence),
 * guess email addresses, or collect private phone numbers and personal emails,
-* send email (it writes drafts; you send them yourself),
+* send email (it will write drafts; you send them yourself),
 * infer your location or work authorization,
 * upload your data anywhere or collect telemetry.
 
-## How it works
+### How it works
 
 ```
 React UI ──► FastAPI on 127.0.0.1 ──► SQLite in your app-data folder
                     │
-                    └──► exchange folder ◄──► Claude (Cowork, Claude Code CLI or manual chat)
+                    ├──► exchange folder ◄──► Claude (Cowork, Claude Code CLI or manual chat)
+                    └──► public sources you turned on (job boards, registers, official websites)
 ```
 
-Details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Everything Claude or a website returns is treated as untrusted data and checked against a
+schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Install
+## Quick start
 
 You need **Python 3.11+**, **Node.js 20+** and **Git**. Full instructions and
 troubleshooting: [docs/INSTALLATION.md](docs/INSTALLATION.md).
@@ -52,7 +69,7 @@ troubleshooting: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 **Windows (PowerShell)**
 
 ```powershell
-git clone https://github.com/<owner>/prospectai.git
+git clone https://github.com/Wajdi15/prospectai.git
 cd prospectai
 .\scripts\setup.ps1
 .\scripts\start.ps1
@@ -61,13 +78,18 @@ cd prospectai
 **macOS / Linux**
 
 ```bash
-git clone https://github.com/<owner>/prospectai.git
+git clone https://github.com/Wajdi15/prospectai.git
 cd prospectai
 ./scripts/setup.sh
 ./scripts/start.sh
 ```
 
-The app opens at <http://127.0.0.1:8765>.
+The app opens at <http://127.0.0.1:8765> and only listens on your own computer.
+
+**Try it without Claude:** on the Research page, **Load synthetic demo** runs the whole
+workflow with fictional organizations on `example.com`, `example.org` and `example.net`.
+Some demo items are rejected on purpose, to show the checks. Demo records are labeled
+everywhere, and **Remove demo data** deletes them.
 
 ## Using Claude without an API key
 
@@ -77,12 +99,10 @@ modes during onboarding:
 | Mode | What you need | How it works |
 |---|---|---|
 | **Cowork** | Claude desktop app with Cowork on a plan that includes it | ProspectAI writes task files to a dedicated exchange folder. Cowork does the research and writes JSON back. You import the results, or let ProspectAI watch the folder. |
-| **Claude Code** | The official `claude` CLI, signed in with your Claude subscription | When you click Run, ProspectAI starts the CLI with web search and web fetch only, a time limit, a turn limit and a daily cap. It removes `ANTHROPIC_API_KEY` and other billing variables from the CLI's environment so API billing is never used. |
+| **Claude Code** | The official `claude` CLI, signed in with your Claude subscription | When you click Run, ProspectAI starts the CLI with web search and web fetch only, a time limit, a turn limit and a daily cap. It removes `ANTHROPIC_API_KEY` and other billing variables from the CLI's environment, so API billing is never used. |
 | **Manual chat** | Any Claude chat | Copy a generated prompt, then paste or upload the JSON answer. |
 
 Setup steps: [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md).
-
-### Subscription requirements and usage limits
 
 * Cowork and Claude Code are features of paid Claude plans. Which plans include them can
   change, so check Anthropic's current plan page.
@@ -93,13 +113,6 @@ Setup steps: [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md).
 * Anthropic says subscription plans assume ordinary, individual use of Claude Code. The
   Claude Code mode is optional and runs only when you click Run; see
   [docs/CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md#mode-b-claude-code-cli-optional).
-
-### Trying it without Claude
-
-On the Research page, **Load synthetic demo** runs the whole workflow (task file, result
-file, validation, import, deduplication) with fictional organizations on `example.com`,
-`example.org` and `example.net`. Some demo items are rejected on purpose, to show the
-checks. Demo records are labeled everywhere and **Remove demo data** deletes them.
 
 ## Where your data is stored
 
@@ -112,27 +125,28 @@ Everything stays on your computer, **outside this repository**:
 | Linux | `~/.local/share/ProspectAI` | `~/.local/share/ProspectAI-Exchange` |
 
 Run `prospectai paths` to see the exact folders. Optional API keys go to your OS keychain
-(Windows Credential Manager, macOS Keychain or Secret Service). You can back up the database
-from Settings or with `prospectai backup`. Deleting your profile also deletes your CV.
+(Windows Credential Manager, macOS Keychain or Secret Service), never to files. You can back
+up the database from Settings or with `prospectai backup`. Deleting your profile also
+deletes your CV.
 
 ## Public sources and optional providers
 
 Every source is **off by default**. You turn each one on in Settings, and it runs only when
-you click an action. Details, limits and what each one receives are in
-[docs/SOURCES.md](docs/SOURCES.md).
+you click an action. Limits and what each one receives: [docs/SOURCES.md](docs/SOURCES.md).
 
-* **Public sources, no key:** Greenhouse and Lever job boards, OpenAlex/ROR, CORDIS (from a
-  file you download yourself), the French Recherche d'entreprises API, and official company
-  and university websites.
-* **Free key:** UK Companies House.
-* **Optional contact providers (free tiers only):** Hunter and Verifalia. ProspectAI asks
-  each one how much free allowance is left before every call and stops when it is used up;
-  it never spends paid credits. Prospeo is not supported, because its API returns addresses
-  without the page they were published on.
+| Kind | Sources |
+|---|---|
+| Public, no key | Greenhouse and Lever job boards, OpenAlex/ROR, CORDIS (from a file you download yourself), the French Recherche d'entreprises API, official company and university websites |
+| Public, free key | UK Companies House |
+| Contact providers, free tiers only | Hunter, Verifalia |
 
-ProspectAI follows robots.txt, terms of use and rate limits. It never reads social networks
-or job aggregators, and never bypasses logins, CAPTCHAs or anti-bot protection. Free quotas
-are never hardcoded; you can also set your own limit per source.
+* ProspectAI asks each provider how much free allowance is left before every call, stops
+  when it is used up and never spends paid credits. Free quotas are never hardcoded, and
+  you can set your own lower limit per source.
+* It follows robots.txt, terms of use and rate limits. It never reads social networks or
+  job aggregators, and never bypasses logins, CAPTCHAs or anti-bot protection.
+* Prospeo is not supported: its API returns addresses without the page they were
+  published on.
 
 ## Privacy limitations
 
@@ -140,26 +154,54 @@ are never hardcoded; you can also set your own limit per source.
   remotely by Anthropic** under your Claude account terms. Task files contain only the
   minimum professional context a task needs. Your CV file and database are never given
   to Claude.
+* Sources and providers you turn on receive what [docs/SOURCES.md](docs/SOURCES.md) lists
+  for each one (for example, a company domain for Hunter).
 * Other programs running under your OS user account can read your data folder, just as
   they can read any of your files.
-* See [docs/PRIVACY.md](docs/PRIVACY.md).
+* More: [docs/PRIVACY.md](docs/PRIVACY.md).
 
-## Screenshots
+## Development
 
-Screenshots will be added in Phase 4, made with synthetic demo data only. Demo records are
-always labeled "Demo data (fictional)" in the UI.
+```bash
+# backend (from backend/, with the virtual environment active)
+pytest
+ruff check . && ruff format --check .
+
+# frontend (from frontend/)
+npm test
+npm run build        # also type-checks
+npm run dev          # http://127.0.0.1:5173; start the backend with PROSPECTAI_DEV=1
+
+# repository
+python scripts/privacy_audit.py
+```
+
+Install the pre-commit hooks once with `pip install pre-commit && pre-commit install`. They
+run gitleaks, ruff and the privacy audit before every commit. Contributor rules for humans
+and coding agents are in [CLAUDE.md](CLAUDE.md).
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [INSTALLATION.md](docs/INSTALLATION.md) | Setup on Windows, macOS and Linux, troubleshooting |
+| [CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md) | Connecting Cowork, Claude Code or manual chat |
+| [SOURCES.md](docs/SOURCES.md) | Every public source and provider, its limits and what it receives |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, data flow and design decisions |
+| [DATABASE.md](docs/DATABASE.md) | Tables and migrations |
+| [PRIVACY.md](docs/PRIVACY.md) | What is stored, where, and who sees it |
+| [SECURITY.md](SECURITY.md) | Threat model and how to report a vulnerability |
+| [ROADMAP.md](docs/ROADMAP.md) · [PROGRESS.md](docs/PROGRESS.md) | Phases and verified progress |
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md). Never commit personal data:
-use fictional people such as "Alex Example" and `example.com` addresses. Report security
-issues as described in [SECURITY.md](SECURITY.md).
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md). Never commit personal
+data: use fictional people such as "Alex Example" and `example.com` addresses. Report
+security issues as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
 ProspectAI is released under the [MIT License](LICENSE).
 
-Third-party note: PDF text extraction uses **PyMuPDF**, which is licensed under AGPL-3.0 (or a
-commercial license from Artifex). ProspectAI does not include PyMuPDF. It is installed as a
-separate dependency. If you redistribute a bundle that includes PyMuPDF, the AGPL terms apply
-to that bundle.
+ProspectAI is an independent project. It is not affiliated with or endorsed by Anthropic,
+Apollo.io or any of the sources and providers it can connect to.

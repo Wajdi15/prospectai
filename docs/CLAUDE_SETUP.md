@@ -140,6 +140,13 @@ Ask it to "run the ProspectAI task tasks/<task_id>.json", then import the result
 Mode A. ProspectAI rewrites these files when it starts, so edit the sources in
 `backend/src/prospectai/agents/` instead.
 
+Any other Claude Code configuration in that folder (`.claude/settings*.json`, hooks,
+commands, `.mcp.json`, `CLAUDE.local.md`) is moved to `archive/quarantine/` in the exchange
+folder when ProspectAI starts, and the log says so. A research session that read a hostile
+page could otherwise leave settings that pre-approve tools or run hooks the next time you
+open Claude Code there. This includes permissions you approved with "don't ask again" in
+that folder: you will be asked again.
+
 ## Sources
 
 * Cowork: <https://claude.com/docs/cowork/overview>,
