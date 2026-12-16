@@ -6,41 +6,12 @@ Secrets are never written to the database, settings files, logs or API responses
 from __future__ import annotations
 
 import contextlib
-from dataclasses import dataclass
 from typing import Protocol
 
 import keyring
 import keyring.errors
 
 KEYRING_SERVICE = "ProspectAI"
-
-
-@dataclass(frozen=True)
-class ProviderInfo:
-    id: str
-    name: str
-    purpose: str
-    website: str
-
-
-# Optional integrations. Each one is disabled by default and is only implemented in
-# Phase 3, after its current official API documentation and free quota have been checked.
-PROVIDERS: dict[str, ProviderInfo] = {
-    p.id: p
-    for p in (
-        ProviderInfo("hunter", "Hunter", "Email lookup and verification", "https://hunter.io"),
-        ProviderInfo("prospeo", "Prospeo", "Professional email finder", "https://prospeo.io"),
-        ProviderInfo(
-            "verifalia", "Verifalia", "Email address verification", "https://verifalia.com"
-        ),
-        ProviderInfo(
-            "companies_house",
-            "Companies House",
-            "UK company registry (free key)",
-            "https://developer.company-information.service.gov.uk",
-        ),
-    )
-}
 
 
 class SecretStoreUnavailableError(RuntimeError):
@@ -98,7 +69,11 @@ class MemorySecretStore:
         self._values.pop(name, None)
 
 
-def provider_secret_name(provider_id: str) -> str:
-    if provider_id not in PROVIDERS:
-        raise KeyError(provider_id)
-    return f"provider/{provider_id}/api_key"
+def provider_secret_name(provider_id: str, field_name: str = "api_key") -> str:
+    """Keychain entry for one credential of a source in services/sources/registry.py."""
+    from prospectai.services.sources.registry import SOURCES
+
+    info = SOURCES.get(provider_id)
+    if info is None or field_name not in {c.name for c in info.credentials}:
+        raise KeyError(f"{provider_id}/{field_name}")
+    return f"provider/{provider_id}/{field_name}"

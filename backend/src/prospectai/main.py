@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from prospectai import __version__
-from prospectai.api import meta, profile, prospects, research
+from prospectai.api import meta, profile, prospects, research, sources
 from prospectai.api import settings as settings_api
 from prospectai.config import LOOPBACK_HOSTNAMES, Settings
 from prospectai.db.migrate import upgrade_to_head
@@ -24,8 +24,10 @@ from prospectai.security import CLIENT_HEADER, RequestGuardMiddleware
 from prospectai.services.claude_cli import ClaudeCliStatus, detect_claude_cli
 from prospectai.services.claude_runner import ClaudeRunner
 from prospectai.services.exchange_files import install_exchange_files
+from prospectai.services.http_client import SafeHttpClient
 from prospectai.services.preferences import load_preferences
 from prospectai.services.result_watcher import ResultWatcher
+from prospectai.services.robots import RobotsCache
 from prospectai.services.secrets import KeyringSecretStore, SecretStore
 
 logger = logging.getLogger("prospectai")
@@ -69,6 +71,7 @@ def create_app(
     paths: AppPaths | None = None,
     secret_store: SecretStore | None = None,
     claude_detector: Callable[[], ClaudeCliStatus] = detect_claude_cli,
+    http_client: SafeHttpClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     paths = paths or resolve_paths(settings)
@@ -86,6 +89,7 @@ def create_app(
             _app.state.result_watcher.start()
         yield
         _app.state.result_watcher.stop()
+        _app.state.http_client.close()
         engine.dispose()
         shutdown_logging()
 
@@ -105,6 +109,9 @@ def create_app(
     app.state.claude_detector = claude_detector
     app.state.claude_status_cache = {}
     app.state.claude_runner = ClaudeRunner(app.state.session_factory, paths, claude_detector)
+    # Every request ProspectAI makes itself goes through this client (SSRF checks, limits).
+    app.state.http_client = http_client or SafeHttpClient()
+    app.state.robots_cache = RobotsCache(app.state.http_client)
     app.state.result_watcher = ResultWatcher(
         app.state.session_factory,
         paths,
@@ -132,6 +139,7 @@ def create_app(
     app.include_router(settings_api.router)
     app.include_router(research.router)
     app.include_router(prospects.router)
+    app.include_router(sources.router)
 
     dist = _frontend_dist(settings)
     if dist is not None:

@@ -106,9 +106,14 @@ def _row(
     )
 
 
-def _evidence_for(session: Session, column: sa.ColumnElement[int | None], value: int) -> list:
+def _evidence_for(
+    session: Session,
+    column: sa.ColumnElement[int | None],
+    value: int,
+    *extra: sa.ColumnElement[bool],
+) -> list:
     rows = session.scalars(
-        sa.select(Evidence).where(column == value).order_by(Evidence.retrieved_at.desc())
+        sa.select(Evidence).where(column == value, *extra).order_by(Evidence.retrieved_at.desc())
     )
     return [EvidenceOut.model_validate(e, from_attributes=True) for e in rows]
 
@@ -123,8 +128,10 @@ def _channels(session: Session, owner: sa.ColumnElement[int | None], value: int)
             type=c.channel_type,
             value=c.value,
             source_url=c.source_url,
+            verification_status=c.verification_status,
             verified_at=c.verified_at,
             verification_method=c.verification_method,
+            verification_detail=c.verification_detail,
             is_demo=c.is_demo,
             evidence=_evidence_for(session, Evidence.contact_channel_id, c.id),
         )
@@ -169,7 +176,17 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         posted_at=opportunity.posted_at if opportunity else None,
         deadline_at=opportunity.deadline_at if opportunity else None,
         agent_notes=prospect.agent_notes,
-        organization=OrganizationOut.model_validate(organization, from_attributes=True)
+        organization=OrganizationOut.model_validate(organization, from_attributes=True).model_copy(
+            update={
+                # Facts about the organization itself (registers), not the posting's pages.
+                "evidence": _evidence_for(
+                    session,
+                    Evidence.organization_id,
+                    organization.id,
+                    Evidence.opportunity_id.is_(None),
+                )
+            }
+        )
         if organization
         else None,
         evidence=evidence,

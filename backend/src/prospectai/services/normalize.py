@@ -148,8 +148,8 @@ def normalize_name(name: str, *, strip_legal_suffix: bool = False) -> str:
 def is_public_hostname(host: str) -> bool:
     """False for localhost, IP literals and single-label names.
 
-    Research results must point at public websites. Phase 3 adds DNS-level SSRF checks
-    before ProspectAI fetches anything itself.
+    Research results must point at public websites. When ProspectAI fetches a page itself,
+    services/http_client.py also checks the resolved addresses.
     """
     host = host.strip("[]").rstrip(".").lower()
     if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):

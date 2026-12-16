@@ -1,0 +1,380 @@
+"""Read published contact details from an HTML page, with the text around each one.
+
+Pages are untrusted: they are parsed as data with the standard library parser, scripts and
+styles are ignored, nothing is executed, and only short excerpts are kept as evidence.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from urllib.parse import unquote, urljoin, urlsplit
+
+from prospectai.services.normalize import (
+    clean_text,
+    is_free_mail_domain,
+    is_valid_email,
+    phone_digits,
+)
+
+SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
+BLOCK_TAGS = {
+    "p", "div", "li", "ul", "ol", "br", "tr", "td", "th", "table", "section", "article",
+    "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "address", "dd", "dt", "nav",
+}  # fmt: skip
+EXCERPT_RADIUS = 120
+MAX_TEXT_CHARS = 400_000
+
+EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}")
+PHONE_LABEL = re.compile(
+    r"(?:tel(?:ephone|efon|éfono)?|t[ée]l[ée]phone|phone|fon|switchboard|zentrale)\.?\s*[:.]?\s*"
+    r"(\+?\(?\d[\d\s()./-]{6,20}\d)",
+    re.IGNORECASE,
+)
+MOBILE_WORDS = re.compile(r"mobil|mobile|cell|handy|portable|gsm|whatsapp", re.IGNORECASE)
+
+# Role mailboxes: published for the organization rather than for one person.
+ROLE_LOCAL_PARTS = frozenset(
+    {
+        "info",
+        "information",
+        "contact",
+        "contacts",
+        "hello",
+        "hi",
+        "office",
+        "mail",
+        "team",
+        "jobs",
+        "job",
+        "careers",
+        "career",
+        "recruiting",
+        "recruitment",
+        "recruit",
+        "hr",
+        "people",
+        "talent",
+        "apply",
+        "applications",
+        "bewerbung",
+        "bewerbungen",
+        "karriere",
+        "jobs-de",
+        "sales",
+        "business",
+        "bd",
+        "partners",
+        "partnerships",
+        "press",
+        "media",
+        "presse",
+        "kontakt",
+        "contacto",
+        "contatto",
+        "bonjour",
+        "accueil",
+        "secretariat",
+        "sekretariat",
+        "empfang",
+        "reception",
+        "enquiries",
+        "inquiries",
+        "enquiry",
+        "inquiry",
+        "support",
+        "service",
+        "services",
+        "hallo",
+        "welcome",
+        "emploi",
+        "emplois",
+        "recrutement",
+        "vacatures",
+        "werken",
+        "solliciteren",
+    }
+)
+# Mailboxes that are not a way to reach anyone for work.
+IGNORED_LOCAL_PARTS = frozenset(
+    {
+        "noreply",
+        "no-reply",
+        "donotreply",
+        "do-not-reply",
+        "postmaster",
+        "abuse",
+        "webmaster",
+        "hostmaster",
+        "privacy",
+        "datenschutz",
+        "dpo",
+        "gdpr",
+        "rgpd",
+        "unsubscribe",
+        "bounce",
+        "bounces",
+        "mailer-daemon",
+        "security",
+    }
+)
+
+# Mobile number prefixes in some European numbering plans. Numbers that look like mobile
+# numbers are skipped, because they may be private. This is a heuristic, not a guarantee.
+MOBILE_PREFIXES = (
+    "+4915", "+4916", "+4917", "+336", "+337", "+447", "+316", "+324", "+346", "+347",
+    "+393", "+3538", "+436", "+4175", "+4176", "+4177", "+4178", "+4179", "+3519",
+    "+467", "+479", "+454", "+455",
+    "+352621", "+352661", "+352671", "+352691",  # privacy-audit: allow (prefixes only)
+)  # fmt: skip
+
+ATS_PATTERNS = {
+    "greenhouse": re.compile(
+        r"^https://(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_board\?for=)?"
+        r"([A-Za-z0-9_-]{2,80})",
+        re.IGNORECASE,
+    ),
+    "lever": re.compile(r"^https://jobs(?:\.eu)?\.lever\.co/([A-Za-z0-9_-]{2,80})", re.IGNORECASE),
+}
+
+
+@dataclass
+class Link:
+    url: str
+    text: str
+
+
+@dataclass
+class Page:
+    url: str
+    title: str
+    text: str
+    links: list[Link] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class FoundEmail:
+    value: str
+    role: bool
+    excerpt: str
+
+
+@dataclass(frozen=True)
+class FoundPhone:
+    value: str
+    excerpt: str
+
+
+class _PageParser(HTMLParser):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.parts: list[str] = []
+        self.size = 0
+        self.links: list[Link] = []
+        self.title_parts: list[str] = []
+        self._skip = 0
+        self._in_title = False
+        self._href: str | None = None
+        self._link_text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in SKIP_TAGS:
+            self._skip += 1
+        if tag == "title":
+            self._in_title = True
+        if tag in BLOCK_TAGS:
+            self.parts.append("\n")
+        if tag == "a":
+            href = dict(attrs).get("href")
+            self._href = href.strip() if href else None
+            self._link_text = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in SKIP_TAGS and self._skip:
+            self._skip -= 1
+        if tag == "title":
+            self._in_title = False
+        if tag in BLOCK_TAGS:
+            self.parts.append("\n")
+        if tag == "a" and self._href is not None:
+            href = self._href
+            if not href.lower().startswith(("javascript:", "data:")):
+                url = (
+                    href
+                    if href.lower().startswith(("mailto:", "tel:"))
+                    else urljoin(self.base_url, href)
+                )
+                self.links.append(Link(url=url, text=clean_text(" ".join(self._link_text))))
+            self._href = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title_parts.append(data)
+            return
+        if self._skip or self.size > MAX_TEXT_CHARS:
+            return
+        self.parts.append(data)
+        self.size += len(data)
+        if self._href is not None:
+            self._link_text.append(data)
+
+
+def parse_page(html: str, url: str) -> Page:
+    parser = _PageParser(url)
+    parser.feed(html[: MAX_TEXT_CHARS * 4])
+    parser.close()
+    raw_lines = "".join(parser.parts).split("\n")
+    lines = (re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in raw_lines)
+    text = "\n".join(line for line in lines if line)
+    title = clean_text(" ".join(parser.title_parts))[:300]
+    return Page(url=url, title=title, text=text, links=parser.links)
+
+
+def excerpt_around(text: str, needle: str, radius: int = EXCERPT_RADIUS) -> str | None:
+    index = text.casefold().find(needle.casefold())
+    if index < 0:
+        return None
+    start, end = max(0, index - radius), min(len(text), index + len(needle) + radius)
+    # Do not cut words in half at either end.
+    if start:
+        space = text.find(" ", start, index)
+        start = space + 1 if space >= 0 else start
+    if end < len(text):
+        space = text.rfind(" ", index + len(needle), end)
+        end = space if space >= 0 else end
+    snippet = text[start:end].replace("\n", " · ")
+    return ("…" if start else "") + snippet.strip() + ("…" if end < len(text) else "")
+
+
+def _same_site(email_domain: str, site_domain: str) -> bool:
+    email_domain, site_domain = email_domain.lower(), site_domain.lower()
+    return email_domain == site_domain or email_domain.endswith("." + site_domain)
+
+
+def find_emails(page: Page, site_domain: str) -> list[FoundEmail]:
+    """Emails on the organization's own domain, published on the page."""
+    candidates: dict[str, str | None] = {}
+    for link in page.links:
+        if link.url.lower().startswith("mailto:"):
+            address = unquote(link.url[7:].split("?", 1)[0]).strip()
+            candidates.setdefault(address.lower(), link.text or None)
+    for match in EMAIL_IN_TEXT.finditer(page.text):
+        candidates.setdefault(match.group(0).lower(), None)
+
+    found = []
+    for address, link_text in candidates.items():
+        if not is_valid_email(address):
+            continue
+        local, _, domain = address.partition("@")
+        if not _same_site(domain, site_domain) or is_free_mail_domain(domain):
+            continue
+        if local in IGNORED_LOCAL_PARTS:
+            continue
+        excerpt = excerpt_around(page.text, address)
+        if excerpt is None:
+            # Only linked: record the link text and the address the link points to.
+            excerpt = f"{link_text or 'Email link'} (mailto: {address})"
+        role = local in ROLE_LOCAL_PARTS or local.split(".")[0] in ROLE_LOCAL_PARTS
+        found.append(FoundEmail(value=address, role=role, excerpt=excerpt))
+    return found
+
+
+def _looks_mobile(number: str, context: str) -> bool:
+    digits = phone_digits(number)
+    international = (
+        "+" + digits[2:]
+        if digits.startswith("00")
+        else ("+" + digits if number.strip().startswith("+") else None)
+    )
+    if international and international.startswith(MOBILE_PREFIXES):
+        return True
+    return bool(MOBILE_WORDS.search(context))
+
+
+def find_phones(page: Page) -> list[FoundPhone]:
+    """Business phone numbers from tel: links and labelled text. Mobile numbers are skipped."""
+    found: dict[str, FoundPhone] = {}
+
+    def add(number: str, context: str, shown_as: str | None = None) -> None:
+        number = clean_text(number)
+        digits = phone_digits(number)
+        if not 7 <= len(digits) <= 15 or _looks_mobile(number, context):
+            return
+        excerpt = (
+            excerpt_around(page.text, number)
+            or (excerpt_around(page.text, shown_as) if shown_as else None)
+            or context
+            or number
+        )
+        found.setdefault(digits[-9:], FoundPhone(value=number, excerpt=excerpt[:400]))
+
+    for link in page.links:
+        if link.url.lower().startswith("tel:"):
+            number = unquote(link.url[4:]).strip()
+            # The page text shows the link text (often formatted differently from the href).
+            add(number, _line_before(page.text, link.text), shown_as=link.text or None)
+    for match in PHONE_LABEL.finditer(page.text):
+        # The label in front of the number, on the same line, decides whether it is mobile.
+        line_start = page.text.rfind("\n", 0, match.start()) + 1
+        add(match.group(1), page.text[max(line_start, match.start() - 40) : match.start(1)])
+    return list(found.values())
+
+
+def _line_before(text: str, shown: str) -> str:
+    """The text in front of a phone link on the same line, e.g. "Mobile:" or "Phone:"."""
+    index = text.find(shown) if shown else -1
+    if index < 0:
+        return shown
+    line_start = text.rfind("\n", 0, index) + 1
+    return text[max(line_start, index - 40) : index + len(shown)]
+
+
+def find_job_boards(page: Page) -> dict[str, set[str]]:
+    """Greenhouse board tokens and Lever site names linked from the page."""
+    boards: dict[str, set[str]] = {}
+    for link in page.links:
+        for source, pattern in ATS_PATTERNS.items():
+            match = pattern.match(link.url)
+            if match:
+                boards.setdefault(source, set()).add(match.group(1).lower())
+    return boards
+
+
+CONTACT_PAGE_WORDS = re.compile(
+    r"contact|kontakt|impressum|imprint|legal-notice|mentions-legales|about|ueber-uns|"
+    r"uber-uns|over-ons|qui-sommes|team|people|careers?|jobs?|karriere|vacatures|"
+    r"emplois?|recrutement|join|work-with-us|werken-bij",
+    re.IGNORECASE,
+)
+CAREER_WORDS = re.compile(
+    r"careers?|jobs?|karriere|vacatures|emplois?|recrutement|join-us|work-with-us|werken-bij",
+    re.IGNORECASE,
+)
+
+
+def candidate_pages(page: Page, site_domain: str, limit: int) -> list[str]:
+    """Links on the same site that usually carry contact details, best first."""
+    scored: dict[str, int] = {}
+    for link in page.links:
+        parts = urlsplit(link.url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme not in ("http", "https") or not _same_site(
+            host.removeprefix("www."), site_domain
+        ):
+            continue
+        path = parts.path.lower()
+        if re.search(r"\.(pdf|jpe?g|png|gif|zip|docx?|xlsx?)$", path):
+            continue
+        haystack = f"{path} {link.text}"
+        if not CONTACT_PAGE_WORDS.search(haystack):
+            continue
+        score = 0 if re.search(r"contact|kontakt|impressum|imprint|mentions", haystack, re.I) else 1
+        url = parts._replace(fragment="").geturl()
+        scored[url] = min(score, scored.get(url, score))
+    return [url for url, _ in sorted(scored.items(), key=lambda item: item[1])][:limit]
+
+
+def is_career_url(url: str) -> bool:
+    return bool(CAREER_WORDS.search(urlsplit(url).path))

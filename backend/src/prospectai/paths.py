@@ -18,7 +18,9 @@ from prospectai.config import Settings
 
 APP_NAME = "ProspectAI"
 EXCHANGE_NAME = "ProspectAI-Exchange"
-DATA_SUBDIRS = ("db", "cv", "campaigns", "drafts", "reports", "backups", "logs", "config")
+DATA_SUBDIRS = (
+    "db", "cv", "campaigns", "drafts", "reports", "backups", "logs", "config", "cache", "imports",
+)  # fmt: skip
 EXCHANGE_SUBDIRS = ("tasks", "results", "archive", "agents", "schemas")
 DATABASE_FILENAME = "prospectai.sqlite3"
 
@@ -111,6 +113,15 @@ class AppPaths:
     @property
     def archive_dir(self) -> Path:
         return self.exchange_root / "archive"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_root / "cache"
+
+    @property
+    def imports_dir(self) -> Path:
+        """Files the user downloads in a browser for ProspectAI to read (e.g. CORDIS data)."""
+        return self.data_root / "imports"
 
     @property
     def preferences_file(self) -> Path:

@@ -61,3 +61,34 @@ def normalize_country(code: str) -> str:
     if normalized not in COUNTRIES:
         raise ValueError(f"Unknown ISO 3166-1 alpha-2 country code: {code!r}")
     return normalized
+
+
+# Common names that differ from the English short names above.
+_ALIASES = {
+    "uk": "GB", "united kingdom": "GB", "england": "GB", "scotland": "GB", "wales": "GB",
+    "great britain": "GB", "usa": "US", "united states": "US", "u.s.": "US",
+    "deutschland": "DE", "nederland": "NL", "the netherlands": "NL", "holland": "NL",
+    "españa": "ES", "italia": "IT", "österreich": "AT", "schweiz": "CH", "suisse": "CH",
+    "belgique": "BE", "belgië": "BE", "polska": "PL", "czech republic": "CZ",
+    "south korea": "KR", "korea": "KR", "russia": "RU", "uae": "AE",
+}  # fmt: skip
+
+
+def country_in_text(text: str | None) -> str | None:
+    """ISO code of the first country named in free text (for example a job location)."""
+    if not text:
+        return None
+    haystack = f" {text.casefold()} "
+    best: tuple[int, int, str] | None = None
+    names = [(name.casefold(), code) for code, name in COUNTRIES.items()]
+    for name, code in [*names, *_ALIASES.items()]:
+        index = haystack.find(name)
+        while index >= 0:
+            before, after = haystack[index - 1], haystack[index + len(name)]
+            if not before.isalnum() and not after.isalnum():
+                candidate = (index, -len(name), code)  # earliest, then longest name
+                if best is None or candidate < best:
+                    best = candidate
+                break
+            index = haystack.find(name, index + 1)
+    return best[2] if best else None

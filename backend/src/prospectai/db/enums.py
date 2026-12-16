@@ -48,6 +48,20 @@ class ChannelType(StrEnum):
     BUSINESS_PHONE = "business_phone"
 
 
+class VerificationStatus(StrEnum):
+    """Result of the last deliverability check of an email address.
+
+    A check says whether a mail server accepts the address. It never proves who reads it,
+    and an MX record alone is never treated as proof that a mailbox exists.
+    """
+
+    NOT_CHECKED = "not_checked"
+    DELIVERABLE = "deliverable"
+    RISKY = "risky"  # accept-all / catch-all domains, temporary failures
+    UNDELIVERABLE = "undeliverable"
+    UNKNOWN = "unknown"
+
+
 class RemotePolicy(StrEnum):
     ONSITE = "onsite"
     HYBRID = "hybrid"

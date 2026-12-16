@@ -17,6 +17,7 @@ from prospectai.db.enums import (
     ResearchAgent,
     ResearchRunStatus,
     SourceType,
+    VerificationStatus,
 )
 from prospectai.schemas.profile import CountryList, ShortTextList
 from prospectai.schemas.research import MAX_RESULT_BYTES
@@ -134,8 +135,10 @@ class ChannelOut(BaseModel):
     type: ChannelType
     value: str
     source_url: str
+    verification_status: VerificationStatus
     verified_at: datetime | None
     verification_method: str | None
+    verification_detail: str | None
     is_demo: bool
     evidence: list[EvidenceOut]
 
@@ -159,7 +162,11 @@ class OrganizationOut(BaseModel):
     domain: str | None
     website_url: str | None
     description: str | None
+    registry_source: str | None
+    registry_id: str | None
+    registry_status: str | None
     is_demo: bool
+    evidence: list[EvidenceOut] = []
 
 
 class ProspectRow(BaseModel):

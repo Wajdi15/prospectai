@@ -34,6 +34,7 @@ from prospectai.db.enums import (
     ResearchRunStatus,
     SourceType,
     SuppressionKind,
+    VerificationStatus,
 )
 
 URL_LENGTH = 2048
@@ -128,6 +129,8 @@ class Organization(TimestampMixin, Base):
     website_url: Mapped[str | None] = mapped_column(sa.String(URL_LENGTH))
     registry_source: Mapped[str | None] = mapped_column(sa.String(40))
     registry_id: Mapped[str | None] = mapped_column(sa.String(80))
+    # Status reported by the registry (for example "active"), with its evidence.
+    registry_status: Mapped[str | None] = mapped_column(sa.String(40))
     description: Mapped[str | None] = mapped_column(sa.Text)
     is_demo: Mapped[bool] = mapped_column(default=False)
 
@@ -175,8 +178,15 @@ class ContactChannel(TimestampMixin, Base):
     value: Mapped[str] = mapped_column(sa.String(URL_LENGTH))
     value_normalized: Mapped[str] = mapped_column(sa.String(URL_LENGTH), unique=True)
     source_url: Mapped[str] = mapped_column(sa.String(URL_LENGTH))
+    # Last deliverability check (emails only). See VerificationStatus.
+    verification_status: Mapped[VerificationStatus] = mapped_column(
+        enum_type(VerificationStatus, "verification_status"),
+        default=VerificationStatus.NOT_CHECKED,
+        server_default=VerificationStatus.NOT_CHECKED.value,
+    )
     verified_at: Mapped[datetime | None]
     verification_method: Mapped[str | None] = mapped_column(sa.String(200))
+    verification_detail: Mapped[str | None] = mapped_column(sa.String(300))
     is_demo: Mapped[bool] = mapped_column(default=False)
 
     contact: Mapped[Contact | None] = relationship(back_populates="channels")
@@ -362,6 +372,8 @@ class ProviderUsage(TimestampMixin, Base):
     # Configured by the user from the provider's current documentation, never hardcoded.
     quota_limit: Mapped[int | None]
     exhausted_at: Mapped[datetime | None]
+    # When the provider said its quota resets (if it said so). Calls stay blocked until then.
+    resets_at: Mapped[datetime | None]
     last_request_at: Mapped[datetime | None]
 
     __table_args__ = (

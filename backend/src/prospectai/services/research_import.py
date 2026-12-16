@@ -30,11 +30,10 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ChannelType, ResearchRunStatus, SourceType
+from prospectai.db.enums import ChannelType, ResearchMode, ResearchRunStatus
 from prospectai.db.models import (
     Contact,
     ContactChannel,
-    Evidence,
     Opportunity,
     Organization,
     Prospect,
@@ -42,7 +41,6 @@ from prospectai.db.models import (
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.research import (
-    EMAIL_CHANNEL_TYPES,
     MAX_RESULT_BYTES,
     ResultChannel,
     ResultContact,
@@ -50,13 +48,15 @@ from prospectai.schemas.research import (
     ResultItem,
     ResultOrganization,
 )
+from prospectai.services.contact_store import (
+    find_or_create_contact,
+    record_channel,
+    record_evidence,
+)
 from prospectai.services.normalize import (
     fingerprint,
-    normalize_email,
     normalize_name,
-    normalize_phone,
     normalize_url,
-    sha256_text,
 )
 from prospectai.services.research_tasks import run_task
 
@@ -143,8 +143,39 @@ def _raw_title(raw: Any) -> str | None:
 
 
 class ResearchImporter:
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, source_name: str = SOURCE_NAME) -> None:
         self.session = session
+        self.source_name = source_name
+
+    def import_items(
+        self, run: ResearchRun, raw_items: list[Any], kind: str, notes: str | None = None
+    ) -> ImportSummary:
+        """Import items produced by one of ProspectAI's own sources (no result file)."""
+        try:
+            outcomes = self._import_items(run, raw_items, kind)
+            self._finish(run, outcomes)
+        except Exception:
+            self.session.rollback()
+            logger.exception("Import of run %s failed and was rolled back", run.id)
+            raise
+        return ImportSummary(
+            run_id=run.id,
+            imported=run.imported_count,
+            duplicates=run.duplicate_count,
+            rejected=run.rejected_count,
+            items=outcomes,
+            notes=notes,
+        )
+
+    def _finish(self, run: ResearchRun, outcomes: list[ItemOutcome]) -> None:
+        run.status = ResearchRunStatus.IMPORTED
+        run.imported_count = sum(o.outcome == "imported" for o in outcomes)
+        run.duplicate_count = sum(o.outcome == "duplicate" for o in outcomes)
+        run.rejected_count = sum(o.outcome == "rejected" for o in outcomes)
+        run.import_report = [asdict(o) for o in outcomes]
+        run.error_message = None
+        run.finished_at = utcnow()
+        self.session.commit()
 
     def import_result(self, run: ResearchRun, data: dict[str, Any]) -> ImportSummary:
         if run.status == ResearchRunStatus.IMPORTED:
@@ -153,6 +184,8 @@ class ResearchImporter:
             )
         if run.status == ResearchRunStatus.CANCELLED:
             raise ResultFileError("This run was cancelled.")
+        if run.mode == ResearchMode.ADAPTER:
+            raise ResultFileError("This run came from a public source, not from Claude.")
         try:
             envelope = ResultEnvelope.model_validate(data)
         except ValidationError as exc:
@@ -163,14 +196,7 @@ class ResearchImporter:
 
         try:
             outcomes = self._import_items(run, envelope.items, task.search.kind.value)
-            run.status = ResearchRunStatus.IMPORTED
-            run.imported_count = sum(o.outcome == "imported" for o in outcomes)
-            run.duplicate_count = sum(o.outcome == "duplicate" for o in outcomes)
-            run.rejected_count = sum(o.outcome == "rejected" for o in outcomes)
-            run.import_report = [asdict(o) for o in outcomes]
-            run.error_message = None
-            run.finished_at = utcnow()
-            self.session.commit()
+            self._finish(run, outcomes)
         except Exception:
             self.session.rollback()
             logger.exception("Import of run %s failed and was rolled back", run.id)
@@ -338,7 +364,7 @@ class ResearchImporter:
             remote_policy=item.remote_policy,
             url=item.url,
             url_normalized=url_key,
-            source_name=SOURCE_NAME,
+            source_name=self.source_name,
             fingerprint=print_key,
             posted_at=item.posted_at,
             deadline_at=item.deadline_at,
@@ -357,27 +383,15 @@ class ResearchImporter:
         fallback_retrieved_at: Any,
         outcome: ItemOutcome,
     ) -> Contact:
-        normalized = normalize_name(data.full_name)
-        contact = self.session.scalars(
-            sa.select(Contact).where(
-                Contact.organization_id == organization.id, Contact.normalized_name == normalized
-            )
-        ).first()
-        if contact is None:
-            contact = Contact(
-                organization_id=organization.id,
-                full_name=data.full_name,
-                normalized_name=normalized,
-                role_title=data.role_title,
-                is_decision_maker=data.is_decision_maker,
-                profile_url=data.profile_url,
-                is_demo=run.is_demo,
-            )
-            self.session.add(contact)
-            self.session.flush()
-        else:
-            contact.role_title = contact.role_title or data.role_title
-            contact.profile_url = contact.profile_url or data.profile_url
+        contact, _ = find_or_create_contact(
+            self.session,
+            organization,
+            full_name=data.full_name,
+            role_title=data.role_title,
+            is_decision_maker=data.is_decision_maker,
+            profile_url=data.profile_url,
+            demo=run.is_demo,
+        )
         retrieved_at = data.retrieved_at or fallback_retrieved_at
         self._evidence(
             data.source_url,
@@ -402,49 +416,26 @@ class ResearchImporter:
         organization: Organization | None = None,
         contact: Contact | None = None,
     ) -> ContactChannel | None:
-        if data.type in EMAIL_CHANNEL_TYPES:
-            value_key = normalize_email(data.value)
-        elif data.type == "business_phone":
-            value_key = normalize_phone(data.value)
-        else:
-            value_key = normalize_url(data.value)
-        channel = self.session.scalars(
-            sa.select(ContactChannel).where(ContactChannel.value_normalized == value_key)
-        ).first()
-        owner_contact_id = contact.id if contact else None
-        owner_org_id = organization.id if organization else None
-        if channel is not None:
-            if (channel.contact_id, channel.organization_id) != (owner_contact_id, owner_org_id):
-                outcome.warnings.append(
-                    f"A {data.type.replace('_', ' ')} is already recorded for someone else; "
-                    "it was not linked again."
-                )
-                return None
-        else:
-            channel = ContactChannel(
-                contact_id=owner_contact_id,
-                organization_id=owner_org_id,
-                channel_type=ChannelType(data.type),
-                value=data.value,
-                value_normalized=value_key,
-                source_url=data.source_url,
-                # Found on a page, not independently verified.
-                verified_at=None,
-                verification_method=None,
-                is_demo=run.is_demo,
-            )
-            self.session.add(channel)
-            self.session.flush()
-        self._evidence(
-            data.source_url,
-            run,
-            run.is_demo,
-            source_type="official_website",
-            retrieved_at=retrieved_at,
+        # Found on a page by Claude: never marked as independently verified.
+        result = record_channel(
+            self.session,
+            channel_type=ChannelType(data.type),
+            value=data.value,
+            source_url=data.source_url,
             excerpt=data.excerpt,
-            contact_channel_id=channel.id,
+            retrieved_at=retrieved_at,
+            source_type="official_website",
+            organization=organization,
+            contact=contact,
+            run=run,
+            demo=run.is_demo,
         )
-        return channel
+        if result.status == "conflict":
+            outcome.warnings.append(
+                f"A {data.type.replace('_', ' ')} is already recorded for someone else; "
+                "it was not linked again."
+            )
+        return result.channel
 
     def _evidence(
         self,
@@ -458,26 +449,17 @@ class ResearchImporter:
         title: str | None = None,
         **subject: int | None,
     ) -> None:
-        """Record where a fact came from, once per subject and source URL."""
-        conditions = [Evidence.source_url == source_url]
-        for column, value in subject.items():
-            conditions.append(getattr(Evidence, column) == value)
-        if self.session.scalars(sa.select(Evidence.id).where(*conditions)).first():
-            return
-        self.session.add(
-            Evidence(
-                source_url=source_url,
-                source_title=title,
-                source_type=SourceType(source_type),
-                retrieved_at=retrieved_at,
-                excerpt=excerpt,
-                content_sha256=sha256_text(excerpt) if excerpt else None,
-                research_run_id=run.id,
-                is_demo=demo,
-                **subject,
-            )
+        record_evidence(
+            self.session,
+            source_url=source_url,
+            source_type=source_type,
+            retrieved_at=retrieved_at,
+            excerpt=excerpt,
+            title=title,
+            run=run,
+            demo=demo,
+            **subject,
         )
-        self.session.flush()
 
 
 def mark_failed(session: Session, run: ResearchRun, message: str) -> None:

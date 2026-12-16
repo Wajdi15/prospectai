@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.agents import AGENTS, instructions, result_format_guide
@@ -200,6 +201,9 @@ def create_run(
 
 
 def run_task(run: ResearchRun) -> ResearchTask:
-    if not run.task_payload:
-        raise TaskError("This run has no task.")
-    return ResearchTask.model_validate(run.task_payload)
+    if not run.task_payload or run.mode == ResearchMode.ADAPTER:
+        raise TaskError("This run has no Claude task.")
+    try:
+        return ResearchTask.model_validate(run.task_payload)
+    except ValidationError as exc:
+        raise TaskError("This run's task is not readable.") from exc

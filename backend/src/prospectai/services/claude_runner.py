@@ -259,6 +259,8 @@ class ClaudeRunner:
         run = session.get(ResearchRun, run_id)
         if run is None:
             raise ClaudeRunnerError("Research run not found.")
+        if run.mode == ResearchMode.ADAPTER:
+            raise ClaudeRunnerError("This run came from a public source, not from Claude.")
         if run.status not in (ResearchRunStatus.EXPORTED, ResearchRunStatus.FAILED):
             raise ClaudeRunnerError(f"A run with status '{run.status.value}' cannot be started.")
         day_start = datetime.combine(utcnow().date(), time.min, tzinfo=UTC)

@@ -141,8 +141,8 @@ EvidenceSourceType = Literal[
     "web_search",
 ]
 
-# `verified_email` is not accepted from research results: only a verification provider
-# run by ProspectAI itself (Phase 3) may set it.
+# `verified_email` is not accepted from research results: only a mailbox check that
+# ProspectAI runs itself (services/contact_intel.py) may set it.
 ResultChannelType = Literal[
     "published_professional_email",
     "published_organizational_email",

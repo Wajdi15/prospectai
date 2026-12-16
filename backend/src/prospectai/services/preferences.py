@@ -15,6 +15,16 @@ from prospectai.paths import AppPaths
 logger = logging.getLogger(__name__)
 
 
+class SourceSetting(BaseModel):
+    """Per source or provider. Everything is off until the user turns it on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # Optional local cap on calls per quota period, on top of the provider's own quota.
+    max_requests_per_period: int | None = Field(None, ge=0, le=100_000)
+
+
 class ResearchPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -25,6 +35,11 @@ class ResearchPreferences(BaseModel):
     claude_timeout_minutes: int = Field(20, ge=1, le=120)
     claude_max_turns: int = Field(40, ge=1, le=200)
     claude_max_runs_per_day: int = Field(5, ge=0, le=50)
+    # Public sources and optional providers, keyed by source id. Missing means off.
+    sources: dict[str, SourceSetting] = Field(default_factory=dict)
+
+    def source(self, source_id: str) -> SourceSetting:
+        return self.sources.get(source_id) or SourceSetting()
 
 
 def load_preferences(paths: AppPaths) -> ResearchPreferences:
