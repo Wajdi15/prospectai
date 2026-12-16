@@ -87,7 +87,10 @@ stored. French companies that object to commercial prospecting
   Deleted rows are overwritten in the database file. Backups you made earlier are not
   changed: delete them from the backups folder. To remove everything, delete the folders
   listed by `prospectai paths`.
-* **Export:** CSV and JSON export arrives in Phase 4.
+* **Export:** Prospects → "Export CSV" or "Export JSON", with the filters you set. The CSV
+  leaves out email addresses and phone numbers. The JSON export contains everything about
+  each prospect, including published contact channels and evidence. Both files go to your
+  browser's downloads folder: handle them like the database itself.
 
 ## For contributors
 

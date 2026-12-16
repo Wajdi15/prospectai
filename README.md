@@ -8,15 +8,16 @@ researchers.** ProspectAI finds jobs, freelance clients, decision-makers and res
 positions, and keeps the evidence for every one of them. It runs on your own computer and
 uses your own Claude subscription: no API key, no cloud database, no paid service.
 
-> **Status: Phase 3 of 7 (contact intelligence).** Onboarding, local storage, research with
-> Claude (Cowork, Claude Code or manual chat), validated import with evidence and
-> deduplication, public sources and optional free-tier providers work. Scoring, campaigns
-> and exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
-> [docs/PROGRESS.md](docs/PROGRESS.md).
+> **Status: Phase 4 of 7 (dashboard).** Onboarding, research with Claude (Cowork, Claude
+> Code or manual chat), validated import with evidence, public sources, optional free-tier
+> providers, campaigns, explained scores, filters, evidence inspection and CSV/JSON export
+> work. Outreach drafts and contact eligibility checks come in Phase 5. See
+> [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Contents
 
 * [What it does](#what-it-does)
+* [Screenshots](#screenshots)
 * [Quick start](#quick-start)
 * [Using Claude without an API key](#using-claude-without-an-api-key)
 * [Where your data is stored](#where-your-data-is-stored)
@@ -60,6 +61,31 @@ React UI ──► FastAPI on 127.0.0.1 ──► SQLite in your app-data folder
 
 Everything Claude or a website returns is treated as untrusted data and checked against a
 schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Working with prospects
+
+* **Campaigns** keep separate searches apart, each with its own countries, keywords, daily
+  target and scoring weights.
+* **Scores out of 100** come from fixed rules and explain every point: fit 35, relevance
+  25, evidence quality 15, location and eligibility 15, freshness 10 by default. See
+  [docs/SCORING.md](docs/SCORING.md).
+* **Filters and search** by campaign, type, status, country, score, source and published
+  contacts; statuses, private notes and a timeline for each prospect.
+* **Evidence** for every opportunity, person and channel, with the source page, the
+  copied excerpt and the date it was read. **Research history** shows what each run
+  imported and rejected, and why.
+* **Exports**: a CSV tracking sheet (without email addresses or phone numbers) and a
+  complete JSON export with all evidence.
+
+## Screenshots
+
+All data in these screenshots is the built-in synthetic demo: the organizations, people and
+pages do not exist.
+
+| | |
+|---|---|
+| ![Prospect list with filters and scores](docs/screenshots/prospects.png) | ![A prospect with its score explanation](docs/screenshots/prospect-detail.png) |
+| ![Campaigns with statistics](docs/screenshots/campaigns.png) | ![Evidence for every record](docs/screenshots/evidence.png) |
 
 ## Quick start
 
@@ -187,6 +213,7 @@ and coding agents are in [CLAUDE.md](CLAUDE.md).
 | [INSTALLATION.md](docs/INSTALLATION.md) | Setup on Windows, macOS and Linux, troubleshooting |
 | [CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md) | Connecting Cowork, Claude Code or manual chat |
 | [SOURCES.md](docs/SOURCES.md) | Every public source and provider, its limits and what it receives |
+| [SCORING.md](docs/SCORING.md) | Every scoring rule, with the default weights |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, data flow and design decisions |
 | [DATABASE.md](docs/DATABASE.md) | Tables and migrations |
 | [PRIVACY.md](docs/PRIVACY.md) | What is stored, where, and who sees it |

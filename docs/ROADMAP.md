@@ -21,7 +21,7 @@ backend and frontend, onboarding and local profile management.
 * Claude Code runner: restricted tools, timeout, turn limit, no API key in the environment.
 * Demo workflow with synthetic data, clearly labeled as demo.
 
-## Phase 3: Contact intelligence ✅ (current)
+## Phase 3: Contact intelligence ✅
 
 * Adapters for public sources: Greenhouse, Lever, OpenAlex/ROR, CORDIS (from a file you
   download), Companies House, the French Recherche d'entreprises API, and official websites
@@ -32,12 +32,15 @@ backend and frontend, onboarding and local profile management.
   [SOURCES.md](SOURCES.md)).
 * Verification statuses and evidence for every contact channel.
 
-## Phase 4: Dashboard
+## Phase 4: Dashboard ✅ (current)
 
-Campaign management, prospect list and detail pages, filters and search, transparent scoring
-(default weights 35/25/15/15/10, overridable per campaign) with explanations, evidence
-inspection, research history, CSV and JSON export, full profile editing, and screenshots
-made with synthetic data.
+* Campaign management: create, edit, pause, archive; research runs go to a chosen campaign.
+* Transparent scoring (default weights 35/25/15/15/10, overridable per campaign) with an
+  explanation for every point ([SCORING.md](SCORING.md)).
+* Prospect list with filters, search, sorting, statuses, notes, bulk status changes and a
+  timeline.
+* Evidence inspection, research history, CSV and JSON export, full profile editing.
+* Screenshots made with synthetic data.
 
 ## Phase 5: Outreach
 

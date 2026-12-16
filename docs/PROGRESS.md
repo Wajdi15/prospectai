@@ -114,6 +114,31 @@ be read.
 * The real OS keychain is still untested (in-memory store in tests).
 
 
+## Phase 4: Dashboard (complete, 2026-12-16)
+
+| # | Task | Acceptance criterion | Evidence | Status |
+|---|---|---|---|---|
+| 4.1 | Transparent scoring | Five criteria with default weights 35/25/15/15/10. Every criterion has points and reasons, and the points add up to the total. Missing facts earn nothing and say so. Matching is literal and whole-word. Work authorization is used only as entered, and not for client work. Scored on import, on profile changes and on campaign changes. | `tests/test_scoring.py` | [x] |
+| 4.2 | Campaign weights | Weights are whole numbers from 0 to 100 adding up to 100. Changing them rescores the campaign; `null` returns to the defaults. | `tests/test_scoring.py`, `tests/test_campaigns.py` | [x] |
+| 4.3 | Campaign management | Create, edit, pause, archive and delete (only when empty). Names are unique regardless of case. Runs go to the chosen campaign and use its keywords, countries and daily target; paused, archived or wrong-kind campaigns are refused. Without a choice, the oldest active campaign of the kind is used, also after a rename. Statistics per campaign. | `tests/test_campaigns.py` | [x] |
+| 4.4 | Prospect management | Filters by campaign, kind, status, country, source, remote policy, minimum score and published contact; sorting by date, score, deadline, posting date and organization; literal text search including notes. Status changes are recorded in the timeline; notes are saved and cleared; bulk status changes. Invalid filters are refused. | `tests/test_prospect_management.py` | [x] |
+| 4.5 | Research history | Filters by campaign, status, agent and demo data, with paging and campaign names. | `tests/test_history_and_exports.py` | [x] |
+| 4.6 | Evidence inspection | Every evidence row says what it supports and links to its prospect; filters by text, source type, run and prospect. | `tests/test_history_and_exports.py` | [x] |
+| 4.7 | CSV and JSON export | Same filters as the list. CSV cells cannot become formulas, and the CSV contains no email addresses. JSON contains full details with evidence and scores. Downloads need the request header and are not cached. | `tests/test_history_and_exports.py` | [x] |
+| 4.8 | Profile editing | Every profile field can be edited; only changed fields are sent; scored fields trigger a recalculation. | `npm test` (`Phase4.test.tsx`) | [x] |
+| 4.9 | Frontend | Campaigns, Prospects, prospect detail (status, notes, score explanation, timeline), History and Evidence pages, campaign choice for research runs. | `npm test` (26 tests), `npm run build`, manual browser run with the demo data | [x] |
+| 4.10 | Screenshots | Four screenshots in `docs/screenshots/`, made with the synthetic demo only, PNG files without metadata. | Files present; checked by eye | [x] |
+
+Backend: 354 tests pass, ruff clean. Frontend: 26 tests pass, build succeeds.
+
+### Not verified in Phase 4
+
+* Scores were checked against the demo data and the tests. How useful they are on real
+  results will only show in the Phase 7 benchmark.
+* Performance with many thousands of prospects was not measured. Rescoring runs in the
+  request; a large database may make profile saves slow.
+* Exports were opened in a CSV reader in tests, not in Excel, LibreOffice or Numbers.
+
 ## Security review before the first public release (2026-12-16)
 
 Three independent reviews covered the network and parsing code, the local API and files,

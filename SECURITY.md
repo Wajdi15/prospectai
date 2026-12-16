@@ -29,6 +29,7 @@ ProspectAI is a single-user application on the user's own computer.
 | Spending paid credits | Providers are asked for their free balance before every call; an unknown balance blocks the call. The balance check and the call run under one lock per provider, so two requests cannot both spend the last free credit. A quota error blocks the provider locally until reset. Verifalia's paid credit packs are never used. |
 | Data left behind after deletion | Deleting the profile also deletes research runs and their task and result files, and SQLite overwrites deleted rows (`secure_delete`) and is compacted afterwards. Backups are never changed automatically. |
 | Accidental commit of private data | Runtime data lives outside the repo. Layered with `.gitignore`, gitleaks, pre-commit hooks and `scripts/privacy_audit.py`. |
+| Exported files | CSV cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading apostrophe, so spreadsheet programs show them as text instead of running them as formulas. Exports need the request header like every other API call. |
 | Supply chain | CI pins GitHub Actions to commit SHAs, never stores the checkout token, verifies the gitleaks download against a recorded checksum, and runs `npm audit` and `pip-audit`. Dependabot proposes updates weekly. |
 
 ### Known limitations

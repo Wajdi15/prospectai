@@ -29,7 +29,7 @@ no telemetry.
    exchange_files · campaigns · prospect_queries · demo
    http_client (SSRF-safe) · robots · html_extract · contact_store · contact_intel
    sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
-   [Phase 4+] scoring · campaigns UI · exports
+   scoring · prospect_service · evidence_queries · exports
    [Phase 5+] drafts · eligibility · suppression · tracking
         │
         ▼
@@ -159,8 +159,10 @@ Profile ──► task_profile() (minimum context) ──► ResearchTask (tasks
   rest is imported. An unexpected error rolls back the whole file.
 * Retrieved web content and model output are untrusted data: validated, stored as text,
   rendered escaped, and never executed or followed as instructions.
-* Until campaign management arrives (Phase 4), each profile gets one default campaign per
-  prospect kind (`services/campaigns.py`).
+* Each run belongs to a campaign (`services/campaigns.py`). The user picks one when
+  creating the run; without a choice the run goes to the oldest active campaign of the
+  right kind, which is created on first use. Paused and archived campaigns take no runs,
+  and a campaign only takes its own kind of prospect unless it is "mixed".
 
 ## 7. Contact intelligence (Phase 3)
 
@@ -205,13 +207,26 @@ See [DATABASE.md](DATABASE.md). The 13 tables are: UserProfile, Campaign,
 Organization, Contact, ContactChannel, Opportunity, Prospect, Evidence,
 ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
 
-## 9. Scoring (design, built in Phase 4)
+## 9. Scoring and the dashboard (Phase 4)
 
-The score is out of 100, with default weights: fit 35, relevance 25, evidence
-quality 15, location and eligibility 15, freshness 10. Each campaign can
-override the weights, and every component stores a short explanation.
-**Contact eligibility is a separate gate.** A prospect that fails eligibility is
-never actionable, whatever its score.
+* **Scoring** (`services/scoring.py`, rules in [SCORING.md](SCORING.md)) is out of 100 with
+  default weights fit 35, relevance 25, evidence quality 15, location and eligibility 15,
+  freshness 10. Each campaign can override the weights. `Scorer` works on plain values
+  (`Goals`, `Subject`), so its rules are tested without a database; `rescore()` loads the
+  stored data and writes `score_total` and `score_breakdown` (criteria, points, reasons,
+  weights, time). The importer, profile changes and campaign changes call it in the same
+  transaction as the change.
+* **Contact eligibility is a separate gate** (Phase 5). A prospect that fails eligibility
+  is never actionable, whatever its score.
+* **Prospect queries** (`services/prospect_queries.py`) build one filtered statement that
+  the list and both exports share, so an export always matches what the list shows. Text
+  search escapes LIKE wildcards.
+* **Status changes** (`services/prospect_service.py`) are recorded as activities. They only
+  record what the user did; nothing is sent.
+* **Exports** (`services/exports.py`): the CSV is a tracking sheet without email addresses
+  or phone numbers, with formula-like cells prefixed by an apostrophe. The JSON export has
+  the full detail of each prospect, including evidence. Both need the request header, so a
+  plain link from another site cannot download them.
 
 ## 10. Decisions
 
@@ -226,4 +241,6 @@ never actionable, whatever its score.
 | CORDIS from a user-downloaded file | `cordis.europa.eu/robots.txt` disallows `/data/` for automated agents, and the REST API puts its key in the URL. |
 | Prospeo not supported | Its API returns addresses without a source page and does not say whether they are pattern-built. |
 | pypdf for CV text | BSD licence, compatible with MIT distribution (PyMuPDF is AGPL). Its stream limits are lowered for CVs so a crafted PDF cannot expand into gigabytes. |
+| Rule-based scoring, no model | Scores must be explainable and repeatable. The same data always gives the same score, and each point has a stated reason. |
+| CSV export without contact details | The CSV is for tracking. Leaving out addresses keeps it from becoming a mail-merge list; the JSON export has everything for backup and portability. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |
