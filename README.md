@@ -4,10 +4,11 @@
 researchers.** It is inspired by Apollo.io, but it runs on your own computer and uses
 your own Claude subscription. No API key is needed and no paid service is required.
 
-> **Status: Phase 2 of 7 (research engine).** Onboarding, local storage, research tasks
-> for Cowork, Claude Code and manual chat, and validated JSON import with evidence and
-> deduplication work. A synthetic demo shows the whole flow. Scoring, campaigns and
-> exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+> **Status: Phase 3 of 7 (contact intelligence).** Onboarding, local storage, research tasks
+> for Cowork, Claude Code and manual chat, validated JSON import with evidence and
+> deduplication, and optional public sources (job boards, registers, CORDIS, official
+> websites) and free-tier providers work. A synthetic demo shows the whole flow. Scoring,
+> campaigns and exports come in Phase 4. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 > [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## What ProspectAI does
@@ -114,19 +115,24 @@ Run `prospectai paths` to see the exact folders. Optional API keys go to your OS
 (Windows Credential Manager, macOS Keychain or Secret Service). You can back up the database
 from Settings or with `prospectai backup`. Deleting your profile also deletes your CV.
 
-## Optional free providers
+## Public sources and optional providers
 
-All of these are **disabled by default** and added in Phase 3. Each one stops when its free
-quota is used up. Quotas are taken from the provider's current documentation when the
-adapter is built, never hardcoded from memory.
+Every source is **off by default**. You turn each one on in Settings, and it runs only when
+you click an action. Details, limits and what each one receives are in
+[docs/SOURCES.md](docs/SOURCES.md).
 
-* Public sources, no key: Greenhouse and Lever job boards, OpenAlex, CORDIS, the French
-  Recherche d'entreprises API, and official company and university websites.
-* Free key: UK Companies House.
-* Optional contact providers: Hunter, Prospeo, Verifalia.
+* **Public sources, no key:** Greenhouse and Lever job boards, OpenAlex/ROR, CORDIS (from a
+  file you download yourself), the French Recherche d'entreprises API, and official company
+  and university websites.
+* **Free key:** UK Companies House.
+* **Optional contact providers (free tiers only):** Hunter and Verifalia. ProspectAI asks
+  each one how much free allowance is left before every call and stops when it is used up;
+  it never spends paid credits. Prospeo is not supported, because its API returns addresses
+  without the page they were published on.
 
-ProspectAI respects robots rules, terms of use and rate limits. It never bypasses logins,
-CAPTCHAs or anti-bot protection.
+ProspectAI follows robots.txt, terms of use and rate limits. It never reads social networks
+or job aggregators, and never bypasses logins, CAPTCHAs or anti-bot protection. Free quotas
+are never hardcoded; you can also set your own limit per source.
 
 ## Privacy limitations
 

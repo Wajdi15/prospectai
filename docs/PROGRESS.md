@@ -1,7 +1,7 @@
 # Progress checklist
 
 A box is ticked only when its acceptance criterion has been checked by a test or
-a command, and the evidence is listed. Phases 3–7 are described in
+a command, and the evidence is listed. Phases 4–7 are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Phase 1: Foundation (complete, 2026-12-15)
@@ -63,3 +63,53 @@ runner now reads and shows (`test_cli_error_reported_on_stdout_is_shown`).
   import it relies on is tested with files written the same way.
 * Pasting a prompt into a real Claude chat was not tested; the paste import of a chat-style
   reply is.
+
+## Phase 3: Contact intelligence (complete, 2026-12-16)
+
+| # | Task | Acceptance criterion | Evidence | Status |
+|---|---|---|---|---|
+| 3.1 | SSRF-safe HTTP client | Private, loopback, link-local, multicast, IPv4-mapped and 6to4 addresses are refused at connect time, also when DNS returns a mix. Redirects to internal addresses are blocked. Credentials are dropped on cross-host redirects. Size cap, no cookies, per-host rate limit, identifying User-Agent. One retry for GET on connection reset, none for POST. | `tests/test_http_client.py` | [x] |
+| 3.2 | robots.txt | RFC 9309 longest match, Allow wins ties, `*` and `$`, product-token group, `/robots.txt` always allowed. 4xx allows all; 5xx or unreachable disallows all and says why. Cached. | `tests/test_http_client.py`, `tests/test_websites.py` | [x] |
+| 3.3 | Official website extraction | Contact and careers pages first, at most 6 pages, robots.txt at every hop, no redirects to other sites, no social networks or aggregators, no PDFs. Same-domain addresses only, no webmail, no mobile numbers, scripts never read. Role addresses become organizational, named ones professional. Every channel has evidence with an excerpt and a content hash. A second scan creates nothing. | `tests/test_websites.py`; live run below | [x] |
+| 3.4 | Greenhouse and Lever | Jobs filtered by target countries (or remote) and keywords, HTML converted to text, posting page as evidence and application URL, Lever EU fallback, board names validated, re-import counts duplicates, adapter runs cannot be sent to Claude. | `tests/test_job_boards_and_cordis.py`; live run below | [x] |
+| 3.5 | CORDIS | Never downloads; reads a zip the user put in `<data root>/imports/` into a local index. Only ongoing projects with a coordinator in the target countries. | `tests/test_job_boards_and_cordis.py`; live run below | [x] |
+| 3.6 | Registers | Companies House (key as Basic user, not in the URL), Recherche d'entreprises and OpenAlex/ROR. Search stores nothing; the user picks the record. One record per organization. Only current directors' names and roles are stored. French objections and protected entries are honoured. An OpenAlex budget error blocks it locally until the next day. | `tests/test_registries.py`; live run below | [x] |
+| 3.7 | Optional providers and hard stop | Hunter and Verifalia are off by default. The free balance is read before every call and the call is refused when it does not cover it. A provider quota error blocks further calls without new requests. Verifalia uses free credits only and a 5-minute retention. Hunter uses found addresses only, confirms them on the source page when website reading is on, and stores others as unverified. Your own limit per source is enforced. | `tests/test_providers.py`, `tests/test_websites.py` | [x] |
+| 3.8 | Verification statuses | `not_checked`, `deliverable`, `risky`, `undeliverable`, `unknown`. Catch-all and accept-all are never deliverable. Only a deliverable check upgrades an unverified email. Demo data and non-email channels are never sent. Migration `1d13b41fc693` upgrades and downgrades. | `tests/test_providers.py`, `tests/test_migrations.py` | [x] |
+| 3.9 | Credentials and settings | Keys go to the keychain under `provider/<source>/<field>`, never to files or responses. Unknown sources and fields are refused. Prospeo cannot be turned on and says why. | `tests/test_secrets.py` | [x] |
+| 3.10 | API and frontend | Sources settings (on/off, keys, own limit, usage, free allowance check), CORDIS file panel, job board and CORDIS import on the Research page, organization tools (website, contact pages, register search and link, Hunter) and per-address checks on the prospect page. | `npm test` (18 tests), `npm run build`, manual browser run | [x] |
+| 3.11 | Docs | [SOURCES.md](SOURCES.md) lists each source's endpoints, limits as read on 2026-12-15, what it receives and the decisions taken. | File present | [x] |
+
+Backend: 222 tests pass, ruff clean.
+
+### Live run (2026-12-16)
+
+Fictional profile, scratch data folders (deleted afterwards), real public endpoints:
+
+* One public Greenhouse board: 5 of 236 open jobs matched and were imported.
+* One public Lever site: 5 of 100 open jobs matched and were imported.
+* CORDIS Horizon Europe CSV zip (downloaded in a browser): index built with 24,628
+  projects and 152,738 organization rows; a keyword search imported 5 ongoing projects in
+  under a second, sharing one organization record between two projects.
+* OpenAlex without a key: the coordinator of one project was found and linked to its ROR
+  record.
+* Recherche d'entreprises: a French research institute was found and linked; the register
+  lists no executives for it, so no people were added.
+* Official website of one university: 12 channels (an organizational email, business phone
+  numbers and a careers page) read in 8 seconds. A second scan found the same 12 and created
+  nothing.
+
+This network reset some TLS connections at random (curl and plain httpx also failed about
+half the time). That led to the GET retry and to a clearer message when robots.txt cannot
+be read.
+
+### Not verified in Phase 3
+
+* Hunter, Verifalia and Companies House were not called live: no keys were available. Their
+  adapters follow the official docs read on 2026-12-15 and are tested with recorded-format
+  responses only.
+* OpenAlex with a free key, and Lever's EU host, were tested only with mocked responses.
+* Website extraction was run live on one site. Its rules are heuristics and will miss
+  addresses on sites that render contact details with JavaScript.
+* The real OS keychain is still untested (in-memory store in tests).
+

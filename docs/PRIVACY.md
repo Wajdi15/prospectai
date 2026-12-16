@@ -19,7 +19,9 @@
 | Optional API keys | OS keychain (service `ProspectAI`) | Never in files, logs or API responses |
 | Logs | `<data root>/logs/` (rotating, 3 MB max) | Emails, phone numbers and keys are redacted |
 | Backups | `<data root>/backups/` | Created only when you ask |
-| Research tasks and results (Phase 2) | Exchange root | The only place Claude can read or write |
+| Research tasks and results | Exchange root | The only place Claude can read or write |
+| Source settings and your own limits | `<data root>/config/preferences.json` | Which sources are on; no keys |
+| CORDIS file and index | `<data root>/imports/`, `<data root>/cache/` | A public dataset you downloaded |
 
 ## What Claude sees
 
@@ -41,6 +43,27 @@ A task never contains your name, contact details, current country, work authoriz
 file, CV text or profile summary (`tests/test_research_tasks.py` checks this). You can read
 every task file before you run it.
 
+## What public sources and providers see
+
+Every source is off until you turn it on, and runs only when you click an action. Each one
+receives only what its lookup needs (details in [SOURCES.md](SOURCES.md)):
+
+| Source | Receives |
+|---|---|
+| Official websites | Ordinary page requests, identified as ProspectAI |
+| Greenhouse, Lever | The board name you enter |
+| OpenAlex, Companies House, Recherche d'entreprises | The organization name or number you look up |
+| Hunter | The organization's domain, and addresses you ask it to check |
+| Verifalia | Addresses you ask it to check (Verifalia is asked to delete results after 5 minutes) |
+| CORDIS | Nothing: the file is read on your computer |
+
+None of them receives your profile, CV, name or contact details. Demo data is never sent.
+
+People from company registers: only the name and role of current directors are stored,
+with the register page as evidence. Dates of birth, nationality and home addresses are not
+stored. French companies that object to commercial prospecting
+(`opposition_diffusion_commerciale`) are skipped, and protected entries are not read.
+
 ## Contacts and outreach
 
 * Only **published professional** contact channels are recorded: official application pages,
@@ -49,6 +72,9 @@ every task file before you run it.
 * Emails are never guessed. A matching MX record is not treated as proof that a mailbox
   exists.
 * Every channel keeps its source URL and the date it was checked.
+* An address a provider reports but ProspectAI has not seen on the page itself is stored as
+  an *unverified email*, never as published. A mailbox check by Hunter or Verifalia is the
+  only way an address becomes *independently verified*.
 * The suppression list and jurisdiction rules (Phase 5) block drafts when contacting
   someone is inappropriate, or when eligibility is unknown.
 

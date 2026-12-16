@@ -27,8 +27,9 @@ no telemetry.
    profile · cv_extraction · secrets · data_management
    research_tasks · research_import (evidence, dedupe) · claude_runner · result_watcher
    exchange_files · campaigns · prospect_queries · demo
+   http_client (SSRF-safe) · robots · html_extract · contact_store · contact_intel
+   sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
    [Phase 4+] scoring · campaigns UI · exports
-   [Phase 3+] source adapters · contact providers · quota
    [Phase 5+] drafts · eligibility · suppression · tracking
         │
         ▼
@@ -83,6 +84,8 @@ backend/src/prospectai/
   db/prospectai.sqlite3   SQLite database (WAL mode, foreign keys on)
   cv/                     Uploaded CVs, stored under random names
   campaigns/  drafts/  reports/  backups/  logs/  config/
+  imports/                Files you download in a browser for ProspectAI to read (CORDIS)
+  cache/                  Rebuildable indexes (CORDIS search index)
 <exchange root>/
   tasks/     research task files (<task_id>.json and .prompt.md) written by ProspectAI
   results/   JSON results written by Claude (<task_id>.json)
@@ -159,13 +162,50 @@ Profile ──► task_profile() (minimum context) ──► ResearchTask (tasks
 * Until campaign management arrives (Phase 4), each profile gets one default campaign per
   prospect kind (`services/campaigns.py`).
 
-## 7. Data model
+## 7. Contact intelligence (Phase 3)
+
+ProspectAI reads some public sources itself. Sources, limits and decisions are in
+[SOURCES.md](SOURCES.md); this section covers the design.
+
+* **One HTTP client for everything** (`services/http_client.py`). A custom httpcore network
+  backend resolves each host, refuses the connection unless every address is public
+  (`is_global`, not multicast, IPv4-mapped and 6to4 addresses unwrapped) and connects to the
+  checked address, so DNS rebinding between check and connect is not possible. TLS still
+  verifies the host name. Proxies from the environment are ignored, only ports 80 and 443
+  are allowed, redirects are followed manually (at most 5, each re-checked, credentials
+  dropped when the host changes), bodies are streamed with a size cap, cookies are cleared
+  after every request and each host is rate-limited. A connection reset before anything is
+  sent is retried once, for GET only. The app creates one client at startup
+  (`app.state.http_client`); tests inject a mock transport, so the test suite never uses the
+  network.
+* **robots.txt** (`services/robots.py`): an RFC 9309 parser (Python's `urllib.robotparser`
+  used first-match semantics before 3.13.14/3.14.5), cached for 24 hours. An unreachable
+  robots.txt or a server error means "disallow everything" for 10 minutes; a 4xx means
+  "allow everything".
+* **Adapters** (`services/sources/`) turn source data into the same `ResultItem` format that
+  Claude returns, so job boards and CORDIS go through the normal importer
+  (`ResearchImporter.import_items`) with its validation, evidence and dedupe rules. These
+  runs use mode `adapter` and cannot be exported to Claude or imported as Claude results.
+* **Contact store** (`services/contact_store.py`) is shared by the importer and the
+  adapters. A channel has exactly one owner, its type can only move up
+  (`unverified_email` < `verified_email` < published), and evidence is recorded once per
+  subject and URL.
+* **Quota guard** (`services/sources/quota.py`) keeps a `provider_usage` row per source and
+  period. Before a provider call it reads the provider's free balance (Hunter `/account`,
+  Verifalia `/credits/balance`, both free) and refuses when it does not cover the worst
+  case. A provider's quota error marks the source exhausted until its reset time. The
+  user's own limit per source is checked first. No quota number is hardcoded.
+* **ContactIntel** (`services/contact_intel.py`) is the use-case layer behind
+  `api/sources.py`: it checks that a source is on and configured, refuses demo data, and
+  runs one action per request. Sources never run in the background.
+
+## 8. Data model
 
 See [DATABASE.md](DATABASE.md). The 13 tables are: UserProfile, Campaign,
 Organization, Contact, ContactChannel, Opportunity, Prospect, Evidence,
 ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
 
-## 8. Scoring (design, built in Phase 4)
+## 9. Scoring (design, built in Phase 4)
 
 The score is out of 100, with default weights: fit 35, relevance 25, evidence
 quality 15, location and eligibility 15, freshness 10. Each campaign can
@@ -173,7 +213,7 @@ override the weights, and every component stores a short explanation.
 **Contact eligibility is a separate gate.** A prospect that fails eligibility is
 never actionable, whatever its score.
 
-## 9. Decisions
+## 10. Decisions
 
 | Decision | Reason |
 |---|---|
@@ -182,4 +222,7 @@ never actionable, whatever its score.
 | JSON columns for small profile lists | Profile lists such as target roles are small and always read together, so join tables would add cost and no value. |
 | No ORM-level soft delete | Deletion requests must really delete data (privacy). Backups are explicit. |
 | Header-based CSRF defence instead of cookies | No cookies, so there is no ambient authority to abuse. |
+| Own robots.txt parser | The standard library used first-match rules until recent patch releases; RFC 9309 needs longest-match. |
+| CORDIS from a user-downloaded file | `cordis.europa.eu/robots.txt` disallows `/data/` for automated agents, and the REST API puts its key in the URL. |
+| Prospeo not supported | Its API returns addresses without a source page and does not say whether they are pattern-built. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |

@@ -23,7 +23,9 @@ ProspectAI is a single-user application on the user's own computer.
 | Path traversal | All file paths are built by the app and checked with `ensure_within`. |
 | Secret leakage | API keys are stored only in the OS keychain. Logs are redacted. Keys never appear in API responses. |
 | Prompt injection from web content (Phase 2+) | Research output is validated against a strict JSON schema. Web content is never executed or treated as instructions. The research agent gets no unrestricted filesystem or email access. |
-| SSRF (Phase 3+) | Outbound fetches go through one HTTP client that blocks private, loopback and link-local addresses, and allows only http and https. |
+| SSRF | Every outbound request goes through one HTTP client. It resolves the host and connects only to public addresses it has checked (so DNS rebinding cannot slip in), re-checks every redirect, allows only http and https on ports 80 and 443, ignores proxy variables, caps response size and keeps no cookies. |
+| Abuse of public sources | Every source is off by default and runs only on a user action. robots.txt is honoured, requests are rate-limited, social networks and aggregators are never fetched, and logins, CAPTCHAs and anti-bot protection are never bypassed. |
+| Spending paid credits | Providers are asked for their free balance before every call, and a quota error blocks them locally until reset. Verifalia's paid credit packs are never used. |
 | Accidental commit of private data | Runtime data lives outside the repo. Layered with `.gitignore`, gitleaks, pre-commit hooks and `scripts/privacy_audit.py`. |
 
 ### Known limitations

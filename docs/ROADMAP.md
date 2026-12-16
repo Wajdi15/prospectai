@@ -8,7 +8,7 @@ One phase at a time. A phase is done only when its acceptance criteria pass
 Project setup, Git security, app-data directories, database models and migrations, minimal
 backend and frontend, onboarding and local profile management.
 
-## Phase 2: Research engine ✅ (current)
+## Phase 2: Research engine ✅
 
 * Versioned JSON schemas for research tasks and results (jobs, clients, research).
 * Task generation for Cowork (exchange folder), Claude Code (CLI) and manual chat (prompt).
@@ -21,13 +21,15 @@ backend and frontend, onboarding and local profile management.
 * Claude Code runner: restricted tools, timeout, turn limit, no API key in the environment.
 * Demo workflow with synthetic data, clearly labeled as demo.
 
-## Phase 3: Contact intelligence
+## Phase 3: Contact intelligence ✅ (current)
 
-* Adapters for public sources: Greenhouse, Lever, OpenAlex, CORDIS, Companies House, the
-  French Recherche d'entreprises API, and official websites (with robots and terms checks).
-* An SSRF-safe HTTP client with rate limits.
-* Optional providers (Hunter, Prospeo, Verifalia), disabled by default, with quotas
-  checked against current official docs and a hard stop at quota.
+* Adapters for public sources: Greenhouse, Lever, OpenAlex/ROR, CORDIS (from a file you
+  download), Companies House, the French Recherche d'entreprises API, and official websites
+  (robots.txt, page limits, no social networks or job aggregators).
+* An SSRF-safe HTTP client with rate limits, size limits and safe redirects.
+* Optional providers Hunter and Verifalia, disabled by default, with the remaining free
+  allowance read before every call and a hard stop. Prospeo is not supported (see
+  [SOURCES.md](SOURCES.md)).
 * Verification statuses and evidence for every contact channel.
 
 ## Phase 4: Dashboard
