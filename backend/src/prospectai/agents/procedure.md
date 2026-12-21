@@ -15,3 +15,9 @@
    and do not edit or delete task files.
 6. Never send emails or messages, fill in forms, create accounts or log in anywhere.
 7. Finish with one line: how many items you wrote and anything the user should check.
+
+**Draft tasks** (`"format": "prospectai.draft_task.v1"`, agent `email_writer`) are
+different: do no web research. Follow `tasks/<task_id>.prompt.md`, write one message body
+from the facts in the task only, and save it as `results/<task_id>.json` in the
+`prospectai.draft_result.v1` format (JSON Schema: `schemas/draft_result.v1.schema.json`).
+Never send it.

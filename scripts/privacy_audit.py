@@ -240,6 +240,10 @@ def personal_data(rel: str, number: int, line: str) -> list[Finding]:
             if not FICTIONAL_PHONE_RE.search(match.group(0)):
                 findings.append(Finding(rel, number, "phone number", match.group(0)))
     for match in HOME_PATH_RE.finditer(line):
+        # "/home/" in the path of a web address (https://example.org/home/page) is not a folder.
+        token_start = max(line.rfind(c, 0, match.start()) for c in " \t\"'(<`[") + 1
+        if "://" in line[token_start : match.start()]:
+            continue
         if match.group(1).lower() not in PLACEHOLDER_USERS:
             findings.append(Finding(rel, number, "home directory path", match.group(0)))
     return findings

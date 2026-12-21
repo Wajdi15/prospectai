@@ -28,7 +28,7 @@ STATUS_LABELS = {
 }
 
 
-def _set_status(session: Session, prospect: Prospect, new_status: ProspectStatus) -> bool:
+def set_status(session: Session, prospect: Prospect, new_status: ProspectStatus) -> bool:
     old = prospect.status
     if old == new_status:
         return False
@@ -46,7 +46,7 @@ def _set_status(session: Session, prospect: Prospect, new_status: ProspectStatus
 
 def update_prospect(session: Session, prospect: Prospect, changes: dict[str, Any]) -> Prospect:
     if changes.get("status") is not None:
-        _set_status(session, prospect, ProspectStatus(changes["status"]))
+        set_status(session, prospect, ProspectStatus(changes["status"]))
     if "notes" in changes:
         notes = (changes["notes"] or "").strip()
         prospect.notes = notes or None
@@ -56,6 +56,6 @@ def update_prospect(session: Session, prospect: Prospect, changes: dict[str, Any
 
 def bulk_status(session: Session, ids: Sequence[int], new_status: ProspectStatus) -> int:
     prospects = session.scalars(sa.select(Prospect).where(Prospect.id.in_(set(ids))))
-    updated = sum(_set_status(session, p, new_status) for p in prospects)
+    updated = sum(set_status(session, p, new_status) for p in prospects)
     session.commit()
     return updated

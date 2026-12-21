@@ -105,3 +105,20 @@ def test_ensure_within_blocks_traversal(tmp_path) -> None:
     assert ensure_within(base, base / "ok.txt").parent == base.resolve()
     with pytest.raises(ValueError):
         ensure_within(base, base / ".." / "escape.txt")
+
+
+def test_ui_page_is_revalidated_and_locked_down(settings: Settings, tmp_path, secret_store) -> None:
+    from dataclasses import replace
+
+    from prospectai.main import create_app
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>ProspectAI</title>", "utf-8")
+    app = create_app(replace(settings, frontend_dist=dist), secret_store=secret_store)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as ui:
+        page = ui.get("/drafts/1")
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "no-cache"  # a new build is never hidden
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert ui.get("/api/x", headers={"X-ProspectAI-Request": "1"}).status_code == 404

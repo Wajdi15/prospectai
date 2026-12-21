@@ -111,6 +111,7 @@ class ResearchAgent(StrEnum):
     RESEARCH_HUNTER = "research_hunter"
     COMPANY_RESEARCHER = "company_researcher"
     PROSPECT_REVIEWER = "prospect_reviewer"
+    EMAIL_WRITER = "email_writer"
 
 
 class ResearchRunStatus(StrEnum):
@@ -133,6 +134,16 @@ class DraftStatus(StrEnum):
     APPROVED = "approved"
     EXPORTED = "exported"
     DISCARDED = "discarded"
+
+
+class DraftOrigin(StrEnum):
+    TEMPLATE = "template"  # filled in locally from stored facts only
+    CLAUDE = "claude"  # written by the Email Writer agent, then checked locally
+
+
+class OutreachPurpose(StrEnum):
+    APPLICATION = "application"  # job or research application or inquiry
+    CLIENT = "client"  # unsolicited commercial message offering services
 
 
 class ActivityKind(StrEnum):

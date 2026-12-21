@@ -8,9 +8,10 @@ import os
 import tempfile
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from prospectai.paths import AppPaths
+from prospectai.services.outreach_rules import CountryRule, valid_country
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,20 @@ class SourceSetting(BaseModel):
     max_requests_per_period: int | None = Field(None, ge=0, le=100_000)
 
 
+class OutreachPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Your own country rules, by ISO code. Each replaces the default for that country.
+    rules: dict[str, CountryRule] = Field(default_factory=dict)
+    # No new client draft to an organization you contacted within this many days.
+    client_cooldown_days: int = Field(90, ge=0, le=3650)
+
+    @field_validator("rules")
+    @classmethod
+    def _countries(cls, value: dict[str, CountryRule]) -> dict[str, CountryRule]:
+        return {valid_country(code): rule for code, rule in value.items()}
+
+
 class ResearchPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -37,6 +52,7 @@ class ResearchPreferences(BaseModel):
     claude_max_runs_per_day: int = Field(5, ge=0, le=50)
     # Public sources and optional providers, keyed by source id. Missing means off.
     sources: dict[str, SourceSetting] = Field(default_factory=dict)
+    outreach: OutreachPreferences = Field(default_factory=OutreachPreferences)
 
     def source(self, source_id: str) -> SourceSetting:
         return self.sources.get(source_id) or SourceSetting()

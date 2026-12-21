@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from prospectai.agents import AGENTS
 from prospectai.api.deps import PathsDep, SessionDep
 from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
-from prospectai.db.models import Campaign, ResearchRun
+from prospectai.db.models import Campaign, Draft, ResearchRun
 from prospectai.schemas.research import AGENT_KIND
 from prospectai.schemas.research_api import (
     AgentOut,
@@ -32,9 +32,9 @@ from prospectai.services.preferences import (
 )
 from prospectai.services.research_import import (
     AlreadyImportedError,
-    ResearchImporter,
     ResultFileError,
     import_pending_results,
+    import_run_result,
     parse_result_text,
 )
 from prospectai.services.research_tasks import (
@@ -42,17 +42,27 @@ from prospectai.services.research_tasks import (
     TaskError,
     cowork_instruction,
     create_run,
-    render_prompt,
-    run_task,
 )
+from prospectai.services.run_prompts import RunPromptError, prompt_for_run
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 
 
+def _draft_id(session: Session, run: ResearchRun) -> int | None:
+    if run.agent != ResearchAgent.EMAIL_WRITER:
+        return None
+    return session.scalar(sa.select(Draft.id).where(Draft.research_run_id == run.id).limit(1))
+
+
 def _run_out(
-    run: ResearchRun, *, with_report: bool = False, campaign_name: str | None = None
+    run: ResearchRun,
+    *,
+    with_report: bool = False,
+    campaign_name: str | None = None,
+    draft_id: int | None = None,
 ) -> RunOut:
     return RunOut(
+        draft_id=draft_id,
         id=run.id,
         agent=run.agent,
         mode=run.mode.value,
@@ -160,39 +170,49 @@ def _campaign_names(session: Session, ids: set[int]) -> dict[int | None, str]:
 def get_run(run_id: int, session: SessionDep) -> RunOut:
     run = _get_run(session, run_id)
     names = _campaign_names(session, {run.campaign_id} if run.campaign_id else set())
-    return _run_out(run, with_report=True, campaign_name=names.get(run.campaign_id))
+    return _run_out(
+        run,
+        with_report=True,
+        campaign_name=names.get(run.campaign_id),
+        draft_id=_draft_id(session, run),
+    )
 
 
 @router.get("/runs/{run_id}/prompt", response_model=PromptOut)
 def get_prompt(run_id: int, session: SessionDep, paths: PathsDep) -> PromptOut:
     run = _get_run(session, run_id)
-    try:
-        task = run_task(run)
-    except TaskError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     mode = run.mode if run.mode != ResearchMode.ADAPTER else ResearchMode.MANUAL
+    try:
+        prompt = prompt_for_run(run, mode)
+    except RunPromptError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     return PromptOut(
-        prompt=render_prompt(task, mode),
-        task_file=run.task_file or f"tasks/{task.task_id}.json",
-        result_file=task.output.result_file,
+        prompt=prompt.text,
+        task_file=run.task_file or f"tasks/{prompt.task_id}.json",
+        result_file=prompt.result_file,
         exchange_root=str(paths.exchange_root),
-        cowork_instruction=cowork_instruction(task.task_id),
+        cowork_instruction=cowork_instruction(prompt.task_id),
     )
 
 
 @router.post("/runs/{run_id}/import", response_model=ImportOut)
-def import_pasted_result(run_id: int, body: ImportIn, session: SessionDep) -> ImportOut:
+def import_pasted_result(
+    run_id: int, body: ImportIn, session: SessionDep, paths: PathsDep
+) -> ImportOut:
     run = _get_run(session, run_id)
     try:
         data = parse_result_text(body.content)
-        summary = ResearchImporter(session).import_result(run, data)
+        summary = import_run_result(session, run, data, load_preferences(paths).outreach)
     except AlreadyImportedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except ResultFileError as exc:
         # The run stays open, so the user can fix the JSON and paste it again.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     session.refresh(run)
-    return ImportOut(run=_run_out(run, with_report=True), notes=summary.notes)
+    return ImportOut(
+        run=_run_out(run, with_report=True, draft_id=_draft_id(session, run)),
+        notes=summary.notes,
+    )
 
 
 @router.post("/import-folder", response_model=list[FolderImportOut])

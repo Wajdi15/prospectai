@@ -1,0 +1,411 @@
+"""Contact eligibility: a mandatory check before any outreach draft.
+
+It is separate from the score, and a high score never changes it. Every contact channel of a
+prospect is checked on its own:
+
+1. Only published channels qualify: an email address the organization published, or its own
+   application page (for applications). Phones, and addresses found by a provider but not
+   seen on the organization's pages, never get a draft.
+2. Addresses a check found undeliverable are excluded.
+3. The do-not-contact list wins over everything.
+4. No second message to the same channel for the same prospect, and no new client message
+   to an organization contacted within the waiting period.
+5. Client messages are unsolicited marketing, so the country rules apply
+   (services/outreach_rules.py). A missing country, a missing rule or a rule that depends on
+   facts ProspectAI cannot check all mean "unknown": no draft.
+
+"Eligible" means only that these checks passed. It is not legal advice.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from prospectai.db.base import utcnow
+from prospectai.db.enums import (
+    ChannelType,
+    EligibilityStatus,
+    OutreachPurpose,
+    ProspectKind,
+    VerificationStatus,
+)
+from prospectai.db.models import (
+    Contact,
+    ContactChannel,
+    Draft,
+    Opportunity,
+    Organization,
+    Prospect,
+    UserProfile,
+)
+from prospectai.services.normalize import domain_of
+from prospectai.services.outreach_rules import (
+    PARTNERSHIP_PREFIXES,
+    CountryRule,
+    Requirement,
+    RuleOutcome,
+    country_name,
+    effective_rule,
+)
+from prospectai.services.preferences import OutreachPreferences
+from prospectai.services.suppression import SuppressionIndex
+
+DraftForm = Literal["email", "application_page", "none"]
+
+EMAIL_CHANNELS = frozenset(
+    {ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL}
+)
+UNPUBLISHED_EMAILS = frozenset({ChannelType.VERIFIED_EMAIL, ChannelType.UNVERIFIED_EMAIL})
+_SEVERITY = {
+    EligibilityStatus.ELIGIBLE: 0,
+    EligibilityStatus.UNKNOWN: 1,
+    EligibilityStatus.INELIGIBLE: 2,
+}
+
+
+def purpose_for(prospect: Prospect) -> OutreachPurpose:
+    return (
+        OutreachPurpose.CLIENT
+        if prospect.kind == ProspectKind.CLIENT
+        else OutreachPurpose.APPLICATION
+    )
+
+
+@dataclass
+class ChannelEligibility:
+    channel: ContactChannel
+    contact: Contact | None
+    status: EligibilityStatus = EligibilityStatus.ELIGIBLE
+    reasons: list[str] = field(default_factory=list)
+    requirements: list[Requirement] = field(default_factory=list)
+    form: DraftForm = "none"
+
+    def block(self, status: EligibilityStatus, reason: str) -> None:
+        if _SEVERITY[status] > _SEVERITY[self.status]:
+            self.status = status
+        self.reasons.append(reason)
+
+    @property
+    def named(self) -> bool:
+        return self.channel.channel_type == ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+
+
+@dataclass
+class ProspectEligibility:
+    status: EligibilityStatus
+    reasons: list[str]
+    purpose: OutreachPurpose
+    channels: list[ChannelEligibility]
+
+    def for_channel(self, channel_id: int) -> ChannelEligibility | None:
+        return next((c for c in self.channels if c.channel.id == channel_id), None)
+
+
+def registered_company(organization: Organization | None, register: str) -> bool:
+    """Linked to that register, not dissolved, and not a partnership number."""
+    if organization is None or organization.registry_source != register:
+        return False
+    status = (organization.registry_status or "").lower()
+    if status and status != "active":
+        return False
+    number = (organization.registry_id or "").upper()
+    return bool(number) and not number.startswith(PARTNERSHIP_PREFIXES.get(register, ()))
+
+
+def _fmt(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%d")
+
+
+class EligibilityChecker:
+    """Checks prospects against one snapshot of profile, rules and do-not-contact list."""
+
+    def __init__(
+        self,
+        session: Session,
+        profile: UserProfile | None,
+        preferences: OutreachPreferences,
+        now: datetime | None = None,
+    ) -> None:
+        self.session = session
+        self.profile = profile
+        self.preferences = preferences
+        self.now = now or utcnow()
+        self.suppression = SuppressionIndex.load(session, self.now)
+
+    # --- data ------------------------------------------------------------------------------
+
+    def channels_for(self, prospect: Prospect) -> list[tuple[ContactChannel, Contact | None]]:
+        if prospect.organization_id is None:
+            return []
+        organization_channels = self.session.scalars(
+            sa.select(ContactChannel)
+            .where(ContactChannel.organization_id == prospect.organization_id)
+            .order_by(ContactChannel.id)
+        )
+        found: list[tuple[ContactChannel, Contact | None]] = [
+            (channel, None) for channel in organization_channels
+        ]
+        contact_rows = self.session.execute(
+            sa.select(ContactChannel, Contact)
+            .join(Contact, ContactChannel.contact_id == Contact.id)
+            .where(Contact.organization_id == prospect.organization_id)
+            .order_by(Contact.is_decision_maker.desc(), Contact.id, ContactChannel.id)
+        )
+        found.extend((channel, contact) for channel, contact in contact_rows)
+        return found
+
+    def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
+        rows = self.session.execute(
+            sa.select(Draft.contact_channel_id, sa.func.max(Draft.sent_at))
+            .where(
+                Draft.prospect_id == prospect_id,
+                Draft.sent_at.is_not(None),
+                Draft.contact_channel_id.is_not(None),
+            )
+            .group_by(Draft.contact_channel_id)
+        )
+        return {channel_id: sent for channel_id, sent in rows if channel_id is not None}
+
+    def _last_client_contact(self, organization_id: int) -> datetime | None:
+        return self.session.scalar(
+            sa.select(sa.func.max(Draft.sent_at))
+            .join(Prospect, Draft.prospect_id == Prospect.id)
+            .where(
+                Prospect.organization_id == organization_id,
+                Draft.purpose == OutreachPurpose.CLIENT,
+                Draft.sent_at.is_not(None),
+            )
+        )
+
+    # --- checks ----------------------------------------------------------------------------
+
+    def check(self, prospect: Prospect) -> ProspectEligibility:
+        purpose = purpose_for(prospect)
+        organization = prospect.organization
+        opportunity: Opportunity | None = prospect.opportunity
+        sent = self._sent_to_channel(prospect.id)
+        cooldown_hit: datetime | None = None
+        if purpose == OutreachPurpose.CLIENT and organization is not None:
+            last = self._last_client_contact(organization.id)
+            days = self.preferences.client_cooldown_days
+            if last is not None and days and last > self.now - timedelta(days=days):
+                cooldown_hit = last
+        country_rules = (
+            self._country_checks(organization, opportunity)
+            if purpose == OutreachPurpose.CLIENT
+            else None
+        )
+
+        results = []
+        for channel, contact in self.channels_for(prospect):
+            result = ChannelEligibility(channel, contact)
+            self._channel_type(result, purpose)
+            if result.form != "none":
+                self._suppression(result, organization)
+                if channel.id in sent:
+                    result.block(
+                        EligibilityStatus.INELIGIBLE,
+                        "You already sent a message here for this prospect on "
+                        f"{_fmt(sent[channel.id])}.",
+                    )
+            if cooldown_hit is not None and organization is not None:
+                result.block(
+                    EligibilityStatus.INELIGIBLE,
+                    f"You contacted {organization.name} about client work on {_fmt(cooldown_hit)}. "
+                    f"New client messages wait {self.preferences.client_cooldown_days} days "
+                    "(Settings → Outreach).",
+                )
+            if result.form != "none":
+                if purpose == OutreachPurpose.APPLICATION:
+                    result.requirements = [Requirement.IDENTIFY_SENDER]
+                elif country_rules is not None:
+                    self._apply_country_rules(result, country_rules, organization)
+                self._profile_requirements(result)
+            results.append(result)
+        return self._summary(purpose, results)
+
+    def _channel_type(self, result: ChannelEligibility, purpose: OutreachPurpose) -> None:
+        channel = result.channel
+        kind = channel.channel_type
+        if kind == ChannelType.BUSINESS_PHONE:
+            result.block(
+                EligibilityStatus.INELIGIBLE,
+                "Phone numbers are for calling. ProspectAI drafts emails and application "
+                "messages only.",
+            )
+        elif kind in UNPUBLISHED_EMAILS:
+            result.block(
+                EligibilityStatus.INELIGIBLE,
+                "This address was not seen on the organization's own pages. ProspectAI only "
+                "drafts to addresses the organization published.",
+            )
+        elif kind == ChannelType.APPLICATION_URL:
+            if purpose == OutreachPurpose.CLIENT:
+                result.block(
+                    EligibilityStatus.INELIGIBLE,
+                    "An application page is for applications, not for offering services.",
+                )
+            else:
+                result.form = "application_page"
+        elif kind in EMAIL_CHANNELS:
+            result.form = "email"
+            if channel.verification_status == VerificationStatus.UNDELIVERABLE:
+                result.block(
+                    EligibilityStatus.INELIGIBLE,
+                    "A check found that this address does not accept mail.",
+                )
+
+    def _suppression(self, result: ChannelEligibility, organization: Organization | None) -> None:
+        channel = result.channel
+        entry = self.suppression.match(
+            email=channel.value if result.form == "email" else None,
+            domains=(
+                domain_of(channel.value) if result.form == "application_page" else None,
+                organization.domain if organization else None,
+            ),
+            organization_id=organization.id if organization else None,
+            contact_id=result.contact.id if result.contact else None,
+        )
+        if entry is not None:
+            why = f" ({entry.reason})" if entry.reason else ""
+            result.block(EligibilityStatus.INELIGIBLE, f"On your do-not-contact list{why}.")
+
+    def _country_checks(
+        self, organization: Organization | None, opportunity: Opportunity | None
+    ) -> list[tuple[str, CountryRule | None]] | str:
+        """Countries whose rules apply: the recipient's and your own. A string is a problem."""
+        recipient = (organization.country if organization else None) or (
+            opportunity.country if opportunity else None
+        )
+        if not recipient:
+            return "The organization's country is not known, so its rules cannot be checked."
+        sender = self.profile.current_country if self.profile else None
+        if not sender:
+            return "Set the country you work from in Profile: its rules apply too."
+        overrides = self.preferences.rules
+        return [
+            (code, effective_rule(code, overrides)) for code in dict.fromkeys((recipient, sender))
+        ]
+
+    def _apply_country_rules(
+        self,
+        result: ChannelEligibility,
+        rules: list[tuple[str, CountryRule | None]] | str,
+        organization: Organization | None,
+    ) -> None:
+        if isinstance(rules, str):
+            result.block(EligibilityStatus.UNKNOWN, rules)
+            return
+        requirements: list[Requirement] = []
+        for code, rule in rules:
+            name = country_name(code)
+            if rule is None:
+                result.block(
+                    EligibilityStatus.UNKNOWN,
+                    f"No rule for {name}. Add one in Settings → Outreach rules.",
+                )
+                continue
+            outcome = rule.named if result.named else rule.organizational
+            what = "a person's work address" if result.named else "an organization's address"
+            if outcome == RuleOutcome.CONSENT:
+                result.block(
+                    EligibilityStatus.INELIGIBLE,
+                    f"{name}: unsolicited client email to {what} needs prior consent.",
+                )
+            elif outcome in (RuleOutcome.REVIEW, RuleOutcome.UNKNOWN):
+                detail = f" {rule.note}" if rule.note else ""
+                result.block(
+                    EligibilityStatus.UNKNOWN,
+                    f"{name}: for {what} this depends on facts ProspectAI cannot check.{detail} "
+                    "Decide in Settings → Outreach rules.",
+                )
+            else:
+                if rule.company_register and not registered_company(
+                    organization, rule.company_register
+                ):
+                    result.block(
+                        EligibilityStatus.UNKNOWN,
+                        f"{name}: allowed only for registered companies. Link the "
+                        "organization to its official register record to confirm it is one.",
+                    )
+                requirements.extend(rule.requirements)
+        result.requirements = list(dict.fromkeys(requirements))
+
+    def _profile_requirements(self, result: ChannelEligibility) -> None:
+        profile = self.profile
+        if Requirement.IDENTIFY_SENDER in result.requirements and not (
+            profile and (profile.display_name or "").strip()
+        ):
+            result.block(EligibilityStatus.UNKNOWN, "Add your name in Profile → Outreach.")
+        if Requirement.POSTAL_ADDRESS in result.requirements and not (
+            profile and (profile.postal_address or "").strip()
+        ):
+            result.block(
+                EligibilityStatus.UNKNOWN,
+                "Add your postal address in Profile → Outreach: these rules require it.",
+            )
+
+    @staticmethod
+    def _summary(
+        purpose: OutreachPurpose, results: list[ChannelEligibility]
+    ) -> ProspectEligibility:
+        usable = [r for r in results if r.status == EligibilityStatus.ELIGIBLE]
+        if usable:
+            return ProspectEligibility(
+                EligibilityStatus.ELIGIBLE,
+                [f"{len(usable)} of {len(results)} contact channels can be used."],
+                purpose,
+                results,
+            )
+        if not results:
+            return ProspectEligibility(
+                EligibilityStatus.UNKNOWN,
+                ["No published contact channel yet."],
+                purpose,
+                results,
+            )
+        status = (
+            EligibilityStatus.UNKNOWN
+            if any(r.status == EligibilityStatus.UNKNOWN for r in results)
+            else EligibilityStatus.INELIGIBLE
+        )
+        reasons = list(dict.fromkeys(reason for r in results for reason in r.reasons))[:5]
+        return ProspectEligibility(status, reasons, purpose, results)
+
+
+def store(prospect: Prospect, result: ProspectEligibility, now: datetime) -> None:
+    prospect.eligibility_status = result.status
+    prospect.eligibility_reasons = result.reasons
+    prospect.eligibility_checked_at = now
+
+
+def recheck(
+    session: Session,
+    profile: UserProfile | None,
+    preferences: OutreachPreferences,
+    *,
+    prospect_ids: Iterable[int] | None = None,
+    organization_id: int | None = None,
+) -> int:
+    """Re-check and store the summary on prospects. Flushes; the caller commits."""
+    checker = EligibilityChecker(session, profile, preferences)
+    query = sa.select(Prospect)
+    if prospect_ids is not None:
+        ids = list(dict.fromkeys(prospect_ids))
+        if not ids:
+            return 0
+        query = query.where(Prospect.id.in_(ids))
+    if organization_id is not None:
+        query = query.where(Prospect.organization_id == organization_id)
+    count = 0
+    for prospect in session.scalars(query):
+        store(prospect, checker.check(prospect), checker.now)
+        count += 1
+    session.flush()
+    return count

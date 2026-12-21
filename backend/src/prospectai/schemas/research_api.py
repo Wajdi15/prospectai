@@ -78,6 +78,7 @@ class RunOut(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     import_report: list[ItemReport] | None = None
+    draft_id: int | None = None
 
 
 class PromptOut(BaseModel):
@@ -234,6 +235,8 @@ class ActivityOut(BaseModel):
 
 
 class ProspectDetail(ProspectRow):
+    eligibility_reasons: list[str] = []
+    follow_up_at: datetime | None = None
     summary: str | None
     location_text: str | None
     requirements_text: str | None

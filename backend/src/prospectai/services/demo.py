@@ -19,15 +19,17 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ResearchAgent, ResearchMode
+from prospectai.db.enums import ResearchAgent, ResearchMode, SuppressionKind
 from prospectai.db.models import (
     Contact,
     ContactChannel,
+    Draft,
     Evidence,
     Opportunity,
     Organization,
     Prospect,
     ResearchRun,
+    SuppressionEntry,
 )
 from prospectai.paths import AppPaths
 from prospectai.services.exchange_files import delete_run_files, write_atomic
@@ -370,7 +372,20 @@ def remove_demo(session: Session, paths: AppPaths) -> int:
         sa.select(ResearchRun.task_uuid).where(ResearchRun.is_demo.is_(True))
     ).all()
     removed = 0
-    for model in (Evidence, Prospect, ContactChannel, Contact, Opportunity, Organization):
+    # Do-not-contact entries that point at demo organizations or people.
+    for kind, model in (
+        (SuppressionKind.ORGANIZATION, Organization),
+        (SuppressionKind.CONTACT, Contact),
+    ):
+        demo_ids = [str(i) for i in session.scalars(sa.select(model.id).where(model.is_demo))]
+        if demo_ids:
+            removed += session.execute(
+                sa.delete(SuppressionEntry).where(
+                    SuppressionEntry.kind == kind,
+                    SuppressionEntry.value_normalized.in_(demo_ids),
+                )
+            ).rowcount
+    for model in (Draft, Evidence, Prospect, ContactChannel, Contact, Opportunity, Organization):
         removed += session.execute(sa.delete(model).where(model.is_demo.is_(True))).rowcount
     removed += session.execute(sa.delete(ResearchRun).where(ResearchRun.is_demo.is_(True))).rowcount
     session.commit()

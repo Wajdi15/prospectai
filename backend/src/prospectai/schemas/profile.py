@@ -78,6 +78,13 @@ class ProfileUpdate(BaseModel):
     qualifications: Annotated[list[Qualification], Field(max_length=60)] | None = None
     daily_targets: DailyTargets | None = None
     claude_mode: ClaudeMode | None = None
+    # Outreach: added to drafts exactly as written.
+    signature: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = (
+        None
+    )
+    postal_address: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None
+    ) = None
 
 
 class CvInfo(BaseModel):
@@ -103,6 +110,8 @@ class ProfileOut(BaseModel):
     qualifications: list[Qualification]
     daily_targets: DailyTargets
     claude_mode: ClaudeMode
+    signature: str | None = None
+    postal_address: str | None = None
     cv: CvInfo | None
     onboarding_completed: bool
     onboarding_completed_at: datetime | None

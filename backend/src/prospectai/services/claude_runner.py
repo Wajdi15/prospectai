@@ -33,10 +33,11 @@ import platformdirs
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import QuotaPeriod, ResearchMode, ResearchRunStatus
+from prospectai.db.enums import QuotaPeriod, ResearchAgent, ResearchMode, ResearchRunStatus
 from prospectai.db.models import ResearchRun
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
+from prospectai.schemas.drafts import DraftResult
 from prospectai.schemas.research import ResearchResultDocument
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
 from prospectai.services.preferences import ResearchPreferences, load_preferences
@@ -46,7 +47,7 @@ from prospectai.services.research_import import (
     mark_failed,
     parse_result_text,
 )
-from prospectai.services.research_tasks import render_prompt, run_task
+from prospectai.services.run_prompts import RunPromptError, prompt_for_run
 from prospectai.services.sources.quota import QuotaGuard
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,11 @@ class ClaudeRunnerError(RuntimeError):
     """The run cannot start, or Claude Code did not return a usable result."""
 
 
-def structured_output_schema() -> dict[str, Any]:
+# The Email Writer only writes text: no tools at all, and a few turns are enough.
+DRAFT_MAX_TURNS = 3
+
+
+def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:
     """A draft-07 version of the result schema without constraints Claude does not support.
 
     Strict validation still happens locally after the run.
@@ -132,34 +137,41 @@ def structured_output_schema() -> dict[str, Any]:
             return [simplify(item) for item in node]
         return node
 
-    schema = simplify(ResearchResultDocument.model_json_schema())
+    model = DraftResult if agent == ResearchAgent.EMAIL_WRITER else ResearchResultDocument
+    schema = simplify(model.model_json_schema())
     return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
 
 
-def build_command(executable: str, preferences: ResearchPreferences, help_text: str) -> list[str]:
-    command = [
-        executable,
-        "--print",
-        "--output-format",
-        "json",
-        "--permission-mode",
-        "dontAsk",
-        "--tools",
-        ALLOWED_TOOLS,
-        "--allowedTools",
-        ALLOWED_TOOLS,
+def build_command(
+    executable: str,
+    preferences: ResearchPreferences,
+    help_text: str,
+    agent: ResearchAgent = ResearchAgent.JOB_HUNTER,
+) -> list[str]:
+    writer = agent == ResearchAgent.EMAIL_WRITER
+    command = [executable, "--print", "--output-format", "json", "--permission-mode", "dontAsk"]
+    if writer:
+        command += ["--tools", ""]
+    else:
+        command += ["--tools", ALLOWED_TOOLS, "--allowedTools", ALLOWED_TOOLS]
+    command += [
         "--disallowedTools",
         DENIED_TOOLS,
         "--strict-mcp-config",
         "--no-session-persistence",
         "--disable-slash-commands",
         "--max-turns",
-        str(preferences.claude_max_turns),
+        str(
+            min(preferences.claude_max_turns, DRAFT_MAX_TURNS)
+            if writer
+            else preferences.claude_max_turns
+        ),
     ]
     if "--restricted" in help_text:
         command.append("--restricted")
     if "--json-schema" in help_text:
-        command += ["--json-schema", json.dumps(structured_output_schema(), separators=(",", ":"))]
+        schema = structured_output_schema(agent)
+        command += ["--json-schema", json.dumps(schema, separators=(",", ":"))]
     return command
 
 
@@ -248,14 +260,18 @@ class ClaudeRunner:
                 )
             with self.session_factory() as session:
                 run = self._startable_run(session, run_id, preferences)
-                prompt = render_prompt(run_task(run), ResearchMode.CLAUDE_CODE)
+                try:
+                    prompt = prompt_for_run(run, ResearchMode.CLAUDE_CODE).text
+                except RunPromptError as exc:
+                    raise ClaudeRunnerError(str(exc)) from exc
+                agent = run.agent
                 run.status = ResearchRunStatus.RUNNING
                 run.started_at = utcnow()
                 run.finished_at = None
                 run.error_message = None
                 session.commit()
                 task_id = run.task_uuid or ""
-            command = build_command(executable, preferences, help_text)
+            command = build_command(executable, preferences, help_text, agent)
             self._active = _Active(run_id)
         timeout = preferences.claude_timeout_minutes * 60
         self.spawn(lambda: self._execute(run_id, task_id, command, prompt, timeout))

@@ -1,0 +1,237 @@
+"""Email Writer task and result formats (exchanged with Claude), plus the draft API models.
+
+The task carries only what one message needs: the opportunity, its evidence, who the
+message is for (name and role, never the address) and the professional profile without the
+user's name, contact details or location. The result is untrusted model output and is
+checked locally before a draft is stored (services/draft_tasks.py).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+
+from prospectai.db.enums import (
+    DraftOrigin,
+    DraftStatus,
+    EligibilityStatus,
+    OutreachPurpose,
+    ProspectKind,
+    SuppressionKind,
+)
+from prospectai.schemas.research import TASK_ID_PATTERN
+from prospectai.services.outreach_rules import CountryRule, Requirement, RuleOutcome
+
+DRAFT_TASK_FORMAT = "prospectai.draft_task.v1"
+DRAFT_RESULT_FORMAT = "prospectai.draft_result.v1"
+DRAFT_RESULT_SCHEMA_FILE = "schemas/draft_result.v1.schema.json"
+MAX_RESULT_BODY = 4000
+
+# --- task (sent to Claude) ------------------------------------------------------------------
+
+
+class DraftTaskRecipient(BaseModel):
+    kind: Literal["organization_address", "person_address", "application_page"]
+    name: str | None = None
+    role: str | None = None
+
+
+class DraftTaskOpportunity(BaseModel):
+    kind: ProspectKind
+    title: str
+    organization: str | None = None
+    organization_description: str | None = None
+    country: str | None = None
+    description: str | None = None
+    requirements: str | None = None
+    url: str | None = None
+
+
+class DraftTaskEvidence(BaseModel):
+    id: int
+    url: str
+    title: str | None = None
+    excerpt: str | None = None
+
+
+class DraftTaskProfile(BaseModel):
+    """Never included: name, contact details, country, work authorization, CV text."""
+
+    headline: str | None = None
+    skills: list[str] = []
+    qualifications: list[str] = []
+    services_offered: list[str] = []
+    target_roles: list[str] = []
+
+
+class DraftTaskOutput(BaseModel):
+    result_file: str
+    result_format: str = DRAFT_RESULT_FORMAT
+    schema_file: str = DRAFT_RESULT_SCHEMA_FILE
+
+
+class DraftTask(BaseModel):
+    format: Literal["prospectai.draft_task.v1"] = DRAFT_TASK_FORMAT
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    created_at: datetime
+    agent: Literal["email_writer"] = "email_writer"
+    purpose: OutreachPurpose
+    demo: bool = False
+    # Local record numbers, so the result can be matched to the right prospect and channel.
+    prospect_id: int
+    channel_id: int
+    recipient: DraftTaskRecipient
+    opportunity: DraftTaskOpportunity
+    evidence: list[DraftTaskEvidence]
+    profile: DraftTaskProfile
+    rules: list[str]
+    output: DraftTaskOutput
+
+
+# --- result (returned by Claude) ------------------------------------------------------------
+
+
+class DraftResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["prospectai.draft_result.v1"]
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    status: Literal["drafted", "declined"]
+    subject: Annotated[str, StringConstraints(max_length=150)] | None = None
+    body: Annotated[str, StringConstraints(max_length=MAX_RESULT_BODY)] | None = None
+    language: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}$")] | None = None
+    evidence_ids: Annotated[list[int], Field(max_length=50)] = []
+    reason: Annotated[str, StringConstraints(max_length=1000)] | None = None
+    notes: Annotated[str, StringConstraints(max_length=1000)] | None = None
+
+
+# --- API ------------------------------------------------------------------------------------
+
+
+class ChannelEligibilityOut(BaseModel):
+    channel_id: int
+    contact_name: str | None
+    contact_role: str | None
+    value: str
+    source_url: str
+    status: EligibilityStatus
+    form: Literal["email", "application_page", "none"]
+    reasons: list[str]
+    requirements: list[Requirement]
+    open_draft_id: int | None
+    is_demo: bool
+
+
+class EligibilityOut(BaseModel):
+    prospect_id: int
+    purpose: OutreachPurpose
+    status: EligibilityStatus
+    reasons: list[str]
+    checked_at: datetime
+    channels: list[ChannelEligibilityOut]
+
+
+class DraftCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prospect_id: int
+    channel_id: int
+
+
+class DraftRunCreate(DraftCreate):
+    mode: Literal["cowork", "claude_code", "manual"]
+
+
+class DraftUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject: Annotated[str, StringConstraints(max_length=300)] | None = None
+    body: Annotated[str, StringConstraints(max_length=8000)] | None = None
+
+
+class DraftSent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sent_at: AwareDatetime | None = None
+
+
+class DraftOut(BaseModel):
+    id: int
+    prospect_id: int
+    prospect_title: str
+    organization_name: str | None
+    campaign_id: int
+    campaign_name: str
+    contact_channel_id: int | None
+    research_run_id: int | None
+    origin: DraftOrigin
+    purpose: OutreachPurpose
+    recipient: str
+    recipient_name: str | None
+    subject: str
+    body: str
+    closing: str
+    status: DraftStatus
+    language: str
+    evidence_ids: list[int]
+    requirements: list[Requirement]
+    created_at: datetime
+    updated_at: datetime
+    approved_at: datetime | None
+    exported_at: datetime | None
+    sent_at: datetime | None
+    is_demo: bool
+
+
+class DraftExport(BaseModel):
+    recipient: str
+    subject: str
+    text: str
+    is_email: bool
+
+
+# --- rules and do-not-contact list ----------------------------------------------------------
+
+
+class RuleRow(BaseModel):
+    country: str
+    country_name: str
+    default: CountryRule | None
+    sources: list[str]
+    override: CountryRule | None
+    effective: CountryRule | None
+
+
+class RulesOut(BaseModel):
+    reviewed: str
+    client_cooldown_days: int
+    outcomes: dict[RuleOutcome, str]
+    requirements: dict[Requirement, str]
+    rules: list[RuleRow]
+
+
+class OutreachSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_cooldown_days: int = Field(ge=0, le=3650)
+
+
+class SuppressionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: SuppressionKind
+    value: Annotated[str, StringConstraints(min_length=1, max_length=320)]
+    reason: Annotated[str, StringConstraints(max_length=300)] | None = None
+    expires_at: AwareDatetime | None = None
+
+
+class SuppressionOut(BaseModel):
+    id: int
+    kind: SuppressionKind
+    value: str
+    label: str
+    reason: str | None
+    expires_at: datetime | None
+    created_at: datetime

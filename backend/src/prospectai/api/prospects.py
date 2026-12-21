@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from prospectai.api.deps import SessionDep
-from prospectai.db.enums import ProspectKind, ProspectStatus, RemotePolicy
+from prospectai.db.enums import EligibilityStatus, ProspectKind, ProspectStatus, RemotePolicy
 from prospectai.db.models import Prospect
 from prospectai.schemas.research_api import (
     BulkResult,
@@ -33,6 +33,7 @@ def prospect_query(
     remote_policy: RemotePolicy | None = None,
     min_score: Annotated[int | None, Query(ge=0, le=100)] = None,
     has_contact: bool | None = None,
+    eligibility: EligibilityStatus | None = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
     include_demo: bool = True,
     sort: ProspectSort = "newest",
@@ -46,6 +47,7 @@ def prospect_query(
         remote_policy=remote_policy,
         min_score=min_score,
         has_contact=has_contact,
+        eligibility=eligibility,
         text=q,
         include_demo=include_demo,
         sort=sort,

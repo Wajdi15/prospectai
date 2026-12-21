@@ -16,9 +16,10 @@ from prospectai.db.models import ResearchRun, UserProfile
 from prospectai.db.session import compact_database
 from prospectai.paths import AppPaths
 from prospectai.schemas.profile import CvInfo, DailyTargets, ProfileOut, ProfileUpdate
-from prospectai.services import scoring
+from prospectai.services import eligibility, scoring
 from prospectai.services.cv_service import StoredCv, delete_cv_file
 from prospectai.services.exchange_files import delete_run_files
+from prospectai.services.preferences import OutreachPreferences
 
 DEFAULT_DAILY_TARGETS = DailyTargets().model_dump()
 
@@ -32,6 +33,10 @@ SCORED_FIELDS = {
     "target_countries",
     "work_authorization",
 }
+
+
+# Profile fields the contact eligibility check reads (services/eligibility.py).
+ELIGIBILITY_FIELDS = {"current_country", "display_name", "postal_address"}
 
 
 class OnboardingIncompleteError(ValueError):
@@ -57,7 +62,9 @@ class ProfileService:
             self.session.flush()
         return profile
 
-    def update(self, data: ProfileUpdate) -> UserProfile:
+    def update(
+        self, data: ProfileUpdate, outreach: OutreachPreferences | None = None
+    ) -> UserProfile:
         profile = self.get_or_create()
         changes: dict[str, Any] = data.model_dump(exclude_unset=True, mode="json")
         for field, value in changes.items():
@@ -66,9 +73,14 @@ class ProfileService:
                 value = {k: v for k, v in value.items() if v != WorkAuthorization.UNKNOWN}
             if value is None and field in _LIST_OR_DICT_FIELDS:
                 value = _LIST_OR_DICT_FIELDS[field]()
+            if field in ("signature", "postal_address") and value == "":
+                value = None
             setattr(profile, field, value)
         if SCORED_FIELDS & changes.keys():
             scoring.rescore(self.session)
+        if ELIGIBILITY_FIELDS & changes.keys():
+            self.session.flush()
+            eligibility.recheck(self.session, profile, outreach or OutreachPreferences())
         self.session.commit()
         return profile
 
@@ -173,6 +185,8 @@ def to_profile_out(profile: UserProfile) -> ProfileOut:
         qualifications=profile.qualifications,
         daily_targets=DailyTargets(**{**DEFAULT_DAILY_TARGETS, **profile.daily_targets}),
         claude_mode=profile.claude_mode,
+        signature=profile.signature,
+        postal_address=profile.postal_address,
         cv=cv,
         onboarding_completed=profile.onboarding_completed_at is not None,
         onboarding_completed_at=profile.onboarding_completed_at,

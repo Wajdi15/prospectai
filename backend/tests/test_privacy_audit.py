@@ -64,6 +64,16 @@ def test_national_phone_formats_are_flagged_but_fictional_ranges_pass(
     assert [f.line for f in phones] == [1, 2]
 
 
+def test_home_folders_are_flagged_but_web_addresses_are_not(
+    audit_module: ModuleType, repo: Path
+) -> None:
+    folder = "/" + "home/" + "samsample/projects"
+    url = "https://example.org/web/guest/" + "home/" + "docweb/1"
+    (repo / "a.md").write_text(f"{folder}\nsee <{url}>\n'{url}'\n", encoding="utf-8")
+    homes = [f for f in audit_module.audit(repo, False, []) if f.kind == "home directory path"]
+    assert [f.line for f in homes] == [1]
+
+
 def test_allow_marker_never_hides_secrets(audit_module: ModuleType, repo: Path) -> None:
     secret = "api_key = '" + "A1b2C3d4" * 3 + "'"
     (repo / "a.py").write_text(f"{secret}  # privacy-audit: allow\n", encoding="utf-8")

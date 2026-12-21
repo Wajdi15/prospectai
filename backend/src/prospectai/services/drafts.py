@@ -1,0 +1,429 @@
+"""Individual outreach drafts. ProspectAI never sends them; the user does.
+
+A draft has two parts:
+
+* the body, which the user edits (written from a template or by the Email Writer agent);
+* a closing block added on export: the user's signature and whatever the eligibility rules
+  require (an opt-out line, the postal address, where the address was found). It is built
+  from current data each time, so it cannot be edited out by accident.
+
+Every step re-runs the eligibility check: a draft is never created, approved or exported for
+a channel that is not eligible at that moment. Only one open draft per prospect and channel.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email import policy
+from email.message import EmailMessage
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from prospectai.db.base import utcnow
+from prospectai.db.enums import (
+    ActivityKind,
+    DraftOrigin,
+    DraftStatus,
+    EligibilityStatus,
+    OutreachPurpose,
+    ProspectKind,
+    ProspectStatus,
+    QualificationKind,
+)
+from prospectai.db.models import (
+    Activity,
+    Contact,
+    ContactChannel,
+    Draft,
+    Evidence,
+    Prospect,
+    UserProfile,
+)
+from prospectai.services.eligibility import (
+    ChannelEligibility,
+    EligibilityChecker,
+    ProspectEligibility,
+    store,
+)
+from prospectai.services.normalize import domain_of, is_valid_email
+from prospectai.services.outreach_rules import Requirement
+from prospectai.services.preferences import OutreachPreferences
+from prospectai.services.profile_service import ProfileService
+from prospectai.services.prospect_service import set_status
+from prospectai.services.scoring import Terms
+
+MAX_SUBJECT = 200
+MAX_BODY = 8000
+OPEN_STATUSES = (DraftStatus.DRAFT, DraftStatus.APPROVED, DraftStatus.EXPORTED)
+OPT_OUT_LINE = (
+    "If you would rather not hear from me again, just reply “no” and I will not write again."
+)
+AD_LINE = "This is an unsolicited commercial message offering my services."
+EARLY_STATUSES = (ProspectStatus.NEW, ProspectStatus.REVIEWING, ProspectStatus.SHORTLISTED)
+_LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u2028\u2029]+")
+
+
+class DraftError(ValueError):
+    pass
+
+
+class DraftNotFoundError(DraftError):
+    pass
+
+
+def one_line(text: str, limit: int) -> str:
+    """Header-safe text: no line breaks (no header injection), collapsed spaces."""
+    return " ".join(_LINE_BREAKS.sub(" ", text).split())[:limit]
+
+
+# --- eligibility ----------------------------------------------------------------------------
+
+
+@dataclass
+class DraftTarget:
+    prospect: Prospect
+    profile: UserProfile | None
+    eligibility: ProspectEligibility
+    channel: ChannelEligibility
+
+
+def target(
+    session: Session, preferences: OutreachPreferences, prospect_id: int, channel_id: int | None
+) -> DraftTarget:
+    """Check one prospect and channel now. Raises DraftError unless it is eligible."""
+    prospect = session.get(Prospect, prospect_id)
+    if prospect is None:
+        raise DraftNotFoundError("Prospect not found.")
+    profile = ProfileService(session).get()
+    checker = EligibilityChecker(session, profile, preferences)
+    eligibility = checker.check(prospect)
+    store(prospect, eligibility, checker.now)
+    channel = eligibility.for_channel(channel_id) if channel_id is not None else None
+    if channel is None:
+        raise DraftError("This contact channel does not belong to the prospect any more.")
+    if channel.status != EligibilityStatus.ELIGIBLE:
+        reasons = " ".join(channel.reasons) or "Eligibility is unknown."
+        raise DraftError(f"No draft for this channel: {reasons}")
+    return DraftTarget(prospect, profile, eligibility, channel)
+
+
+def open_draft(session: Session, prospect_id: int, channel_id: int) -> Draft | None:
+    return session.scalars(
+        sa.select(Draft).where(
+            Draft.prospect_id == prospect_id,
+            Draft.contact_channel_id == channel_id,
+            Draft.status.in_(OPEN_STATUSES),
+            Draft.sent_at.is_(None),
+        )
+    ).first()
+
+
+def ensure_no_open_draft(session: Session, prospect_id: int, channel_id: int) -> None:
+    existing = open_draft(session, prospect_id, channel_id)
+    if existing is not None:
+        raise DraftError(
+            f"There is already an open draft for this channel (draft {existing.id}). "
+            "Edit it, or discard it first."
+        )
+
+
+def evidence_ids(session: Session, target: DraftTarget) -> list[int]:
+    prospect = target.prospect
+    conditions = [Evidence.contact_channel_id == target.channel.channel.id]
+    if prospect.opportunity_id is not None:
+        conditions.append(Evidence.opportunity_id == prospect.opportunity_id)
+    return list(
+        session.scalars(sa.select(Evidence.id).where(sa.or_(*conditions)).order_by(Evidence.id))
+    )[:50]
+
+
+# --- text -----------------------------------------------------------------------------------
+
+
+def _join(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def greeting(target: DraftTarget) -> str:
+    contact: Contact | None = target.channel.contact
+    if contact is not None:
+        return f"Dear {contact.full_name},"
+    organization = target.prospect.organization
+    if target.prospect.kind == ProspectKind.JOB:
+        return "Dear Hiring Manager,"
+    return f"Dear {organization.name} team," if organization else "Hello,"
+
+
+def template_text(target: DraftTarget) -> tuple[str, str]:
+    """Subject and body from stored facts only: the opportunity, the organization and the
+    approved profile. Nothing is guessed; missing facts are simply left out."""
+    prospect = target.prospect
+    profile = target.profile
+    opportunity = prospect.opportunity
+    organization = prospect.organization
+    org_name = organization.name if organization else "your organization"
+    title = opportunity.title if opportunity else org_name
+    source = domain_of(opportunity.url) if opportunity and opportunity.url else None
+    posting = " ".join(
+        part
+        for part in (
+            opportunity.title if opportunity else "",
+            opportunity.description if opportunity else "",
+            opportunity.requirements_text if opportunity else "",
+        )
+        if part
+    )
+    skills = Terms((profile.skills if profile else None) or []).found_in(posting)[:5]
+    headline = (profile.headline or "").strip() if profile else ""
+    qualifications = [
+        str(item.get("text", "")).strip()
+        for item in (profile.qualifications if profile else None) or []
+        if item.get("kind") != QualificationKind.EXPERIENCE and str(item.get("text", "")).strip()
+    ][:2]
+
+    about = f"My background: {headline.rstrip('.')}." if headline else ""
+    if target.eligibility.purpose == OutreachPurpose.CLIENT:
+        services = list((profile.services_offered if profile else None) or [])[:3]
+        subject = f"{services[0]} for {org_name}" if services else f"Working with {org_name}"
+        where = f", published on {source}" if source else ""
+        sentences = [f"I am contacting you about “{title}”{where}.", about]
+        if services:
+            sentences.append(f"I offer {_join(services)}.")
+        if skills:
+            sentences.append(f"You mention {_join(skills)}, which I work with.")
+        ask = "If this is useful, I would be glad to send a short proposal or talk for 15 minutes."
+    else:
+        if prospect.kind == ProspectKind.JOB:
+            subject = f"Application: {title}"
+            opening = f"I am writing to apply for the {title} position at {org_name}"
+        else:
+            subject = f"Inquiry: {title}"
+            opening = f"I am writing about “{title}” at {org_name}"
+        sentences = [f"{opening}{f', as published on {source}' if source else ''}.", about]
+        if skills:
+            sentences.append(f"The posting mentions {_join(skills)}, which I work with.")
+        if qualifications:
+            sentences.append(f"My qualifications include {_join(qualifications)}.")
+        ask = "I would be glad to send my CV and to discuss how I could contribute."
+    paragraph = " ".join(sentence for sentence in sentences if sentence)
+    lines = [greeting(target), "", paragraph, "", ask, "", "Kind regards,"]
+    return one_line(subject, MAX_SUBJECT), "\n".join(lines)
+
+
+def closing_block(draft: Draft, profile: UserProfile | None, source_url: str | None) -> str:
+    """Signature and the lines the rules require, rebuilt from current data."""
+    requirements = set(draft.requirements or [])
+    parts: list[str] = []
+    signature = (profile.signature or "").strip() if profile else ""
+    name = (profile.display_name or "").strip() if profile else ""
+    if signature:
+        parts.append(signature)
+    elif name:
+        parts.append(name)
+    if Requirement.POSTAL_ADDRESS in requirements and profile and profile.postal_address:
+        parts.append(profile.postal_address.strip())
+    notices = []
+    if Requirement.AD_NOTICE in requirements:
+        notices.append(AD_LINE)
+    if Requirement.OPT_OUT in requirements:
+        notices.append(OPT_OUT_LINE)
+    if Requirement.ADDRESS_SOURCE in requirements and source_url:
+        notices.append(f"I found your address on {source_url}")
+    text = "\n".join(parts)
+    if notices:
+        text += ("\n\n" if text else "") + "\n".join(notices)
+    return text
+
+
+def full_text(draft: Draft, profile: UserProfile | None, source_url: str | None) -> str:
+    closing = closing_block(draft, profile, source_url)
+    body = draft.body.rstrip()
+    return f"{body}\n{closing}\n" if closing else f"{body}\n"
+
+
+def to_eml(recipient: str, subject: str, text: str) -> bytes:
+    """An unsent message for the user's mail program (X-Unsent opens it as a new draft)."""
+    if not is_valid_email(recipient):
+        raise DraftError("Only email drafts can be saved as an email file.")
+    message = EmailMessage(policy=policy.SMTP)
+    message["To"] = one_line(recipient, 320)
+    message["Subject"] = one_line(subject, MAX_SUBJECT)
+    message["X-Unsent"] = "1"
+    message.set_content(text)
+    return message.as_bytes()
+
+
+# --- lifecycle ------------------------------------------------------------------------------
+
+
+def get_draft(session: Session, draft_id: int) -> Draft:
+    draft = session.get(Draft, draft_id)
+    if draft is None:
+        raise DraftNotFoundError("Draft not found.")
+    return draft
+
+
+def new_draft(
+    session: Session,
+    target: DraftTarget,
+    subject: str,
+    body: str,
+    *,
+    origin: DraftOrigin,
+    language: str = "en",
+    evidence: list[int] | None = None,
+    research_run_id: int | None = None,
+) -> Draft:
+    channel = target.channel
+    draft = Draft(
+        prospect_id=target.prospect.id,
+        contact_channel_id=channel.channel.id,
+        research_run_id=research_run_id,
+        origin=origin,
+        purpose=target.eligibility.purpose,
+        recipient=channel.channel.value,
+        recipient_name=channel.contact.full_name if channel.contact else None,
+        subject=one_line(subject, MAX_SUBJECT),
+        body=body.strip()[:MAX_BODY],
+        language=language,
+        evidence_ids=evidence if evidence is not None else evidence_ids(session, target),
+        requirements=[r.value for r in channel.requirements],
+        is_demo=target.prospect.is_demo,
+    )
+    session.add(draft)
+    session.flush()
+    return draft
+
+
+def create_template_draft(
+    session: Session, preferences: OutreachPreferences, prospect_id: int, channel_id: int
+) -> Draft:
+    found = target(session, preferences, prospect_id, channel_id)
+    ensure_no_open_draft(session, prospect_id, channel_id)
+    subject, body = template_text(found)
+    draft = new_draft(session, found, subject, body, origin=DraftOrigin.TEMPLATE)
+    session.commit()
+    return draft
+
+
+def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -> DraftTarget:
+    if draft.status == DraftStatus.DISCARDED:
+        raise DraftError("This draft was discarded.")
+    if draft.sent_at is not None:
+        raise DraftError("This draft was already sent.")
+    found = target(session, preferences, draft.prospect_id, draft.contact_channel_id)
+    # Rules or the profile may have changed since the draft was written.
+    draft.requirements = [r.value for r in found.channel.requirements]
+    return found
+
+
+def update_draft(
+    session: Session, draft: Draft, subject: str | None = None, body: str | None = None
+) -> Draft:
+    if draft.status == DraftStatus.DISCARDED or draft.sent_at is not None:
+        raise DraftError("Sent and discarded drafts cannot be changed.")
+    if subject is not None:
+        cleaned = one_line(subject, MAX_SUBJECT)
+        if not cleaned:
+            raise DraftError("The subject cannot be empty.")
+        draft.subject = cleaned
+    if body is not None:
+        if not body.strip():
+            raise DraftError("The message cannot be empty.")
+        draft.body = body.strip()[:MAX_BODY]
+    # Any change needs a new review before it can be exported.
+    draft.status = DraftStatus.DRAFT
+    draft.approved_at = None
+    session.commit()
+    return draft
+
+
+def approve_draft(session: Session, preferences: OutreachPreferences, draft: Draft) -> Draft:
+    _recheck(session, preferences, draft)
+    draft.status = DraftStatus.APPROVED
+    draft.approved_at = utcnow()
+    session.commit()
+    return draft
+
+
+@dataclass
+class ExportedDraft:
+    recipient: str
+    subject: str
+    text: str
+    is_email: bool
+
+
+def export_draft(session: Session, preferences: OutreachPreferences, draft: Draft) -> ExportedDraft:
+    """The final text for copying or an email file. Only for reviewed, eligible drafts."""
+    if draft.status not in (DraftStatus.APPROVED, DraftStatus.EXPORTED):
+        raise DraftError("Review and approve the draft first.")
+    found = _recheck(session, preferences, draft)
+    channel = found.channel.channel
+    text = full_text(draft, found.profile, channel.source_url)
+    draft.status = DraftStatus.EXPORTED
+    draft.exported_at = utcnow()
+    session.commit()
+    return ExportedDraft(channel.value, draft.subject, text, found.channel.form == "email")
+
+
+def mark_sent(
+    session: Session,
+    preferences: OutreachPreferences,
+    draft: Draft,
+    sent_at: datetime | None = None,
+) -> Draft:
+    """Record that the user sent the message themselves."""
+    if draft.status != DraftStatus.EXPORTED:
+        raise DraftError("Copy or download the draft before marking it as sent.")
+    if draft.sent_at is not None:
+        raise DraftError("This draft is already marked as sent.")
+    now = utcnow()
+    when = sent_at.astimezone(UTC) if sent_at else now
+    if when > now:
+        raise DraftError("The sent date cannot be in the future.")
+    if when < draft.created_at:
+        raise DraftError("The sent date cannot be before the draft was written.")
+    prospect = session.get(Prospect, draft.prospect_id)
+    if prospect is None:  # pragma: no cover - drafts are deleted with their prospect
+        raise DraftNotFoundError("Prospect not found.")
+    draft.sent_at = when
+    channel = session.get(ContactChannel, draft.contact_channel_id or -1)
+    application = draft.purpose == OutreachPurpose.APPLICATION
+    session.add(
+        Activity(
+            prospect_id=prospect.id,
+            campaign_id=prospect.campaign_id,
+            kind=ActivityKind.APPLICATION_SUBMITTED
+            if application
+            else ActivityKind.MESSAGE_SENT_MANUALLY,
+            description=f"Sent by you: “{draft.subject}”"
+            + (f" to {channel.value}" if channel else ""),
+            occurred_at=when,
+        )
+    )
+    if prospect.status in EARLY_STATUSES:
+        set_status(
+            session,
+            prospect,
+            ProspectStatus.APPLIED if application else ProspectStatus.CONTACTED,
+        )
+    profile = ProfileService(session).get()
+    checker = EligibilityChecker(session, profile, preferences)
+    session.flush()
+    store(prospect, checker.check(prospect), checker.now)
+    session.commit()
+    return draft
+
+
+def discard_draft(session: Session, draft: Draft) -> Draft:
+    if draft.sent_at is not None:
+        raise DraftError("A sent draft is kept as a record and cannot be discarded.")
+    draft.status = DraftStatus.DISCARDED
+    session.commit()
+    return draft

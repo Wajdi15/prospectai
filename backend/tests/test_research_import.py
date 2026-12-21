@@ -49,7 +49,9 @@ def test_import_creates_records_with_evidence(onboarded: TestClient, session: Se
     prospect = session.scalars(sa.select(Prospect)).one()
     assert prospect.contact_id is not None  # the decision-maker
     assert prospect.score_total is not None  # scored on import (tests/test_scoring.py)
-    assert prospect.eligibility_status.value == "unknown"
+    # Checked on import: a job with a published application channel (tests/test_outreach.py).
+    assert prospect.eligibility_status.value == "eligible"
+    assert prospect.eligibility_checked_at is not None
     assert prospect.agent_notes == "Python and FastAPI match."
 
     # Every opportunity, organization, contact and channel has evidence with a source URL.

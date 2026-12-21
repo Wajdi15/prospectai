@@ -13,7 +13,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from prospectai import __version__
-from prospectai.api import campaigns, evidence, exports, meta, profile, prospects, research, sources
+from prospectai.api import (
+    campaigns,
+    drafts,
+    evidence,
+    exports,
+    meta,
+    outreach,
+    profile,
+    prospects,
+    research,
+    sources,
+    tracking,
+)
 from prospectai.api import settings as settings_api
 from prospectai.config import LOOPBACK_HOSTNAMES, Settings
 from prospectai.db.migrate import upgrade_to_head
@@ -62,7 +74,9 @@ def _mount_frontend(app: FastAPI, dist: Path) -> None:
         # Client-side routes all serve index.html. Unknown API paths stay 404.
         if full_path.startswith("api/"):
             raise HTTPException(404, "Not found")
-        return FileResponse(index, headers=UI_SECURITY_HEADERS)
+        # Revalidated on every load, so an updated build is never hidden by a cached page.
+        # The hashed files under /assets can stay cached.
+        return FileResponse(index, headers={**UI_SECURITY_HEADERS, "Cache-Control": "no-cache"})
 
 
 def create_app(
@@ -142,6 +156,9 @@ def create_app(
     app.include_router(campaigns.router)
     app.include_router(evidence.router)
     app.include_router(exports.router)
+    app.include_router(outreach.router)
+    app.include_router(drafts.router)
+    app.include_router(tracking.router)
     app.include_router(sources.router)
 
     dist = _frontend_dist(settings)

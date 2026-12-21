@@ -26,6 +26,7 @@ from prospectai import __version__
 from prospectai.agents import AGENTS, instructions, read_text, result_format_guide
 from prospectai.db.base import utcnow
 from prospectai.paths import AppPaths
+from prospectai.schemas.drafts import DRAFT_RESULT_SCHEMA_FILE, DraftResult, DraftTask
 from prospectai.schemas.research import ResearchResultDocument, ResearchTask
 
 TASK_ID = re.compile(r"[0-9a-f]{32}")
@@ -38,6 +39,7 @@ GENERATED_NOTE = (
 )
 RESULT_SCHEMA_FILE = "schemas/research_result.v1.schema.json"
 TASK_SCHEMA_FILE = "schemas/research_task.v1.schema.json"
+DRAFT_TASK_SCHEMA_FILE = "schemas/draft_task.v1.schema.json"
 
 
 def json_schema(model: type[Any], title: str) -> dict[str, Any]:
@@ -65,6 +67,14 @@ def exchange_files() -> dict[str, str]:
         + "\n",
         RESULT_SCHEMA_FILE: json.dumps(
             json_schema(ResearchResultDocument, "ProspectAI research result v1"), indent=2
+        )
+        + "\n",
+        DRAFT_TASK_SCHEMA_FILE: json.dumps(
+            json_schema(DraftTask, "ProspectAI draft task v1"), indent=2
+        )
+        + "\n",
+        DRAFT_RESULT_SCHEMA_FILE: json.dumps(
+            json_schema(DraftResult, "ProspectAI draft result v1"), indent=2
         )
         + "\n",
         ".claude/skills/prospectai-research/SKILL.md": read_text("skill.md") + procedure,

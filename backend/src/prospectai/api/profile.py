@@ -15,6 +15,7 @@ from prospectai.schemas.profile import (
 )
 from prospectai.services.cv_extraction import extract_suggestions
 from prospectai.services.cv_service import CvRejectedError, store_cv
+from prospectai.services.preferences import load_preferences
 from prospectai.services.profile_service import (
     OnboardingIncompleteError,
     ProfileService,
@@ -34,8 +35,9 @@ def get_profile(session: SessionDep) -> ProfileOut:
 
 
 @router.put("", response_model=ProfileOut)
-def update_profile(data: ProfileUpdate, session: SessionDep) -> ProfileOut:
-    return to_profile_out(ProfileService(session).update(data))
+def update_profile(data: ProfileUpdate, session: SessionDep, paths: PathsDep) -> ProfileOut:
+    outreach = load_preferences(paths).outreach
+    return to_profile_out(ProfileService(session).update(data, outreach))
 
 
 @router.delete("", status_code=status.HTTP_204_NO_CONTENT)

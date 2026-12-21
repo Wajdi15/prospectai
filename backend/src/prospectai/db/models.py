@@ -22,9 +22,11 @@ from prospectai.db.enums import (
     CampaignStatus,
     ChannelType,
     ClaudeMode,
+    DraftOrigin,
     DraftStatus,
     EligibilityStatus,
     OrganizationType,
+    OutreachPurpose,
     ProspectKind,
     ProspectStatus,
     QuotaPeriod,
@@ -71,6 +73,9 @@ class UserProfile(TimestampMixin, Base):
     cv_text: Mapped[str | None] = mapped_column(sa.Text)
     cv_uploaded_at: Mapped[datetime | None]
     onboarding_completed_at: Mapped[datetime | None]
+    # Outreach: added to drafts as written by the user. Never inferred.
+    signature: Mapped[str | None] = mapped_column(sa.Text)
+    postal_address: Mapped[str | None] = mapped_column(sa.String(300))
     is_demo: Mapped[bool] = mapped_column(default=False)
 
     campaigns: Mapped[list[Campaign]] = relationship(
@@ -305,6 +310,9 @@ class Prospect(TimestampMixin, Base):
         enum_type(EligibilityStatus, "eligibility_status"), default=EligibilityStatus.UNKNOWN
     )
     eligibility_reasons: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    eligibility_checked_at: Mapped[datetime | None]
+    # A reminder for the user. ProspectAI never follows up by itself.
+    follow_up_at: Mapped[datetime | None] = mapped_column(index=True)
     # Why the research agent thought this matches. Model output: shown as unverified.
     agent_notes: Mapped[str | None] = mapped_column(sa.Text)
     notes: Mapped[str | None] = mapped_column(sa.Text)
@@ -392,6 +400,18 @@ class Draft(TimestampMixin, Base):
     contact_channel_id: Mapped[int | None] = mapped_column(
         _fk("contact_channels.id", "SET NULL"), index=True
     )
+    research_run_id: Mapped[int | None] = mapped_column(
+        _fk("research_runs.id", "SET NULL"), index=True
+    )
+    origin: Mapped[DraftOrigin] = mapped_column(
+        enum_type(DraftOrigin, "draft_origin"), default=DraftOrigin.TEMPLATE
+    )
+    purpose: Mapped[OutreachPurpose] = mapped_column(
+        enum_type(OutreachPurpose, "outreach_purpose"), default=OutreachPurpose.APPLICATION
+    )
+    # Copy of the channel value when the draft was made (email address or application page).
+    recipient: Mapped[str] = mapped_column(sa.String(URL_LENGTH), default="")
+    recipient_name: Mapped[str | None] = mapped_column(sa.String(200))
     subject: Mapped[str] = mapped_column(sa.String(300))
     body: Mapped[str] = mapped_column(sa.Text)
     status: Mapped[DraftStatus] = mapped_column(
@@ -399,6 +419,12 @@ class Draft(TimestampMixin, Base):
     )
     language: Mapped[str] = mapped_column(sa.String(10), default="en")
     evidence_ids: Mapped[list[int]] = mapped_column(sa.JSON, default=list)
+    # What the eligibility rules required this message to contain (see services/outreach_rules).
+    requirements: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    approved_at: Mapped[datetime | None]
+    exported_at: Mapped[datetime | None]
+    # Set when the user says they sent it themselves.
+    sent_at: Mapped[datetime | None] = mapped_column(index=True)
     is_demo: Mapped[bool] = mapped_column(default=False)
 
     prospect: Mapped[Prospect] = relationship(back_populates="drafts")

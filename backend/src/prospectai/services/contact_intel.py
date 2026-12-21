@@ -29,6 +29,7 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import ContactChannel, Organization, ResearchRun
 from prospectai.paths import AppPaths
+from prospectai.services import eligibility
 from prospectai.services.campaigns import default_campaign
 from prospectai.services.contact_store import (
     EMAIL_TYPES,
@@ -117,6 +118,16 @@ class ContactIntel:
         self.robots = robots
         self.preferences = load_preferences(paths)
 
+    def _recheck(self, organization_id: int | None) -> None:
+        """Channels changed: re-check what may be drafted for this organization."""
+        if organization_id is not None:
+            eligibility.recheck(
+                self.session,
+                ProfileService(self.session).get(),
+                self.preferences.outreach,
+                organization_id=organization_id,
+            )
+
     # --- configuration ------------------------------------------------------------------
 
     def credential(self, source_id: str, field_name: str) -> str | None:
@@ -184,9 +195,9 @@ class ContactIntel:
         self, run: ResearchRun, source_name: str, items: list[dict[str, Any]], kind: str, note: str
     ) -> ImportSummary:
         with IMPORT_LOCK:
-            return ResearchImporter(self.session, source_name).import_items(
-                run, items, kind, notes=note
-            )
+            return ResearchImporter(
+                self.session, source_name, self.preferences.outreach
+            ).import_items(run, items, kind, notes=note)
 
     def import_job_board(
         self,
@@ -373,6 +384,7 @@ class ContactIntel:
                 outcome.created += 1
             else:
                 outcome.unchanged += 1
+        self._recheck(organization.id)
         self.session.commit()
         return outcome
 
@@ -434,6 +446,7 @@ class ContactIntel:
         outcome.suggestions = {k: sorted(v) for k, v in findings.job_boards.items()}
         if not findings.visits or all(v.outcome != "read" for v in findings.visits):
             outcome.messages.append("No page could be read.")
+        self._recheck(organization.id)
         self.session.commit()
         return outcome
 
@@ -546,6 +559,7 @@ class ContactIntel:
             self._count(outcome, result.status)
         if not emails:
             outcome.messages.append("Hunter found no published addresses for this domain.")
+        self._recheck(organization.id)
         self.session.commit()
         return outcome
 
@@ -570,6 +584,10 @@ class ContactIntel:
             and channel.channel_type == ChannelType.UNVERIFIED_EMAIL
         ):
             channel.channel_type = ChannelType.VERIFIED_EMAIL
+        self._recheck(
+            channel.organization_id
+            or (channel.contact.organization_id if channel.contact else None)
+        )
         self.session.commit()
         return verification
 

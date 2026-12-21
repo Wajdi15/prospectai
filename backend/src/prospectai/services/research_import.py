@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ChannelType, ResearchMode, ResearchRunStatus
+from prospectai.db.enums import ChannelType, ResearchAgent, ResearchMode, ResearchRunStatus
 from prospectai.db.models import (
     Contact,
     ContactChannel,
@@ -48,7 +48,7 @@ from prospectai.schemas.research import (
     ResultItem,
     ResultOrganization,
 )
-from prospectai.services import scoring
+from prospectai.services import eligibility, scoring
 from prospectai.services.contact_store import (
     find_or_create_contact,
     record_channel,
@@ -59,6 +59,8 @@ from prospectai.services.normalize import (
     normalize_name,
     normalize_url,
 )
+from prospectai.services.preferences import OutreachPreferences, load_preferences
+from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_tasks import run_task
 
 logger = logging.getLogger(__name__)
@@ -145,9 +147,15 @@ def _raw_title(raw: Any) -> str | None:
 
 
 class ResearchImporter:
-    def __init__(self, session: Session, source_name: str = SOURCE_NAME) -> None:
+    def __init__(
+        self,
+        session: Session,
+        source_name: str = SOURCE_NAME,
+        outreach: OutreachPreferences | None = None,
+    ) -> None:
         self.session = session
         self.source_name = source_name
+        self.outreach = outreach or OutreachPreferences()
 
     def import_items(
         self, run: ResearchRun, raw_items: list[Any], kind: str, notes: str | None = None
@@ -178,9 +186,21 @@ class ResearchImporter:
         run.error_message = None
         run.finished_at = utcnow()
         # New evidence can change the score of a prospect that already existed, too.
-        scoring.rescore(
-            self.session, prospect_ids=[o.prospect_id for o in outcomes if o.prospect_id]
-        )
+        touched = [o.prospect_id for o in outcomes if o.prospect_id]
+        scoring.rescore(self.session, prospect_ids=touched)
+        # New contact channels can change what may be drafted, for these prospects and for
+        # other prospects of the same organizations.
+        organizations = self.session.scalars(
+            sa.select(Prospect.organization_id)
+            .where(Prospect.id.in_(touched), Prospect.organization_id.is_not(None))
+            .distinct()
+        ).all()
+        profile = ProfileService(self.session).get()
+        eligibility.recheck(self.session, profile, self.outreach, prospect_ids=touched)
+        for organization_id in organizations:
+            eligibility.recheck(
+                self.session, profile, self.outreach, organization_id=organization_id
+            )
         self.session.commit()
 
     def import_result(self, run: ResearchRun, data: dict[str, Any]) -> ImportSummary:
@@ -468,6 +488,35 @@ class ResearchImporter:
         )
 
 
+def import_run_result(
+    session: Session,
+    run: ResearchRun,
+    data: dict[str, Any],
+    outreach: OutreachPreferences | None = None,
+) -> ImportSummary:
+    """Import a Claude result for any kind of run: research items or an Email Writer draft."""
+    if run.status == ResearchRunStatus.IMPORTED:
+        raise AlreadyImportedError(
+            "This run was already imported. Create a new run for new results."
+        )
+    if run.agent != ResearchAgent.EMAIL_WRITER:
+        return ResearchImporter(session, outreach=outreach).import_result(run, data)
+    # Imported here: the draft modules build on the importer's dependencies.
+    from prospectai.services.draft_tasks import DraftTaskError, import_draft_result
+    from prospectai.services.drafts import DraftError
+
+    try:
+        draft_id, message = import_draft_result(
+            session, outreach or OutreachPreferences(), run, data
+        )
+    except (DraftTaskError, DraftError) as exc:
+        session.rollback()
+        raise ResultFileError(str(exc)) from exc
+    item = ItemOutcome(0, run.import_report[0]["title"] if run.import_report else None, "imported")
+    item.prospect_id = (run.task_payload or {}).get("prospect_id")
+    return ImportSummary(run.id, 1, 0, 0, [item], f"{message} (draft {draft_id})")
+
+
 def mark_failed(session: Session, run: ResearchRun, message: str) -> None:
     run.status = ResearchRunStatus.FAILED
     run.error_message = message[:2000]
@@ -533,7 +582,7 @@ def _import_result_file(session: Session, paths: AppPaths, file: Path) -> Folder
         if len(raw) > MAX_RESULT_BYTES:
             raise ResultFileError("The result file is too large.")
         data = parse_result_text(raw.decode("utf-8", errors="replace"))
-        summary = ResearchImporter(session).import_result(run, data)
+        summary = import_run_result(session, run, data, load_preferences(paths).outreach)
     except AlreadyImportedError as exc:
         _archive(paths, file, "failed")
         return FolderImport(file.name, run.id, "failed", str(exc))

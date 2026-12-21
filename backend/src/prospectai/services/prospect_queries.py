@@ -11,7 +11,13 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ProspectKind, ProspectStatus, RemotePolicy, ResearchRunStatus
+from prospectai.db.enums import (
+    EligibilityStatus,
+    ProspectKind,
+    ProspectStatus,
+    RemotePolicy,
+    ResearchRunStatus,
+)
 from prospectai.db.models import (
     Activity,
     Campaign,
@@ -54,6 +60,7 @@ class ProspectQuery:
     remote_policy: RemotePolicy | None = None
     min_score: int | None = None
     has_contact: bool | None = None
+    eligibility: EligibilityStatus | None = None
     text: str | None = None
     include_demo: bool = True
     sort: str = "newest"
@@ -105,6 +112,8 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
             sa.exists().where(ContactChannel.organization_id == Prospect.organization_id),
         )
         statement = statement.where(has_contact if query.has_contact else sa.not_(has_contact))
+    if query.eligibility is not None:
+        statement = statement.where(Prospect.eligibility_status == query.eligibility)
     if not query.include_demo:
         statement = statement.where(Prospect.is_demo.is_(False))
     if query.text and query.text.strip():
@@ -274,6 +283,8 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         requirements_text=opportunity.requirements_text if opportunity else None,
         agent_notes=prospect.agent_notes,
         notes=prospect.notes,
+        eligibility_reasons=list(prospect.eligibility_reasons or []),
+        follow_up_at=prospect.follow_up_at,
         first_seen_at=opportunity.first_seen_at if opportunity else None,
         last_seen_at=opportunity.last_seen_at if opportunity else None,
         score=score_out(prospect.score_breakdown),
