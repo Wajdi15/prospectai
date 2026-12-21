@@ -32,7 +32,7 @@ backend and frontend, onboarding and local profile management.
   [SOURCES.md](SOURCES.md)).
 * Verification statuses and evidence for every contact channel.
 
-## Phase 4: Dashboard ✅ (current)
+## Phase 4: Dashboard ✅
 
 * Campaign management: create, edit, pause, archive; research runs go to a chosen campaign.
 * Transparent scoring (default weights 35/25/15/15/10, overridable per campaign) with an
@@ -42,11 +42,17 @@ backend and frontend, onboarding and local profile management.
 * Evidence inspection, research history, CSV and JSON export, full profile editing.
 * Screenshots made with synthetic data.
 
-## Phase 5: Outreach
+## Phase 5: Outreach ✅ (current)
 
-Individual drafts based on verified evidence and the approved profile, copying or exporting
-as `.eml`, application tracking, a suppression list, duplicate prevention, and
-jurisdiction-specific eligibility rules. No automatic or bulk sending.
+* A contact check for every published channel, separate from the score: channel type,
+  do-not-contact list, no second message, client cooldown, and configurable country rules
+  for client messages with official sources ([OUTREACH.md](OUTREACH.md)).
+* Individual drafts from a template or from the Email Writer (no tools, checked locally),
+  with review, copy, `.eml` export and "mark as sent". No automatic or bulk sending.
+* Application tracker with timeline entries and follow-up reminders, and an analytics page.
+* Optional email integrations (drafts in your own mailbox with your permission) are not
+  built: copying and `.eml` files cover the workflow without giving ProspectAI mail
+  access.
 
 ## Phase 6: Production readiness
 

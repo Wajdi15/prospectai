@@ -75,8 +75,13 @@ stored. French companies that object to commercial prospecting
 * An address a provider reports but ProspectAI has not seen on the page itself is stored as
   an *unverified email*, never as published. A mailbox check by Hunter or Verifalia is the
   only way an address becomes *independently verified*.
-* The suppression list and jurisdiction rules (Phase 5) block drafts when contacting
-  someone is inappropriate, or when eligibility is unknown.
+* The do-not-contact list and country rules block drafts when contacting someone is
+  inappropriate, or when eligibility is unknown. See [OUTREACH.md](OUTREACH.md).
+* ProspectAI never sends messages. Drafts, the timeline, reminders and the do-not-contact
+  list stay in the local database.
+* Email Writer tasks for Claude contain no email addresses, and not your name, contact
+  details, country, work authorization or CV. Your signature and postal address are added
+  locally.
 
 ## Your controls
 

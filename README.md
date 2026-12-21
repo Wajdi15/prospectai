@@ -8,10 +8,11 @@ researchers.** ProspectAI finds jobs, freelance clients, decision-makers and res
 positions, and keeps the evidence for every one of them. It runs on your own computer and
 uses your own Claude subscription: no API key, no cloud database, no paid service.
 
-> **Status: Phase 4 of 7 (dashboard).** Onboarding, research with Claude (Cowork, Claude
+> **Status: Phase 5 of 7 (outreach).** Onboarding, research with Claude (Cowork, Claude
 > Code or manual chat), validated import with evidence, public sources, optional free-tier
-> providers, campaigns, explained scores, filters, evidence inspection and CSV/JSON export
-> work. Outreach drafts and contact eligibility checks come in Phase 5. See
+> providers, campaigns, explained scores, filters, evidence inspection, CSV/JSON export,
+> individual drafts with contact eligibility checks, application tracking and analytics
+> work. End-to-end and install tests come in Phase 6. See
 > [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Contents
@@ -46,7 +47,8 @@ interviews or clients.
 
 * invent contacts, qualifications or opportunities (every record needs evidence),
 * guess email addresses, or collect private phone numbers and personal emails,
-* send email (it will write drafts; you send them yourself),
+* send email, send in bulk, use BCC or follow up automatically (it writes one draft at a
+  time; you send it yourself),
 * infer your location or work authorization,
 * upload your data anywhere or collect telemetry.
 
@@ -76,6 +78,22 @@ schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
   imported and rejected, and why.
 * **Exports**: a CSV tracking sheet (without email addresses or phone numbers) and a
   complete JSON export with all evidence.
+
+### Outreach
+
+* **A contact check for every published channel**, separate from the score: phones,
+  addresses not seen on the organization's own pages and your do-not-contact list never
+  get a draft, and nobody gets a second message for the same prospect.
+* **Country rules for client messages**, for the recipient's country and yours, with
+  official sources. Consent required or unclear means no draft. The defaults are not legal
+  advice and can be changed in Settings.
+* **Drafts** from a template filled in with stored facts, or written by Claude (with no
+  tools, and checked before they are saved). You review, copy or download an `.eml` file,
+  send it yourself and mark it as sent.
+* **Tracker and analytics**: replies, interviews, follow-up reminders (never sent
+  automatically) and how many prospects reached each stage.
+
+See [docs/OUTREACH.md](docs/OUTREACH.md).
 
 ## Screenshots
 
@@ -214,6 +232,7 @@ and coding agents are in [CLAUDE.md](CLAUDE.md).
 | [CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md) | Connecting Cowork, Claude Code or manual chat |
 | [SOURCES.md](docs/SOURCES.md) | Every public source and provider, its limits and what it receives |
 | [SCORING.md](docs/SCORING.md) | Every scoring rule, with the default weights |
+| [OUTREACH.md](docs/OUTREACH.md) | Contact checks, country rules, drafts and tracking |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, data flow and design decisions |
 | [DATABASE.md](docs/DATABASE.md) | Tables and migrations |
 | [PRIVACY.md](docs/PRIVACY.md) | What is stored, where, and who sees it |

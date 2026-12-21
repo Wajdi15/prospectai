@@ -1,7 +1,7 @@
 # Progress checklist
 
 A box is ticked only when its acceptance criterion has been checked by a test or
-a command, and the evidence is listed. Phases 4–7 are described in
+a command, and the evidence is listed. Phases 6 and 7 are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Phase 1: Foundation (complete, 2026-12-15)
@@ -138,6 +138,41 @@ Backend: 354 tests pass, ruff clean. Frontend: 26 tests pass, build succeeds.
 * Performance with many thousands of prospects was not measured. Rescoring runs in the
   request; a large database may make profile saves slow.
 * Exports were opened in a CSV reader in tests, not in Excel, LibreOffice or Numbers.
+
+## Phase 5: Outreach (complete, 2026-12-21)
+
+| # | Task | Acceptance criterion | Evidence | Status |
+|---|---|---|---|---|
+| 5.1 | Channel eligibility | Only addresses published by the organization and application pages can get a draft; application pages only for applications. Phones, provider-reported addresses and undeliverable addresses never do. The result is per channel, with reasons, and separate from the score. | `tests/test_outreach.py` | [x] |
+| 5.2 | Country rules | Twelve default rules with official sources, overridable per country and validated. Client messages need the recipient's and the sender's rule; the stricter wins; consent, review, a missing rule or a missing country means no draft. The UK rule needs an active Companies House company that is not a limited partnership. Required content (name, opt-out, postal address, source, ad notice) comes from the rules, and a missing name or postal address blocks the draft. | `tests/test_outreach.py` | [x] |
+| 5.3 | Do-not-contact list and duplicates | Addresses, domains (with subdomains) and organizations block drafts. No second message to a channel for the same prospect; one open draft per channel; a client cooldown per organization (90 days by default, configurable). Rules, list and profile changes re-check every prospect. | `tests/test_outreach.py` | [x] |
+| 5.4 | Drafts | Template drafts use only stored facts. Lifecycle: review, approve, export, mark as sent, discard; edits reset the review; the check runs again at every step. The closing block is built from the profile and rules. The `.eml` file has only `To`, `Subject` (no line breaks) and `X-Unsent`, and is not cached. Sent drafts are kept and add an activity and a status change. | `tests/test_outreach.py` | [x] |
+| 5.5 | Email Writer | Draft tasks contain no addresses (also removed from excerpts), name, contact details, country or CV. Results with addresses, placeholders, unknown links, unknown evidence, another task id or extra fields are rejected. Claude Code runs it with no tools and at most three turns. Cowork gets the task and result schemas. | `tests/test_claude_drafts.py` | [x] |
+| 5.6 | Tracking and analytics | Timeline entries for applications, messages, replies, interviews and notes, only in the past, with status changes. Follow-up reminders that are only shown, never sent. Tracker list with overdue reminders; funnel per campaign and source, weekly counts and draft counts; demo data left out unless asked; removing the demo removes its drafts and list entries. | `tests/test_tracking.py` | [x] |
+| 5.7 | Migration | New columns and the `email_writer` agent value upgrade and downgrade cleanly; every enum CHECK constraint matches the models. | `tests/test_migrations.py` | [x] |
+| 5.8 | Frontend | Outreach section on the prospect page, Drafts list and editor, Tracker, Analytics, outreach rules and do-not-contact list in Settings, signature and postal address in Profile, draft runs on the run page. | `npm test` (`Phase5.test.tsx`, 33 tests), `npm run build`, manual browser run with the demo data | [x] |
+| 5.9 | Docs | [OUTREACH.md](OUTREACH.md) with the rules, sources and a "not legal advice" notice; README, ARCHITECTURE, PRIVACY and ROADMAP updated. | Files present | [x] |
+
+Backend: 383 tests pass, ruff clean. Frontend: 33 tests pass, build succeeds.
+
+### Fixed during the browser run
+
+* The app page (`index.html`) is now sent with `Cache-Control: no-cache`, so a browser
+  never keeps showing an older build after an update (`tests/test_security.py`).
+* Template wording, rule editing in place, entry types on the timeline.
+
+### Not verified in Phase 5
+
+* The default rules were read from official pages on 2026-12-21. Some official sites could
+  not be read by the research tools (the UK ICO, CRTC, ACMA, the Irish Statute Book, the
+  Dutch data protection authority, some Garante pages), so those rules rest on the other
+  sources listed, and Belgium's economy ministry page was not read. They are not legal
+  advice.
+* No real Claude session wrote a draft yet: the Email Writer was tested with fixed results
+  and a fake CLI.
+* `.eml` files were checked by parsing them, not by opening them in Outlook, Thunderbird or
+  Apple Mail.
+* Optional mailbox integrations (creating drafts in Gmail or Outlook) are not built.
 
 ## Security review before the first public release (2026-12-16)
 

@@ -18,17 +18,17 @@ ProviderUsage, SuppressionEntry: standalone
 
 | Table | Purpose | Key rules |
 |---|---|---|
-| `user_profiles` | The local user's approved profile | `current_country` and `work_authorization` are entered by the user, never inferred. Work authorization is stored only for countries the user answered. |
+| `user_profiles` | The local user's approved profile | `current_country` and `work_authorization` are entered by the user, never inferred. `signature` and `postal_address` are added to drafts locally. Work authorization is stored only for countries the user answered. |
 | `campaigns` | A search focus (jobs, clients, research, mixed) | Name unique per profile. `daily_target >= 0`. Optional `scoring_weights` override. |
 | `organizations` | Companies, universities, institutes | `domain` unique. `(registry_source, registry_id)` unique, so a register record links to one organization only. `registry_status` keeps the register's status (for example `active`). |
 | `contacts` | People listed publicly in a professional role | `(organization_id, normalized_name)` unique. |
 | `contact_channels` | Email, application URL or business phone | `source_url` required. Must belong to a contact or an organization. `value_normalized` unique. The type says how it is known (published professional, published organizational, independently verified, unverified, application URL, business phone); it can only move up, never down. `verification_status` (`not_checked`, `deliverable`, `risky`, `undeliverable`, `unknown`) and `verification_detail` record the last mailbox check. |
 | `opportunities` | Job posting, client need or research position | `url_normalized` unique (tracking parameters and fragments removed). `(source_name, external_id)` unique. `fingerprint` (kind, organization, title, country) catches the same opening under different URLs. `requirements_text` quotes published requirements. |
-| `prospects` | An opportunity, organization or contact evaluated in a campaign | `(campaign_id, dedupe_key)` unique; research imports use `opportunity:<id>`. `score_total` from 0 to 100, with `score_breakdown` holding each criterion's points and reasons ([SCORING.md](SCORING.md)). `status` and `notes` are the user's own; status changes are recorded in `activities`. `eligibility_status` is a separate gate that the score cannot override. `agent_notes` holds the research agent's reasoning, shown as unverified. |
+| `prospects` | An opportunity, organization or contact evaluated in a campaign | `(campaign_id, dedupe_key)` unique; research imports use `opportunity:<id>`. `score_total` from 0 to 100, with `score_breakdown` holding each criterion's points and reasons ([SCORING.md](SCORING.md)). `status` and `notes` are the user's own; status changes are recorded in `activities`. `eligibility_status`, `eligibility_reasons` and `eligibility_checked_at` store the last contact check, a separate gate that the score cannot override. `follow_up_at` is a reminder date, never an automatic message. `agent_notes` holds the research agent's reasoning, shown as unverified. |
 | `evidence` | Source of a fact | `source_url` and `retrieved_at` required. Linked to at least one subject. |
 | `research_runs` | One research task execution | Mode, agent, status, counts (all `>= 0`). `task_uuid` unique, shared with the task and result files. `task_payload` keeps the task as sent. `import_report` lists the outcome of each item. File names are relative to the exchange root. |
 | `provider_usage` | Request and credit counters per source and period | `(provider, period, period_start)` unique. `quota_limit` is the user's own limit, never hardcoded. `exhausted_at` and `resets_at` record a provider's own "quota used up" answer; the source stays blocked until `resets_at`. |
-| `drafts` | Outreach drafts (never sent by the app) | Linked to a prospect. Keeps the IDs of the evidence it used. |
+| `drafts` | Outreach drafts (never sent by the app) | Linked to a prospect and a contact channel, and to the Email Writer run that wrote it (`origin` `template` or `claude`). `purpose` is `application` or `client`. `requirements` lists the content the rules require. `status` goes from `draft` to `approved` and `exported` (or `discarded`); `sent_at` is set when the user marks it as sent. Keeps the IDs of the evidence it used. |
 | `activities` | Application tracking timeline | Indexed by `occurred_at`. |
 | `suppression_entries` | Never-contact list (email, domain, organization, contact) | `(kind, value_normalized)` unique. |
 
@@ -59,7 +59,8 @@ pytest tests/test_migrations.py
 
 Migrations so far: `fb7c4f09e424` initial schema (Phase 1), `28eb24d8a31c` research engine
 (Phase 2), `1d13b41fc693` contact intelligence (Phase 3: verification status and detail,
-register status, quota reset time).
+register status, quota reset time), `26ed68b7dd57` outreach (Phase 5: draft lifecycle and
+purpose, follow-up date, profile signature and postal address, `email_writer` agent).
 
 `tests/test_migrations.py` upgrades an empty database, checks that autogenerate finds no
 difference from the models, and downgrades back to empty.

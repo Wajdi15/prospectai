@@ -30,7 +30,7 @@ no telemetry.
    http_client (SSRF-safe) · robots · html_extract · contact_store · contact_intel
    sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
    scoring · prospect_service · evidence_queries · exports
-   [Phase 5+] drafts · eligibility · suppression · tracking
+   outreach_rules · eligibility · suppression · drafts · draft_tasks · tracking
         │
         ▼
  Persistence: SQLAlchemy 2 + SQLite + Alembic             backend/src/prospectai/db/
@@ -216,8 +216,17 @@ ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
   stored data and writes `score_total` and `score_breakdown` (criteria, points, reasons,
   weights, time). The importer, profile changes and campaign changes call it in the same
   transaction as the change.
-* **Contact eligibility is a separate gate** (Phase 5). A prospect that fails eligibility
-  is never actionable, whatever its score.
+* **Contact eligibility is a separate gate** (`services/eligibility.py`). Each published
+  channel is checked on its own: channel type, do-not-contact list, earlier messages, the
+  client cooldown and, for client messages, the country rules of the recipient and of the
+  user (the stricter wins). Drafts are only created for an allowed channel, and the check
+  runs again at approval, export and import. No score can override it. The stored summary
+  is refreshed after imports, contact discovery, rule, profile and list changes. See
+  [OUTREACH.md](OUTREACH.md).
+* **Drafts never leave as email.** The server has no SMTP or mail API code. Export is a
+  text copy or an `.eml` file with `X-Unsent: 1` and only `To` and `Subject` headers (line
+  breaks removed). The Email Writer runs as a research run without tools; its result is
+  validated and checked for addresses, placeholders and unknown links before it is saved.
 * **Prospect queries** (`services/prospect_queries.py`) build one filtered statement that
   the list and both exports share, so an export always matches what the list shows. Text
   search escapes LIKE wildcards.
