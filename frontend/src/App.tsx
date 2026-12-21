@@ -3,8 +3,10 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from "re
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type Profile } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { AnalyticsPage } from "@/pages/Analytics";
 import { CampaignsPage } from "@/pages/Campaigns";
 import { Dashboard } from "@/pages/Dashboard";
+import { DraftPage, DraftsPage } from "@/pages/Drafts";
 import { EvidencePage } from "@/pages/Evidence";
 import { HistoryPage } from "@/pages/History";
 import { Onboarding } from "@/pages/Onboarding";
@@ -14,12 +16,16 @@ import { ProspectsPage } from "@/pages/Prospects";
 import { ResearchPage } from "@/pages/Research";
 import { ResearchRunPage } from "@/pages/ResearchRunPage";
 import { SettingsPage } from "@/pages/Settings";
+import { TrackerPage } from "@/pages/Tracker";
 
 const NAV = [
   { to: "/", label: "Dashboard" },
   { to: "/research", label: "Research" },
   { to: "/campaigns", label: "Campaigns" },
   { to: "/prospects", label: "Prospects" },
+  { to: "/drafts", label: "Drafts" },
+  { to: "/tracker", label: "Tracker" },
+  { to: "/analytics", label: "Analytics" },
   { to: "/history", label: "History" },
   { to: "/evidence", label: "Evidence" },
   { to: "/profile", label: "Profile" },
@@ -40,7 +46,7 @@ function Shell({ profile, children }: { profile: Profile; children: React.ReactN
             {profile.is_demo && <Badge variant="warning">Demo data (fictional)</Badge>}
           </div>
           <nav aria-label="Main">
-            <ul className="flex gap-1">
+            <ul className="flex flex-wrap gap-1">
               {NAV.map((item) => (
                 <li key={item.to}>
                   <NavLink
@@ -126,7 +132,11 @@ function AppRoutes() {
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/evidence" element={<EvidencePage />} />
         <Route path="/prospects" element={<ProspectsPage />} />
-        <Route path="/prospects/:id" element={<ProspectDetailPage />} />
+        <Route path="/prospects/:id" element={<ProspectDetailPage profile={profile} />} />
+        <Route path="/drafts" element={<DraftsPage />} />
+        <Route path="/drafts/:id" element={<DraftPage />} />
+        <Route path="/tracker" element={<TrackerPage />} />
+        <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/profile" element={<ProfilePage profile={profile} onChange={reload} />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -132,7 +132,8 @@ describe("Prospect list", () => {
 
 describe("Prospect detail", () => {
   const detail: ProspectDetail = {
-    ...row, summary: null, location_text: null, requirements_text: null, agent_notes: null,
+    ...row, eligibility_reasons: [], follow_up_at: null,
+    summary: null, location_text: null, requirements_text: null, agent_notes: null,
     notes: null, first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: null,
     score: {
       total: 82,
@@ -201,6 +202,7 @@ describe("Profile editing", () => {
   const profile: Profile = {
     id: 1, display_name: "Alex Example", headline: "Backend engineer", summary: null,
     current_country: "PT", target_countries: ["DE"], work_authorization: {},
+    signature: null, postal_address: null,
     target_roles: ["Backend Engineer"], target_industries: [], services_offered: [],
     skills: ["Python"], qualifications: [], daily_targets: { job: 10, client: 5, research: 2 },
     claude_mode: "manual", cv: null, onboarding_completed: true, is_demo: false,

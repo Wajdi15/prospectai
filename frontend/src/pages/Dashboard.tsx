@@ -3,23 +3,21 @@ import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge } from "@/components/ui/form";
-import { api, type Profile, type ResearchSummary } from "@/lib/api";
+import { api, type Analytics, type Profile, type ResearchSummary } from "@/lib/api";
 import { MODE_INFO } from "@/pages/Onboarding";
 
 const ROADMAP = [
-  {
-    phase: "Phase 5",
-    text: "Individual outreach drafts, contact eligibility checks, application tracking and suppression lists",
-  },
   { phase: "Phase 6", text: "End-to-end tests, installation tests on each system, and a release checklist" },
 ];
 
 export function Dashboard({ profile }: { profile: Profile }) {
   const t = profile.daily_targets;
   const [summary, setSummary] = useState<ResearchSummary | null>(null);
+  const [outreach, setOutreach] = useState<Analytics | null>(null);
 
   useEffect(() => {
     api.summary().then(setSummary).catch(() => setSummary(null));
+    api.analytics().then(setOutreach).catch(() => setOutreach(null));
   }, []);
 
   return (
@@ -85,6 +83,35 @@ export function Dashboard({ profile }: { profile: Profile }) {
             </Button>
             <Button asChild variant="outline">
               <Link to="/prospects">View prospects</Link>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Outreach</CardTitle>
+          <CardDescription>You send every message yourself. Nothing is sent automatically.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          {outreach ? (
+            <p>
+              {outreach.drafts.draft ?? 0} draft(s) waiting for review ·{" "}
+              {outreach.total.reached} applied or contacted · {outreach.total.replied} replies
+              {outreach.follow_ups_due > 0 && ` · ${outreach.follow_ups_due} follow-up(s) due`}
+            </p>
+          ) : (
+            <p className="text-muted-foreground">Loading…</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link to="/drafts">Drafts</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link to="/tracker">Tracker</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link to="/analytics">Analytics</Link>
             </Button>
           </div>
         </CardContent>

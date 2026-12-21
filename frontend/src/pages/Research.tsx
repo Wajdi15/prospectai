@@ -29,7 +29,9 @@ function folderMessage(outcomes: FolderImport[]): string {
 
 export function ResearchPage({ profile }: { profile: Profile }) {
   const navigate = useNavigate();
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [allAgents, setAllAgents] = useState<AgentInfo[]>([]);
+  // Agents you can start here; the Email Writer starts from a prospect's Outreach section.
+  const agents = allAgents.filter((a) => a.runs_research);
   const [runs, setRuns] = useState<ResearchRun[]>([]);
   const [agent, setAgent] = useState("job_hunter");
   const [mode, setMode] = useState<ClaudeMode>(profile.claude_mode);
@@ -49,7 +51,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
       .catch((e: Error) => setError(e.message));
 
   useEffect(() => {
-    api.agents().then((all) => setAgents(all.filter((a) => a.runs_research)));
+    api.agents().then(setAllAgents);
     api.campaigns().then(setCampaigns).catch(() => setCampaigns([]));
     reload();
   }, []);
@@ -275,7 +277,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                         </Link>
                       </td>
                       <td className="py-2 pr-3">
-                        {agents.find((a) => a.id === run.agent)?.title ?? run.agent}{" "}
+                        {allAgents.find((a) => a.id === run.agent)?.title ?? run.agent}{" "}
                         {run.is_demo && <DemoBadge />}
                       </td>
                       <td className="py-2 pr-3">{MODE_LABELS[run.mode] ?? run.mode}</td>

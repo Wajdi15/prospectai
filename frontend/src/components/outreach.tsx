@@ -1,0 +1,391 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { ExternalLink, formatDate, formatDateTime } from "@/components/research";
+import { Button } from "@/components/ui/button";
+import { Alert, Badge, Input, Label, Select } from "@/components/ui/form";
+import {
+  api,
+  type ActivityKind,
+  type ClaudeMode,
+  type DraftStatus,
+  type Eligibility,
+  type EligibilityStatus,
+  type ProspectDetail,
+  type Requirement,
+} from "@/lib/api";
+
+export const ELIGIBILITY_TEXT: Record<EligibilityStatus, string> = {
+  eligible: "Can be contacted",
+  ineligible: "Do not contact",
+  unknown: "Not checked or unclear",
+};
+
+export const CHANNEL_STATUS_TEXT: Record<EligibilityStatus, string> = {
+  eligible: "Draft allowed",
+  ineligible: "No draft",
+  unknown: "Unclear: no draft",
+};
+
+export const REQUIREMENT_TEXT: Record<Requirement, string> = {
+  identify_sender: "Your name",
+  opt_out: "A way to refuse further messages",
+  postal_address: "Your postal address",
+  address_source: "Where you found the address",
+  ad_notice: "Notice that it is a commercial message",
+};
+
+export const DRAFT_STATUS_TEXT: Record<DraftStatus, string> = {
+  draft: "Needs review",
+  approved: "Approved",
+  exported: "Copied or downloaded",
+  discarded: "Discarded",
+};
+
+export const LOGGABLE: { kind: ActivityKind; label: string }[] = [
+  { kind: "application_submitted", label: "I sent an application" },
+  { kind: "message_sent_manually", label: "I sent a message" },
+  { kind: "reply_received", label: "I got a reply" },
+  { kind: "interview", label: "Interview or call" },
+  { kind: "note", label: "Note" },
+];
+
+const ENTRY_LABELS: Partial<Record<ActivityKind, string>> = {
+  application_submitted: "Application sent",
+  message_sent_manually: "Message sent",
+  reply_received: "Reply received",
+  interview: "Interview or call",
+  note: "Note",
+  follow_up_due: "Reminder",
+};
+
+/** A timeline line: what kind of entry it is, then its details. */
+export function activityText(activity: { kind: string; description: string | null }): string {
+  const label = ENTRY_LABELS[activity.kind as ActivityKind];
+  const text = activity.description;
+  if (!label) return text ?? activity.kind.replaceAll("_", " ");
+  if (!text) return label;
+  // Entries ProspectAI wrote itself already say what happened.
+  return text.startsWith("Sent by you") || text.startsWith("Reminder set") ? text : `${label}: ${text}`;
+}
+
+export function EligibilityBadge({ status }: { status: EligibilityStatus }) {
+  return (
+    <Badge variant={status === "eligible" ? "default" : status === "ineligible" ? "warning" : "outline"}>
+      {ELIGIBILITY_TEXT[status]}
+    </Badge>
+  );
+}
+
+/** A calendar date typed by the user, as a moment in their time zone (noon, to stay on that day). */
+export function dateToIso(value: string): string {
+  return new Date(`${value}T12:00:00`).toISOString();
+}
+
+export function todayInput(): string {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+}
+
+export function isoToInput(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 10);
+}
+
+/** Per-channel contact check and draft actions for one prospect. */
+export function OutreachPanel({
+  prospectId,
+  organizationId,
+  claudeMode,
+  onChanged,
+}: {
+  prospectId: number;
+  organizationId: number | null;
+  claudeMode: ClaudeMode;
+  onChanged: () => void;
+}) {
+  const navigate = useNavigate();
+  const [result, setResult] = useState<Eligibility | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(
+    () =>
+      api
+        .eligibility(prospectId)
+        .then((data) => {
+          setResult(data);
+          setError(null);
+        })
+        .catch((e: Error) => setError(e.message)),
+    [prospectId],
+  );
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const act = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const block = (kind: "email" | "organization", value: string, label: string) =>
+    act(`block-${value}`, async () => {
+      if (!window.confirm(`Add ${label} to your do-not-contact list? No draft will be made for it.`))
+        return;
+      await api.addSuppression({ kind, value });
+      await load();
+      onChanged();
+    });
+
+  if (error && !result) return <Alert variant="error">{error}</Alert>;
+  if (!result) return <p className="text-sm text-muted-foreground">Checking…</p>;
+
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-muted-foreground">
+        {result.purpose === "application"
+          ? "An application or inquiry about a published opening."
+          : "A client message offering your services: country rules apply."}{" "}
+        Checked {formatDateTime(result.checked_at)}. A high score never overrides this check.
+      </p>
+      {error && <Alert variant="error">{error}</Alert>}
+      {result.channels.length === 0 && (
+        <p className="text-muted-foreground">
+          No published contact channel yet. Scan the organization's website below to look for one.
+        </p>
+      )}
+      <ul className="space-y-3">
+        {result.channels.map((c) => (
+          <li key={c.channel_id} className="space-y-1 rounded-md border p-3">
+            <p className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={c.status === "eligible" ? "default" : c.status === "ineligible" ? "warning" : "outline"}
+              >
+                {CHANNEL_STATUS_TEXT[c.status]}
+              </Badge>
+              {c.form === "application_page" ? (
+                <ExternalLink href={c.value}>Application page</ExternalLink>
+              ) : (
+                <span className="break-all font-medium">{c.value}</span>
+              )}
+              {c.contact_name && (
+                <span className="text-muted-foreground">
+                  {c.contact_name}
+                  {c.contact_role && ` · ${c.contact_role}`}
+                </span>
+              )}
+            </p>
+            {c.reasons.length > 0 && (
+              <ul className="list-disc pl-5 text-muted-foreground">
+                {c.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            )}
+            {c.status === "eligible" && c.requirements.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                The draft will include: {c.requirements.map((r) => REQUIREMENT_TEXT[r]).join(", ")}.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Source: <ExternalLink href={c.source_url} />
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {c.open_draft_id ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link to={`/drafts/${c.open_draft_id}`}>Open draft</Link>
+                </Button>
+              ) : (
+                c.status === "eligible" && (
+                  <>
+                    <Button
+                      size="sm"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        act(`t-${c.channel_id}`, async () => {
+                          const draft = await api.createDraft(prospectId, c.channel_id);
+                          navigate(`/drafts/${draft.id}`);
+                        })
+                      }
+                    >
+                      Write a draft
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        act(`c-${c.channel_id}`, async () => {
+                          const { run_id } = await api.createClaudeDraft(
+                            prospectId,
+                            c.channel_id,
+                            claudeMode,
+                          );
+                          navigate(`/research/${run_id}`);
+                        })
+                      }
+                    >
+                      Ask Claude to write it
+                    </Button>
+                  </>
+                )
+              )}
+              {c.form === "email" && !c.is_demo && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() => block("email", c.value, c.value)}
+                >
+                  Do not contact this address
+                </Button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => load()}>
+          Check again
+        </Button>
+        {organizationId !== null && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy !== null}
+            onClick={() => block("organization", String(organizationId), "this organization")}
+          >
+            Do not contact this organization
+          </Button>
+        )}
+        <Button asChild size="sm" variant="ghost">
+          <Link to="/settings#outreach">Outreach rules</Link>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Record what happened, and set a reminder. Nothing is ever sent. */
+export function TrackingForm({
+  detail,
+  onSaved,
+}: {
+  detail: ProspectDetail;
+  onSaved: () => void;
+}) {
+  const [kind, setKind] = useState<ActivityKind>("application_submitted");
+  const [text, setText] = useState("");
+  const [day, setDay] = useState(todayInput());
+  const [followUp, setFollowUp] = useState(isoToInput(detail.follow_up_at));
+  const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+
+  useEffect(() => setFollowUp(isoToInput(detail.follow_up_at)), [detail.follow_up_at]);
+
+  const run = async (action: () => Promise<unknown>, done: string) => {
+    try {
+      await action();
+      setMessage({ kind: "info", text: done });
+      onSaved();
+    } catch (e) {
+      setMessage({ kind: "error", text: (e as Error).message });
+    }
+  };
+
+  return (
+    <div className="space-y-3 text-sm">
+      <form
+        className="space-y-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(
+            () =>
+              api.addActivity(detail.id, {
+                kind,
+                description: text.trim() || null,
+                occurred_at: day && day !== todayInput() ? dateToIso(day) : null,
+              }),
+            "Added to the timeline.",
+          ).then(() => setText(""));
+        }}
+      >
+        <p className="font-medium">Record what happened</p>
+        <div className="grid gap-2 sm:grid-cols-[1fr_10rem]">
+          <Select aria-label="What happened" value={kind} onChange={(e) => setKind(e.target.value as ActivityKind)}>
+            {LOGGABLE.map((item) => (
+              <option key={item.kind} value={item.kind}>
+                {item.label}
+              </option>
+            ))}
+          </Select>
+          <Input
+            type="date"
+            aria-label="When"
+            value={day}
+            max={todayInput()}
+            onChange={(e) => setDay(e.target.value)}
+          />
+        </div>
+        <Input
+          aria-label="Details"
+          placeholder={kind === "note" ? "Your note" : "Details (optional)"}
+          maxLength={2000}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <Button size="sm" variant="outline" type="submit">
+          Add to timeline
+        </Button>
+      </form>
+      <div className="space-y-2">
+        <Label htmlFor="follow-up">Follow-up reminder</Label>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            id="follow-up"
+            type="date"
+            className="w-44"
+            value={followUp}
+            onChange={(e) => setFollowUp(e.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!followUp || followUp === isoToInput(detail.follow_up_at)}
+            onClick={() =>
+              run(() => api.setFollowUp(detail.id, dateToIso(followUp)), `Reminder set for ${followUp}.`)
+            }
+          >
+            Set reminder
+          </Button>
+          {detail.follow_up_at && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => run(() => api.setFollowUp(detail.id, null), "Reminder removed.")}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {detail.follow_up_at
+            ? `Due ${formatDate(detail.follow_up_at)}. `
+            : ""}
+          Reminders only appear in the Tracker. ProspectAI never sends a follow-up.
+        </p>
+      </div>
+      {message && <Alert variant={message.kind}>{message.text}</Alert>}
+    </div>
+  );
+}

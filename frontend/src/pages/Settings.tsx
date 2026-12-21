@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type ClaudeCliStatus, type DataLocations } from "@/lib/api";
+import { OutreachSettingsCard } from "@/components/OutreachSettingsCard";
 import { ResearchSettingsCard } from "@/components/ResearchSettingsCard";
 import { CordisPanel, SourcesPanel } from "@/components/SourcesPanel";
 
@@ -15,6 +16,9 @@ export function SettingsPage() {
   useEffect(() => {
     api.dataLocations().then(setLocations).catch((e: Error) => setError(e.message));
     api.claudeCli().then(setCli).catch(() => setCli(null));
+    // Links such as /settings#outreach open the right section.
+    const target = window.location.hash.slice(1);
+    if (target) document.getElementById(target)?.scrollIntoView();
   }, []);
 
   const runBackup = async () => {
@@ -86,6 +90,8 @@ export function SettingsPage() {
       </Card>
 
       <ResearchSettingsCard />
+
+      <OutreachSettingsCard />
 
       <Card>
         <CardHeader>

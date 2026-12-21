@@ -38,6 +38,8 @@ function fullDraft(profile: Profile): ProfileUpdate {
     display_name: profile.display_name,
     headline: profile.headline,
     summary: profile.summary,
+    signature: profile.signature,
+    postal_address: profile.postal_address,
   };
 }
 
@@ -89,9 +91,10 @@ export function ProfilePage({ profile, onChange }: { profile: Profile; onChange:
     setBusy(true);
     try {
       const data = Object.fromEntries(changed.map((key) => [key, draft[key]])) as ProfileUpdate;
-      for (const key of ["display_name", "headline", "summary"] as const) {
+      for (const key of ["display_name", "headline", "summary", "postal_address"] as const) {
         if (key in data) data[key] = (data[key] as string | null)?.trim() || null;
       }
+      if ("signature" in data) data.signature = data.signature?.trim() ? data.signature : null;
       await api.updateProfile(data);
       const rescored = changed.some((key) => SCORED.includes(key));
       setMessage({
@@ -139,7 +142,7 @@ export function ProfilePage({ profile, onChange }: { profile: Profile; onChange:
       </div>
       {message && <Alert variant={message.kind}>{message.text}</Alert>}
 
-      <Section title="Basics" description="Used later in outreach drafts. A pseudonym is fine.">
+      <Section title="Basics" description="Your display name signs your outreach drafts.">
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="display-name">Display name</Label>
@@ -175,6 +178,40 @@ export function ProfilePage({ profile, onChange }: { profile: Profile; onChange:
           options={options}
           onChange={(current_country) => update({ current_country: current_country || null })}
         />
+      </Section>
+
+      <Section
+        title="Outreach"
+        description="Added by ProspectAI at the end of every draft, exactly as written here. Never sent to Claude."
+      >
+        <div className="space-y-2">
+          <Label htmlFor="signature">Signature</Label>
+          <textarea
+            id="signature"
+            className="min-h-20 w-full rounded-md border border-input bg-card px-3 py-2 text-sm"
+            maxLength={1000}
+            placeholder={"Alex Example\nBackend engineer · example.com"}
+            value={draft.signature ?? ""}
+            onChange={(e) => update({ signature: e.target.value })}
+          />
+          <p className="text-xs text-muted-foreground">
+            Leave it empty to sign with your display name.
+          </p>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="postal-address">Postal address for client messages</Label>
+          <Input
+            id="postal-address"
+            value={draft.postal_address ?? ""}
+            maxLength={300}
+            onChange={(e) => update({ postal_address: e.target.value })}
+          />
+          <p className="text-xs text-muted-foreground">
+            Some countries' rules require a valid postal address in commercial email (for
+            example the United States). A business address or PO box is fine. ProspectAI adds it
+            only where a rule requires it.
+          </p>
+        </div>
       </Section>
 
       <Section title="CV" description="Stored only on this computer. Never sent to Claude.">

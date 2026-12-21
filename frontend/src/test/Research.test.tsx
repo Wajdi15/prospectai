@@ -33,6 +33,7 @@ const baseRun: ResearchRun = {
   started_at: null,
   finished_at: null,
   import_report: null,
+  draft_id: null,
 };
 
 beforeEach(() => {

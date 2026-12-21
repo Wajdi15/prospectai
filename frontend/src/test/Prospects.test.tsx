@@ -27,6 +27,7 @@ describe("Prospect detail", () => {
       id: 3, kind: "job", status: "new", title: "Backend Engineer", organization_name: "Northwind Example GmbH",
       country: "DE", remote_policy: "hybrid", url: "https://careers.northwind.example.com/jobs/1",
       evidence_count: 1, contact_count: 1, score_total: null, eligibility_status: "unknown",
+      eligibility_reasons: [], follow_up_at: null,
       research_run_id: 1, is_demo: true, created_at: "2026-12-15T10:00:00Z",
       source_name: "claude_manual", campaign_id: 1, campaign_name: "Jobs",
       summary: "Builds APIs.", location_text: "Berlin", requirements_text: '"EU work permit required."',
@@ -63,7 +64,7 @@ describe("Prospect detail", () => {
     // Demo data is never sent to a provider or fetched from the web.
     expect(screen.queryByRole("button", { name: /Check with/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Read contact pages" })).toBeNull();
-    expect(screen.getByText("Contact check: unknown")).toBeInTheDocument();
+    expect(screen.getByText("Not checked or unclear")).toBeInTheDocument();
     expect(screen.getByText(/unverified\)/)).toBeInTheDocument();
     expect(screen.getByText("We are hiring.")).toBeInTheDocument();
   });
@@ -74,6 +75,7 @@ function realDetail(): ProspectDetail {
     id: 4, kind: "client", status: "new", title: "Cargoline Example", organization_name: "Cargoline Example Ltd",
     country: "GB", remote_policy: "unknown", url: "https://www.cargoline.example.com/",
     evidence_count: 1, contact_count: 0, score_total: null, eligibility_status: "unknown",
+    eligibility_reasons: [], follow_up_at: null,
     research_run_id: 2, is_demo: false, created_at: "2026-12-15T10:00:00Z",
     source_name: "claude_manual", campaign_id: 2, campaign_name: "Clients",
     summary: null, location_text: null, requirements_text: null, posted_at: null, deadline_at: null,

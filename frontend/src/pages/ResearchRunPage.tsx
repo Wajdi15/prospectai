@@ -109,6 +109,7 @@ export function ResearchRunPage() {
   }
 
   const open = run.status === "exported" || run.status === "failed";
+  const writer = run.agent === "email_writer";
   const cliReady = Boolean(cli?.installed && cli.logged_in && cli.auth_method === "claude.ai");
 
   return (
@@ -118,11 +119,12 @@ export function ResearchRunPage() {
           ← All research runs
         </Link>
         <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold">
-          Research run #{run.id} <RunStatusBadge status={run.status} />
+          {writer ? "Draft run" : "Research run"} #{run.id} <RunStatusBadge status={run.status} />
           {run.is_demo && <DemoBadge />}
         </h1>
         <p className="text-sm text-muted-foreground">
-          {MODE_LABELS[run.mode] ?? run.mode} · up to {run.requested_count} items · created{" "}
+          {MODE_LABELS[run.mode] ?? run.mode} ·{" "}
+          {writer ? "Email Writer: one draft" : `up to ${run.requested_count} items`} · created{" "}
           {formatDateTime(run.created_at)}
         </p>
       </div>
@@ -161,9 +163,10 @@ export function ResearchRunPage() {
           <CardHeader>
             <CardTitle>1. Run with Claude Code</CardTitle>
             <CardDescription>
-              Runs the official claude CLI with your subscription: web search and web fetch
-              only, no file or shell access, with a time limit. This uses your Claude plan's
-              usage.
+              {writer
+                ? "Runs the official claude CLI with your subscription and no tools at all: it only writes text, with a time limit."
+                : "Runs the official claude CLI with your subscription: web search and web fetch only, no file or shell access, with a time limit."}{" "}
+              This uses your Claude plan's usage.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
@@ -196,7 +199,9 @@ export function ResearchRunPage() {
           <CardHeader>
             <CardTitle>{run.mode === "manual" ? "1. Copy the prompt" : "Prompt"}</CardTitle>
             <CardDescription>
-              Paste it into a Claude chat with web search turned on. Claude replies with JSON.
+              {writer
+                ? "Paste it into a Claude chat. No web search is needed. Claude replies with JSON."
+                : "Paste it into a Claude chat with web search turned on. Claude replies with JSON."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -225,7 +230,7 @@ export function ResearchRunPage() {
               id="result"
               value={pasted}
               onChange={(e) => setPasted(e.target.value)}
-              placeholder='{"format": "prospectai.research_result.v1", ...}'
+              placeholder={`{"format": "prospectai.${writer ? "draft" : "research"}_result.v1", ...}`}
               className="h-40 w-full rounded-md border bg-card p-3 font-mono text-xs"
             />
             <div className="flex flex-wrap items-center gap-2">
@@ -280,8 +285,16 @@ export function ResearchRunPage() {
         </Button>
       )}
 
-      <ImportReport run={run} />
-      {run.status === "imported" && (
+      {run.draft_id ? (
+        <Alert>
+          The draft is saved.{" "}
+          <Link to={`/drafts/${run.draft_id}`} className="font-medium text-primary hover:underline">
+            Review the draft →
+          </Link>
+        </Alert>
+      ) : null}
+      {!writer && <ImportReport run={run} />}
+      {run.status === "imported" && !writer && (
         <Link to="/prospects" className="text-sm text-primary hover:underline">
           View prospects →
         </Link>

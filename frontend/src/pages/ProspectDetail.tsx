@@ -10,6 +10,7 @@ import {
 } from "@/components/research";
 import { ScoreBadge, ScoreExplanation, STATUS_LABELS, STATUSES } from "@/components/prospects";
 import { OrganizationTools } from "@/components/OrganizationTools";
+import { activityText, EligibilityBadge, OutreachPanel, TrackingForm } from "@/components/outreach";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Label, Select } from "@/components/ui/form";
@@ -17,6 +18,7 @@ import {
   api,
   type Channel,
   type Evidence,
+  type Profile,
   type ProspectDetail as Detail,
   type ProspectStatus,
   type VerificationStatus,
@@ -136,7 +138,15 @@ function ChannelList({ channels, onChanged }: { channels: Channel[]; onChanged: 
   );
 }
 
-function Workflow({ detail, onSaved }: { detail: Detail; onSaved: (detail: Detail) => void }) {
+function Workflow({
+  detail,
+  onSaved,
+  onReload,
+}: {
+  detail: Detail;
+  onSaved: (detail: Detail) => void;
+  onReload: () => void;
+}) {
   const [notes, setNotes] = useState(detail.notes ?? "");
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
 
@@ -188,12 +198,13 @@ function Workflow({ detail, onSaved }: { detail: Detail; onSaved: (detail: Detai
         </Button>
       </div>
       {message && <Alert variant={message.kind}>{message.text}</Alert>}
+      <TrackingForm detail={detail} onSaved={onReload} />
       <div className="space-y-1">
         <p className="font-medium">Timeline</p>
         <ol className="space-y-1 text-muted-foreground">
           {detail.activities.map((a) => (
             <li key={a.id}>
-              {formatDateTime(a.occurred_at)} · {a.description ?? a.kind.replaceAll("_", " ")}
+              {formatDateTime(a.occurred_at)} · {activityText(a)}
             </li>
           ))}
           <li>{formatDateTime(detail.created_at)} · Added to {detail.campaign_name}</li>
@@ -203,7 +214,7 @@ function Workflow({ detail, onSaved }: { detail: Detail; onSaved: (detail: Detai
   );
 }
 
-export function ProspectDetailPage() {
+export function ProspectDetailPage({ profile }: { profile?: Profile }) {
   const id = Number(useParams().id);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -241,7 +252,7 @@ export function ProspectDetailPage() {
               {detail.campaign_name}
             </Link>
           </Badge>
-          <Badge variant="outline">Contact check: {detail.eligibility_status}</Badge>
+          <EligibilityBadge status={detail.eligibility_status} />
           {detail.is_demo && <DemoBadge />}
         </div>
         {detail.is_demo && (
@@ -260,7 +271,7 @@ export function ProspectDetailPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Workflow detail={detail} onSaved={setDetail} />
+            <Workflow detail={detail} onSaved={setDetail} onReload={load} />
           </CardContent>
         </Card>
         <Card>
@@ -279,6 +290,25 @@ export function ProspectDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Outreach</CardTitle>
+          <CardDescription>
+            Which published contacts may get a message, and why. Drafts are never sent by
+            ProspectAI: you review, copy or download them and send them yourself.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <OutreachPanel
+            key={detail.id}
+            prospectId={detail.id}
+            organizationId={org && !org.is_demo ? org.id : null}
+            claudeMode={profile?.claude_mode ?? "manual"}
+            onChanged={load}
+          />
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

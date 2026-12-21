@@ -46,6 +46,8 @@ export interface Profile {
   qualifications: Qualification[];
   daily_targets: DailyTargets;
   claude_mode: ClaudeMode;
+  signature: string | null;
+  postal_address: string | null;
   cv: CvInfo | null;
   onboarding_completed: boolean;
   is_demo: boolean;
@@ -214,6 +216,7 @@ export interface ResearchRun {
   started_at: string | null;
   finished_at: string | null;
   import_report: ItemReport[] | null;
+  draft_id: number | null;
 }
 
 export interface RunCreate {
@@ -326,7 +329,7 @@ export interface ProspectRow {
   evidence_count: number;
   contact_count: number;
   score_total: number | null;
-  eligibility_status: "unknown" | "eligible" | "ineligible";
+  eligibility_status: EligibilityStatus;
   campaign_id: number;
   campaign_name: string;
   research_run_id: number | null;
@@ -360,6 +363,8 @@ export interface Activity {
 }
 
 export interface ProspectDetail extends ProspectRow {
+  eligibility_reasons: string[];
+  follow_up_at: string | null;
   summary: string | null;
   location_text: string | null;
   requirements_text: string | null;
@@ -397,6 +402,7 @@ export interface ProspectQuery {
   remote_policy?: RemotePolicy | "";
   min_score?: number | "";
   has_contact?: boolean | "";
+  eligibility?: EligibilityStatus | "";
   q?: string;
   include_demo?: boolean;
   sort?: ProspectSort;
@@ -486,6 +492,170 @@ export interface EvidenceQuery {
   offset?: number;
 }
 
+// --- outreach -----------------------------------------------------------------------------
+
+export type EligibilityStatus = "unknown" | "eligible" | "ineligible";
+export type OutreachPurpose = "application" | "client";
+export type DraftStatus = "draft" | "approved" | "exported" | "discarded";
+export type RuleOutcome = "allowed" | "consent" | "review" | "unknown";
+export type Requirement =
+  | "identify_sender"
+  | "opt_out"
+  | "postal_address"
+  | "address_source"
+  | "ad_notice";
+export type SuppressionKind = "email" | "domain" | "organization" | "contact";
+export type ActivityKind =
+  | "created"
+  | "status_change"
+  | "note"
+  | "application_submitted"
+  | "message_sent_manually"
+  | "reply_received"
+  | "interview"
+  | "follow_up_due";
+
+export interface ChannelEligibility {
+  channel_id: number;
+  contact_name: string | null;
+  contact_role: string | null;
+  value: string;
+  source_url: string;
+  status: EligibilityStatus;
+  form: "email" | "application_page" | "none";
+  reasons: string[];
+  requirements: Requirement[];
+  open_draft_id: number | null;
+  is_demo: boolean;
+}
+
+export interface Eligibility {
+  prospect_id: number;
+  purpose: OutreachPurpose;
+  status: EligibilityStatus;
+  reasons: string[];
+  checked_at: string;
+  channels: ChannelEligibility[];
+}
+
+export interface Draft {
+  id: number;
+  prospect_id: number;
+  prospect_title: string;
+  organization_name: string | null;
+  campaign_id: number;
+  campaign_name: string;
+  contact_channel_id: number | null;
+  research_run_id: number | null;
+  origin: "template" | "claude";
+  purpose: OutreachPurpose;
+  recipient: string;
+  recipient_name: string | null;
+  subject: string;
+  body: string;
+  closing: string;
+  status: DraftStatus;
+  language: string;
+  evidence_ids: number[];
+  requirements: Requirement[];
+  created_at: string;
+  updated_at: string;
+  approved_at: string | null;
+  exported_at: string | null;
+  sent_at: string | null;
+  is_demo: boolean;
+}
+
+export interface DraftExport {
+  recipient: string;
+  subject: string;
+  text: string;
+  is_email: boolean;
+}
+
+export interface DraftQuery {
+  prospect_id?: number;
+  status?: DraftStatus[];
+  sent?: boolean | "";
+  include_demo?: boolean;
+}
+
+export interface CountryRule {
+  organizational: RuleOutcome;
+  named: RuleOutcome;
+  requirements: Requirement[];
+  company_register: "companies_house" | null;
+  note: string;
+}
+
+export interface RuleRow {
+  country: string;
+  country_name: string;
+  default: CountryRule | null;
+  sources: string[];
+  override: CountryRule | null;
+  effective: CountryRule | null;
+}
+
+export interface OutreachRules {
+  reviewed: string;
+  client_cooldown_days: number;
+  outcomes: Record<RuleOutcome, string>;
+  requirements: Record<Requirement, string>;
+  rules: RuleRow[];
+}
+
+export interface SuppressionEntry {
+  id: number;
+  kind: SuppressionKind;
+  value: string;
+  label: string;
+  reason: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface TrackerRow {
+  prospect_id: number;
+  kind: ProspectKind;
+  title: string;
+  organization_name: string | null;
+  campaign_id: number;
+  campaign_name: string;
+  status: ProspectStatus;
+  eligibility_status: EligibilityStatus;
+  follow_up_at: string | null;
+  overdue: boolean;
+  sent_at: string | null;
+  last_activity: {
+    kind: ActivityKind;
+    label: string;
+    description: string | null;
+    occurred_at: string;
+  } | null;
+  is_demo: boolean;
+}
+
+export interface Funnel {
+  found: number;
+  shortlisted: number;
+  reached: number;
+  replied: number;
+  interviewed: number;
+  offers: number;
+}
+
+export interface Analytics {
+  total: Funnel;
+  by_campaign: (Funnel & { name: string; campaign_id: number | null })[];
+  by_source: (Funnel & { name: string })[];
+  by_status: Record<string, number>;
+  drafts: Record<string, number>;
+  weekly: { week_start: string; sent: number; replies: number }[];
+  follow_ups_due: number;
+  notes: string[];
+}
+
 /** Query string from an object. Empty values are left out; arrays repeat the key. */
 export function queryString(query: object): string {
   const params = new URLSearchParams();
@@ -498,8 +668,9 @@ export function queryString(query: object): string {
 }
 
 /** Fetches a file with the required header and saves it through the browser. */
-export async function download(path: string): Promise<string> {
+export async function download(path: string, method: "GET" | "POST" = "GET"): Promise<string> {
   const response = await fetch(path, {
+    method,
     headers: { "X-ProspectAI-Request": "1" },
     credentials: "omit",
   });
@@ -684,4 +855,54 @@ export const api = {
 
   evidence: (query: EvidenceQuery = {}) =>
     request<{ items: EvidenceRow[]; total: number }>(`/api/evidence${queryString(query)}`),
+
+  eligibility: (prospectId: number) =>
+    request<Eligibility>(`/api/outreach/prospects/${prospectId}/eligibility`),
+  outreachRules: () => request<OutreachRules>("/api/outreach/rules"),
+  setRule: (country: string, rule: CountryRule) =>
+    request<OutreachRules>(`/api/outreach/rules/${encodeURIComponent(country)}`, json("PUT", rule)),
+  resetRule: (country: string) =>
+    request<OutreachRules>(`/api/outreach/rules/${encodeURIComponent(country)}`, {
+      method: "DELETE",
+    }),
+  setCooldown: (days: number) =>
+    request<OutreachRules>("/api/outreach/settings", json("PUT", { client_cooldown_days: days })),
+  suppression: () => request<SuppressionEntry[]>("/api/outreach/suppression"),
+  addSuppression: (data: {
+    kind: SuppressionKind;
+    value: string;
+    reason?: string | null;
+    expires_at?: string | null;
+  }) => request<SuppressionEntry>("/api/outreach/suppression", json("POST", data)),
+  removeSuppression: (id: number) =>
+    request<void>(`/api/outreach/suppression/${id}`, { method: "DELETE" }),
+
+  drafts: (query: DraftQuery = {}) => request<Draft[]>(`/api/drafts${queryString(query)}`),
+  draft: (id: number) => request<Draft>(`/api/drafts/${id}`),
+  createDraft: (prospectId: number, channelId: number) =>
+    request<Draft>("/api/drafts", json("POST", { prospect_id: prospectId, channel_id: channelId })),
+  createClaudeDraft: (prospectId: number, channelId: number, mode: ClaudeMode) =>
+    request<{ run_id: number }>(
+      "/api/drafts/claude",
+      json("POST", { prospect_id: prospectId, channel_id: channelId, mode }),
+    ),
+  updateDraft: (id: number, data: { subject?: string; body?: string }) =>
+    request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
+  approveDraft: (id: number) => request<Draft>(`/api/drafts/${id}/approve`, { method: "POST" }),
+  exportDraft: (id: number) => request<DraftExport>(`/api/drafts/${id}/export`, { method: "POST" }),
+  downloadEml: (id: number) => download(`/api/drafts/${id}/export.eml`, "POST"),
+  markSent: (id: number, sentAt?: string) =>
+    request<Draft>(`/api/drafts/${id}/sent`, json("POST", sentAt ? { sent_at: sentAt } : {})),
+  discardDraft: (id: number) => request<Draft>(`/api/drafts/${id}/discard`, { method: "POST" }),
+
+  tracker: (query: { campaign_id?: number | ""; status?: ProspectStatus[]; include_demo?: boolean } = {}) =>
+    request<TrackerRow[]>(`/api/tracker${queryString(query)}`),
+  addActivity: (
+    prospectId: number,
+    data: { kind: ActivityKind; description?: string | null; occurred_at?: string | null },
+  ) => request<Activity>(`/api/prospects/${prospectId}/activities`, json("POST", data)),
+  setFollowUp: (prospectId: number, followUpAt: string | null) =>
+    request<void>(`/api/prospects/${prospectId}/follow-up`, json("PUT", { follow_up_at: followUpAt })),
+  analytics: (includeDemo = false) =>
+    request<Analytics>(`/api/analytics${queryString({ include_demo: includeDemo || "" })}`),
 };
