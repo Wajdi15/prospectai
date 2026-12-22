@@ -30,7 +30,13 @@ from prospectai.schemas.resume import (
     ReviewTaskOutput,
 )
 from prospectai.services.research_import import mark_failed
-from prospectai.services.resume.writer import _OPEN, CLOSING, ResumeError, back_to_draft
+from prospectai.services.resume.writer import (
+    _OPEN,
+    CLOSING,
+    ResumeError,
+    back_to_draft,
+    refuse_contact,
+)
 
 STALE_MESSAGE = "The résumé changed after this run started."
 REVIEW_RULES = [
@@ -55,6 +61,7 @@ def build_review_task(session: Session, resume: Resume) -> ReviewTask:
                 # A demo résumé is reviewed against demo facts only, a real one never is.
                 if statement is None or statement.entry.is_demo != resume.is_demo:
                     continue
+                refuse_contact(statement.text, statement.text, before="the review")
                 local = fact_ids.setdefault(statement_id, f"F{len(fact_ids) + 1}")
                 facts.append(ReviewFact(id=local, text=statement.text))
             local_bullet = f"B{len(bullets) + 1}"

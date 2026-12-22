@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlsplit
 
 from prospectai.db.enums import FactKind, FactSource
+from prospectai.services.resume.contact import is_contact_line
 from prospectai.services.resume.facts import FactError, SuggestedEntry, SuggestedStatement
 
 MAX_PASTE_BYTES = 50 * 1024
@@ -38,10 +39,11 @@ def split_portfolio(text: str, url: str) -> list[SuggestedEntry]:
     entries: list[SuggestedEntry] = []
     for block in _BLANK_LINE.split(text.replace("\r\n", "\n")):
         lines = [line.strip() for line in block.split("\n") if line.strip()]
-        if len(lines) < 2:
+        if len(lines) < 2 or is_contact_line(lines[0]):
             continue
         title = lines[0]
-        if len(title) > TITLE_MAX or title.endswith("."):
+        lines = [title, *(line for line in lines[1:] if not is_contact_line(line))]
+        if len(lines) < 2 or len(title) > TITLE_MAX or title.endswith("."):
             continue
         statement = " ".join(" ".join(lines[1:]).split())[:STATEMENT_MAX]
         entries.append(

@@ -387,3 +387,40 @@ def test_paste_limit():
     assert split_portfolio("a" * (50 * 1024), PORTFOLIO_URL) == []
     with pytest.raises(FactError):
         split_portfolio("a" * (50 * 1024 + 1), PORTFOLIO_URL)
+
+
+# --- Contact details never become facts ---
+
+
+def test_portfolio_contact_block_is_dropped():
+    text = (
+        "Example Tracker\nA web app that tracks example orders.\n\n"
+        "Contact\nWrite to alex@example.com\nor call +44 20 7946 0123\n\n"
+        "Get in touch\nmailto:alex@example.com\n\n"
+        "Parcel Board\nA board for parcels. Phone 020 7946 0123 for a demo.\nBuilt with Python."
+    )
+    entries = split_portfolio(text, PORTFOLIO_URL)
+    assert [entry.title for entry in entries] == ["Example Tracker", "Parcel Board"]
+    assert [s.text for s in entries[1].statements] == ["Built with Python."]
+    for secret in ("alex@example.com", "7946", "mailto"):
+        assert secret not in repr(entries)
+
+
+def test_readme_contact_lines_are_dropped(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo("demo", description="Mail alex@example.com")])
+    fake_web.add(
+        _readme("demo"),
+        text="# Demo\n\nQuestions: alex@example.com\n\nA tool for example logs.\n"
+        "See linkedin.com/in/alex-example for more.",
+    )
+    (entry,), _ = import_repositories(fake_web.client(), "alex-example", ["demo"])
+    assert [s.text for s in entry.statements] == ["A tool for example logs."]
+    for secret in ("alex@example.com", "linkedin"):
+        assert secret not in repr(entry)
+
+
+def test_cv_national_phone_lines_are_dropped():
+    text = ENGLISH_CV + "\nProjects\nTool 2022 – 2023\n- Call 020 7946 0123\n- Real bullet\n"
+    entries = split_cv(text)
+    assert "7946" not in repr(entries)
+    assert [s.text for s in entries[-1].statements] == ["Real bullet"]

@@ -23,6 +23,7 @@ from prospectai.schemas.resume import (
     ResumeTask,
 )
 from prospectai.services.cv_extraction import find_skills
+from prospectai.services.resume.contact import national_phone
 
 _SPACES = " \u00a0\u202f"
 _MAGNITUDE_WORDS = (
@@ -45,8 +46,6 @@ _URL = re.compile(
 _PLACEHOLDER = re.compile(
     r"\[[^\]\n]*\]|\{\{.*?\}\}|<[^<>\n]*>|\bTODO\b|\bXXX\b|\blorem\b", re.IGNORECASE
 )
-_DIGIT_RUN = re.compile(r"(?<!\d)\d+(?:[ .\-/]\d+)*")
-_AREA_CODE_PHONE = re.compile(r"\(\d{2,5}\)[ .-]?\d[\d .-]{4,}\d")
 _BLOCK_OF_KIND = {
     "job": ("experience",),
     "project": ("projects",),
@@ -102,21 +101,6 @@ def _technologies(text: str) -> set[str]:
     return {name.casefold() for name in find_skills(text)}
 
 
-def _national_phone(text: str) -> bool:
-    if _AREA_CODE_PHONE.search(text):
-        return True
-    for run in _DIGIT_RUN.finditer(text):
-        groups = re.split(r"[ .\-/]", run.group(0))
-        if sum(len(group) for group in groups) < 9:
-            continue
-        separators = set(re.findall(r"[ .\-/]", run.group(0)))
-        grouped = len(separators) == 1 and separators <= {" ", "."}
-        if grouped and len(groups[0]) <= 3 and all(len(group) == 3 for group in groups[1:]):
-            continue  # 100 000 000 is a number, not a phone number
-        return True
-    return False
-
-
 def _mixed_script_word(text: str) -> bool:
     for word in re.findall(r"\w+", text):
         scripts = {unicodedata.name(char, "").split(" ")[0] for char in word if char.isalpha()}
@@ -134,7 +118,7 @@ def _text_problems(label: str, text: str) -> list[str]:
         reasons.append(f"{label} mixes Latin letters with Cyrillic or Greek in one word.")
     if EMAIL_PATTERN.search(text):
         reasons.append(f"{label} contains an email address.")
-    if PHONE_PATTERN.search(text) or _national_phone(text):
+    if PHONE_PATTERN.search(text) or national_phone(text):
         reasons.append(f"{label} contains a phone number.")
     if _URL.search(text):
         reasons.append(f"{label} contains a URL.")

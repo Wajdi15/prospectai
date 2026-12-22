@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from prospectai.db.enums import FactKind, FactSource
 from prospectai.services.cv_extraction import find_skills
 from prospectai.services.http_client import HttpError, ResponseTooLargeError, SafeHttpClient
+from prospectai.services.resume.contact import is_contact_line
 from prospectai.services.resume.facts import SuggestedEntry, SuggestedStatement
 
 GITHUB_API = "https://api.github.com"
@@ -219,7 +220,7 @@ def _read_readme(session: _Session, username: str, name: str) -> str | None:
 def _entry(repo: RepoInfo, readme: str | None) -> SuggestedEntry:
     statements: list[SuggestedStatement] = []
     description = _tidy(repo.description or "")
-    if description:
+    if description and not is_contact_line(repo.description or ""):
         statements.append(SuggestedStatement(text=_cut(description)))
     paragraph = first_paragraph(readme or "")
     if paragraph:
@@ -268,7 +269,11 @@ def _cut(text: str) -> str:
 def first_paragraph(markdown: str) -> str:
     """First real paragraph: headings, badges, images and blank lines are skipped."""
     for block in re.split(r"\n\s*\n", markdown.replace("\r\n", "\n")):
-        lines = [ln for ln in block.split("\n") if not ln.lstrip().startswith("#")]
+        lines = [
+            ln
+            for ln in block.split("\n")
+            if not ln.lstrip().startswith("#") and not is_contact_line(ln)
+        ]
         text = _tidy(" ".join(lines))
         if text and re.search(r"\w", text):
             return _cut(text)

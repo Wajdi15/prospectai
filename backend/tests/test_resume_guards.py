@@ -409,3 +409,45 @@ def test_education_left_out_when_the_template_has_no_block(
     import_writer_result(session, run, result_for(run, skills=[]))
     kinds = {session.get(FactEntry, e["entry_id"]).kind for e in resume_ready.content["entries"]}
     assert kinds == {FactKind.JOB}
+
+
+# --- I6: contact details never reach Claude -------------------------------------------------------
+
+
+def test_fact_with_a_phone_number_blocks_the_writer_run(
+    resume_ready, session: Session, app_paths
+) -> None:
+    statement = session.get(FactStatement, resume_ready.selection["statement_ids"][1])
+    statement.text = "Cut the job time; call 020 7946 0123 for details."
+    session.commit()
+    with pytest.raises(
+        ResumeError,
+        match=r"^Fact 'Cut the job time; call 020 7946 0123 for details\.' contains an email "
+        r"address or phone number\. Edit it before writing\.$",
+    ):
+        create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    assert resume_ready.writer_run_id is None
+
+
+def test_entry_with_an_email_blocks_the_writer_run(
+    resume_ready, session: Session, app_paths
+) -> None:
+    entry = session.get(FactEntry, resume_ready.selection["entry_ids"][0])
+    entry.location = "Remote, alex@example.com"
+    session.commit()
+    with pytest.raises(ResumeError, match=r"^Fact 'Backend Engineer' contains an email address"):
+        build_resume_task(session, app_paths, resume_ready)
+    entry.location = "https://example.com/team"  # links are not refused here
+    session.commit()
+    assert build_resume_task(session, app_paths, resume_ready).entries
+
+
+def test_fact_with_an_email_blocks_the_review_run(
+    resume_ready, session: Session, app_paths
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    cited = resume_ready.content["entries"][0]["bullets"][0]["statement_ids"][0]
+    session.get(FactStatement, cited).text = "Built a payments API; ask alex@example.com."
+    session.commit()
+    with pytest.raises(ResumeError, match="contains an email address or phone number"):
+        create_review_run(session, app_paths, resume_ready, ResearchMode.MANUAL)

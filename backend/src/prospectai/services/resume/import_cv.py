@@ -12,6 +12,7 @@ import unicodedata
 
 from prospectai.db.enums import FactKind, FactSource
 from prospectai.logging_setup import redact
+from prospectai.services.resume.contact import is_contact_line
 from prospectai.services.resume.facts import SuggestedEntry, SuggestedStatement
 
 HEADINGS: dict[FactKind, tuple[str, ...]] = {
@@ -82,7 +83,7 @@ def _is_contact_line(line: str) -> bool:
     lowered = line.casefold()
     return (
         redact(line) != line
-        or "linkedin.com" in lowered
+        or is_contact_line(line)
         or "github.com/" in lowered
         or "www." in lowered
         or "http" in lowered

@@ -44,6 +44,7 @@ from prospectai.schemas.resume import (
     TaskRequirement,
 )
 from prospectai.services.profile_service import ProfileService
+from prospectai.services.resume.contact import has_email_or_phone
 from prospectai.services.resume.facts import approved_skills
 from prospectai.services.resume.template import (
     TEMPLATE_BLOCKS,
@@ -96,6 +97,15 @@ def open_run(session: Session, resume: Resume) -> ResearchRun | None:
     return None
 
 
+def refuse_contact(name: str, *texts: str | None, before: str = "writing") -> None:
+    """Contact details never reach Claude, even when a fact was edited to contain them."""
+    if any(text and has_email_or_phone(text) for text in texts):
+        shown = name if len(name) <= 80 else name[:79] + "…"
+        raise ResumeError(
+            f"Fact '{shown}' contains an email address or phone number. Edit it before {before}."
+        )
+
+
 class ResumeError(ValueError):
     pass
 
@@ -141,6 +151,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         # The template has no block for other entries, so they would be dropped silently.
         if entry.kind == FactKind.OTHER:
             return
+        refuse_contact(entry.title, entry.title, entry.organization, entry.location)
         local = f"E{len(entries) + 1}"
         entry_ids[entry.id] = local
         id_map[local] = entry.id
@@ -175,6 +186,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         add_entry(statement.entry)
         if statement.entry_id not in entry_ids:
             continue
+        refuse_contact(statement.text, statement.text)
         local = f"F{len(facts) + 1}"
         id_map[local] = statement.id
         facts.append(
