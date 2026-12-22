@@ -437,3 +437,68 @@ def test_preparing_logs_one_timeline_entry(resume_ready, session, app_paths, mon
     assert entry.resume_id == done.id and entry.prospect_id == done.prospect_id
     build_resume(session, app_paths, ResumePreferences(), done, runner=FakeRunner(pages=1))
     assert len(entries()) == 1
+
+
+# --- French and German, from the writer's result to a prepared résumé ---------------------------
+
+LOCALIZED = {
+    "fr": {
+        "summary": "Ingénieure backend spécialisée en API Python.",
+        "first": "A conçu une API de paiement avec Python et FastAPI.",
+        # Not "Réduit ...": a capital R before an accented letter is read as the R language.
+        "second": "A réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 % plus "
+        "rapide) sur 1 200 tâches & rapports.",
+        "tex": "A réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 \\% plus "
+        "rapide) sur 1 200 tâches \\& rapports.",
+        "section": "\\paSection{Expérience professionnelle}",
+    },
+    "de": {
+        "summary": "Backend-Entwicklerin für Python-APIs.",
+        "first": "Zahlungs-API mit Python und FastAPI entwickelt.",
+        "second": "Nächtliche Laufzeit von 40 auf 25 Minuten gesenkt (37,5 % schneller) für "
+        "1.200 Jobs & Berichte.",
+        "tex": "Nächtliche Laufzeit von 40 auf 25 Minuten gesenkt (37,5 \\% schneller) für "
+        "1.200 Jobs \\& Berichte.",
+        "section": "\\paSection{Berufserfahrung}",
+    },
+}
+
+
+@pytest.mark.parametrize("language", ["fr", "de"])
+def test_localized_resume_is_written_approved_and_built(
+    resume_ready, session, app_paths, monkeypatch, language: str
+) -> None:
+    text = LOCALIZED[language]
+    statement = session.get(FactStatement, resume_ready.selection["statement_ids"][1])
+    statement.text = (
+        "Cut the nightly job time from 40 to 25 minutes (37.5% faster) over 1,200 jobs."
+    )
+    session.commit()
+    update_resume(session, resume_ready, ResumeUpdate(language=language))
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+
+    run = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    assert run.task_payload["language"] == language
+    bullets = [
+        {"text": text["first"], "facts": ["F1"]},
+        {"text": text["second"], "facts": ["F2"]},
+    ]
+    result = result_for(
+        run,
+        summary={"text": text["summary"], "facts": ["F1"]},
+        entries=[{"entry": "E1", "bullets": bullets}],
+    )
+    import_writer_result(session, run, result)
+    assert run.status == ResearchRunStatus.IMPORTED
+    assert resume_ready.flags == []
+
+    update_resume(session, resume_ready, ResumeUpdate(confirm_open=True), now=NOW)
+    approve_resume(session, resume_ready, paths=app_paths)
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=FakeRunner())
+    assert resume_ready.status == ResumeStatus.PREPARED
+
+    tex = (app_paths.resume_output_dir / str(resume_ready.id) / "resume.tex").read_text("utf-8")
+    assert text["tex"] in tex
+    assert text["summary"] in tex and text["first"] in tex
+    assert text["section"] in tex
