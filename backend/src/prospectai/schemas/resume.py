@@ -260,6 +260,13 @@ class ResumeRunCreate(BaseModel):
     mode: Literal["cowork", "claude_code", "manual"]
 
 
+class ResumeOutputs(BaseModel):
+    """Which files of the last build can be downloaded: the PDF only while prepared."""
+
+    tex: bool
+    pdf: bool
+
+
 class ResumeOut(BaseModel):
     id: int
     prospect_id: int
@@ -279,3 +286,4 @@ class ResumeOut(BaseModel):
     pdf_pages: int | None
     prepared_at: datetime | None
     is_demo: bool
+    outputs: ResumeOutputs

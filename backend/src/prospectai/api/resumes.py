@@ -14,9 +14,11 @@ from prospectai.api.deps import HttpDep, PathsDep, RobotsDep, SessionDep
 from prospectai.db.base import utcnow
 from prospectai.db.enums import ResearchMode, ResumeLanguage, ResumeStatus, SnapshotMethod
 from prospectai.db.models import PostingSnapshot, Prospect, Resume
+from prospectai.paths import AppPaths
 from prospectai.schemas.resume import (
     ResumeContent,
     ResumeOut,
+    ResumeOutputs,
     ResumeRunCreate,
     ResumeSelection,
     ResumeSnapshotOut,
@@ -224,7 +226,7 @@ def _error(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_409_CONFLICT, str(exc))
 
 
-def _out(session: SessionDep, resume: Resume) -> ResumeOut:
+def _out(session: SessionDep, paths: AppPaths, resume: Resume) -> ResumeOut:
     prospect = session.get(Prospect, resume.prospect_id)
     opportunity = prospect.opportunity if prospect else None
     organization = prospect.organization if prospect else None
@@ -259,6 +261,7 @@ def _out(session: SessionDep, resume: Resume) -> ResumeOut:
         pdf_pages=resume.pdf_pages,
         prepared_at=resume.prepared_at,
         is_demo=resume.is_demo,
+        outputs=ResumeOutputs(**service.resume_outputs(paths, resume)),
     )
 
 
@@ -275,12 +278,13 @@ def start_resume(
     except (service.ResumeError, PostingError) as exc:
         session.rollback()
         raise _error(exc) from exc
-    return _out(session, resume)
+    return _out(session, paths, resume)
 
 
 @resumes_router.get("/resumes", response_model=list[ResumeOut])
 def list_resumes(
     session: SessionDep,
+    paths: PathsDep,
     prospect_id: int | None = None,
     status_: Annotated[ResumeStatus | None, Query(alias="status")] = None,
 ) -> list[ResumeOut]:
@@ -289,22 +293,24 @@ def list_resumes(
         query = query.where(Resume.prospect_id == prospect_id)
     if status_ is not None:
         query = query.where(Resume.status == status_)
-    return [_out(session, resume) for resume in session.scalars(query)]
+    return [_out(session, paths, resume) for resume in session.scalars(query)]
 
 
 @resumes_router.get("/resumes/{resume_id}", response_model=ResumeOut)
-def get_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+def get_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> ResumeOut:
     try:
-        return _out(session, service.get_resume(session, resume_id))
+        return _out(session, paths, service.get_resume(session, resume_id))
     except service.ResumeError as exc:
         raise _error(exc) from exc
 
 
 @resumes_router.patch("/resumes/{resume_id}", response_model=ResumeOut)
-def update_resume(resume_id: int, body: ResumeUpdate, session: SessionDep) -> ResumeOut:
+def update_resume(
+    resume_id: int, body: ResumeUpdate, session: SessionDep, paths: PathsDep
+) -> ResumeOut:
     try:
         resume = service.get_resume(session, resume_id)
-        return _out(session, service.update_resume(session, resume, body, now=utcnow()))
+        return _out(session, paths, service.update_resume(session, resume, body, now=utcnow()))
     except (service.ResumeError, PostingError) as exc:
         session.rollback()
         raise _error(exc) from exc
@@ -342,7 +348,7 @@ def review_resume(
 def approve_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> ResumeOut:
     try:
         resume = service.get_resume(session, resume_id)
-        return _out(session, service.approve_resume(session, resume, paths=paths))
+        return _out(session, paths, service.approve_resume(session, resume, paths=paths))
     except service.ResumeError as exc:
         session.rollback()
         raise _error(exc) from exc
@@ -353,17 +359,17 @@ def build_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> Resume
     try:
         resume = service.get_resume(session, resume_id)
         prefs = prefs_service.load_preferences(paths).resume
-        return _out(session, service.build_resume(session, paths, prefs, resume))
+        return _out(session, paths, service.build_resume(session, paths, prefs, resume))
     except (service.ResumeError, tpl.TemplateError) as exc:
         session.rollback()
         raise _error(exc) from exc
 
 
 @resumes_router.post("/resumes/{resume_id}/discard", response_model=ResumeOut)
-def discard_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+def discard_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> ResumeOut:
     try:
         resume = service.get_resume(session, resume_id)
-        return _out(session, service.discard_resume(session, resume))
+        return _out(session, paths, service.discard_resume(session, resume))
     except service.ResumeError as exc:
         session.rollback()
         raise _error(exc) from exc
@@ -378,6 +384,11 @@ def download(resume_id: int, name: str, session: SessionDep, paths: PathsDep) ->
         resume = service.get_resume(session, resume_id)
     except service.ResumeError as exc:
         raise _error(exc) from exc
+    if name == "resume.pdf" and resume.status != ResumeStatus.PREPARED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The PDF is offered only for a prepared résumé. Build the résumé first.",
+        )
     try:
         if name == "resume.zip":
             content = build_service.zip_sources(paths, resume.id)

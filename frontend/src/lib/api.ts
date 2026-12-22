@@ -803,7 +803,7 @@ export type ResumeFlag =
   | { entry_id: number | null; bullet_index: number | null; kind: "number" | "technology"; value: string }
   | { entry_id: number | null; bullet_index: number | null; kind: "stale_fact"; value: number }
   | { kind: "skill"; value: string }
-  | { kind: "build"; message: string };
+  | { kind: "build"; message: string; log?: string };
 
 /** entry_id and bullet_index are null for the summary's verdict. */
 export interface ResumeVerdict {
@@ -829,6 +829,8 @@ export interface Resume {
   review: { content_version: number; verdicts: ResumeVerdict[] } | null;
   writer_run_id: number | null;
   reviewer_run_id: number | null;
+  /** Files of the last build: the .tex is kept when a build fails; the PDF only while prepared. */
+  outputs: { tex: boolean; pdf: boolean };
   pdf_pages: number | null;
   prepared_at: string | null;
   is_demo: boolean;

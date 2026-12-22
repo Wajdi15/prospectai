@@ -833,12 +833,22 @@ export function ResumePage({ profile }: { profile?: Profile }) {
             </Card>
           )}
           {otherFlags.map((f, i) => (
-            <Alert key={i} variant="warning">
-              {f.kind === "skill"
-                ? `The skill “${f.value}” is not in your approved skills.`
-                : "message" in f
-                  ? f.message
-                  : ""}
+            <Alert key={i} variant="warning" className="space-y-2">
+              <p>
+                {f.kind === "skill"
+                  ? `The skill “${f.value}” is not in your approved skills.`
+                  : "message" in f
+                    ? f.message
+                    : ""}
+              </p>
+              {f.kind === "build" && f.log && (
+                <details>
+                  <summary className="cursor-pointer text-xs">Build log</summary>
+                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">
+                    {f.log}
+                  </pre>
+                </details>
+              )}
             </Alert>
           ))}
         </div>
@@ -882,12 +892,13 @@ export function ResumePage({ profile }: { profile?: Profile }) {
                   Build
                 </Button>
               )}
-              {resume.status === "prepared" &&
-                [".tex", ".pdf", ".zip"].map((ext) => (
+              {[".tex", ".pdf", ".zip"]
+                .filter((ext) => (ext === ".pdf" ? resume.outputs.pdf : resume.outputs.tex))
+                .map((ext) => (
                   <Button
                     key={ext}
                     variant="outline"
-                    disabled={busy || (ext === ".pdf" && resume.pdf_pages === null)}
+                    disabled={busy}
                     onClick={() => downloadFile(`resume${ext}`)}
                   >
                     Download {ext}

@@ -345,7 +345,9 @@ def test_build_too_many_pages_stays_approved(resume_ready, session, app_paths, m
     monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
     done = build_resume(session, app_paths, ResumePreferences(), resume, runner=FakeRunner(pages=2))
     assert done.status == ResumeStatus.APPROVED and done.tex_sha256 is None
-    assert done.flags == [{"kind": "build", "message": "The résumé has 2 pages; the limit is 1."}]
+    assert done.flags == [
+        {"kind": "build", "message": "The résumé has 2 pages; the limit is 1.", "log": "all fine"}
+    ]
     ok = build_resume(session, app_paths, ResumePreferences(), done, runner=FakeRunner(pages=1))
     assert ok.status == ResumeStatus.PREPARED and ok.flags == []
 

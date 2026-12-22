@@ -451,3 +451,50 @@ def test_fact_with_an_email_blocks_the_review_run(
     session.commit()
     with pytest.raises(ResumeError, match="contains an email address or phone number"):
         create_review_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+
+
+# --- I8: the build log and outputs ------------------------------------------------------------
+
+
+def test_failed_build_shows_its_log_and_offers_only_the_tex(
+    resume_ready, client: TestClient, session: Session, app_paths, monkeypatch
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    approve_resume(session, resume_ready)
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    log = "! Undefined control sequence.\nl.12 \\paFoo{} sent to alex@example.com\n"
+    build_resume(
+        session,
+        app_paths,
+        ResumePreferences(),
+        resume_ready,
+        runner=FakeRunner(exit_code=1, log=log),
+    )
+    (flag,) = [f for f in resume_ready.flags if f["kind"] == "build"]
+    assert "Undefined control sequence" in flag["log"] and "\\paFoo" in flag["log"]
+    assert "alex@example.com" not in flag["log"]
+
+    url = f"/api/resumes/{resume_ready.id}"
+    body = client.get(url).json()
+    assert body["status"] == "approved" and body["outputs"] == {"tex": True, "pdf": False}
+    assert client.get(f"{url}/resume.tex").status_code == 200
+    assert client.get(f"{url}/resume.zip").status_code == 200
+    refused = client.get(f"{url}/resume.pdf")
+    assert refused.status_code == 409 and "prepared" in refused.json()["detail"]
+
+    build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=FakeRunner())
+    body = client.get(url).json()
+    assert body["status"] == "prepared" and body["outputs"] == {"tex": True, "pdf": True}
+    assert not [f for f in body["flags"] if f["kind"] == "build"]
+    assert client.get(f"{url}/resume.pdf").status_code == 200
+
+    # An edit returns the résumé to draft: its old PDF is no longer offered.
+    update_resume(session, resume_ready, ResumeUpdate(language="de"))
+    assert client.get(url).json()["outputs"] == {"tex": True, "pdf": False}
+    assert client.get(f"{url}/resume.pdf").status_code == 409
+
+
+def test_new_resume_has_no_outputs(resume_ready, client: TestClient) -> None:
+    body = client.get(f"/api/resumes/{resume_ready.id}").json()
+    assert body["outputs"] == {"tex": False, "pdf": False}
+    assert client.get(f"/api/resumes/{resume_ready.id}/resume.tex").status_code == 404

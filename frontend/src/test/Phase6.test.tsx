@@ -261,6 +261,7 @@ const baseResume: Resume = {
   pdf_pages: null,
   prepared_at: null,
   is_demo: false,
+  outputs: { tex: false, pdf: false },
 };
 
 const written: Resume = {
@@ -515,7 +516,7 @@ describe("Résumé pages", () => {
     vi.spyOn(api, "approveResume").mockResolvedValue({ ...written, status: "approved" });
     const build = vi
       .spyOn(api, "buildResume")
-      .mockResolvedValue({ ...written, status: "prepared", pdf_pages: 1 });
+      .mockResolvedValue({ ...written, status: "prepared", pdf_pages: 1, outputs: { tex: true, pdf: true } });
     const fetchMock = vi.fn().mockResolvedValue(
       new Response("x", { headers: { "Content-Disposition": 'attachment; filename="resume.pdf"' } }),
     );
@@ -536,6 +537,25 @@ describe("Résumé pages", () => {
       expect.objectContaining({ headers: { "X-ProspectAI-Request": "1" } }),
     );
     vi.unstubAllGlobals();
+  });
+
+  it("shows the build log and offers the .tex of a failed build", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue({
+      ...written,
+      status: "approved",
+      flags: [{ kind: "build", message: "LaTeX stopped with an error.", log: "! Undefined control sequence.\nl.12 \\paFoo" }],
+      outputs: { tex: true, pdf: false },
+    });
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const user = userEvent.setup();
+    renderResume();
+
+    expect(await screen.findByText("LaTeX stopped with an error.")).toBeInTheDocument();
+    await user.click(screen.getByText("Build log"));
+    expect(screen.getByText(/Undefined control sequence/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Download .tex" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download .zip" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Download .pdf" })).not.toBeInTheDocument();
   });
 
   it("blocks Approve on an unsupported verdict and starts a review", async () => {
@@ -559,7 +579,7 @@ describe("Résumé pages", () => {
   });
 
   it("lets a prepared résumé be edited", async () => {
-    const prepared: Resume = { ...written, status: "prepared", pdf_pages: 1 };
+    const prepared: Resume = { ...written, status: "prepared", pdf_pages: 1, outputs: { tex: true, pdf: true } };
     vi.spyOn(api, "resume").mockResolvedValue(prepared);
     vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
     const update = vi.spyOn(api, "updateResume").mockResolvedValue({ ...written, status: "draft" });

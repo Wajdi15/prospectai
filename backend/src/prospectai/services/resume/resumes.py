@@ -35,6 +35,7 @@ from prospectai.db.models import (
     Resume,
     UserProfile,
 )
+from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.resume import (
     ResumeContent,
@@ -562,7 +563,12 @@ def build_resume(
         problems = [result.message]
     elif result.ok and (result.pages or 0) > prefs.page_limit:
         problems = [f"The résumé has {result.pages} pages; the limit is {prefs.page_limit}."]
-    flags = [*content_flags, *({"kind": "build", "message": text} for text in problems)]
+    # The engine's log is shown with the problem; it was redacted when it was read.
+    log = redact(result.log_excerpt.strip())
+    flags = [
+        *content_flags,
+        *({"kind": "build", "message": text, "log": log} for text in problems),
+    ]
     if problems:
         values: dict[str, Any] = {"status": ResumeStatus.APPROVED, "prepared_at": None}
         values |= {"tex_sha256": None, "pdf_pages": None}
@@ -599,6 +605,15 @@ def build_resume(
         raise
     session.refresh(resume)
     return resume
+
+
+def resume_outputs(paths: AppPaths, resume: Resume) -> dict[str, bool]:
+    """The .tex of the last build, kept also when it failed, and the PDF while prepared."""
+    folder = paths.resume_output_dir / str(resume.id)
+    return {
+        "tex": (folder / build.TEX_NAME).is_file(),
+        "pdf": resume.status == ResumeStatus.PREPARED and (folder / build.PDF_NAME).is_file(),
+    }
 
 
 def discard_resume(session: Session, resume: Resume) -> Resume:
