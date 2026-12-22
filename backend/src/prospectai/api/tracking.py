@@ -78,7 +78,7 @@ def add_activity(prospect_id: int, body: ActivityIn, session: SessionDep) -> Act
     prospect = _prospect(session, prospect_id)
     try:
         activity = tracking.log_activity(
-            session, prospect, body.kind, body.description, body.occurred_at
+            session, prospect, body.kind, body.description, body.occurred_at, body.resume_id
         )
     except tracking.TrackingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc

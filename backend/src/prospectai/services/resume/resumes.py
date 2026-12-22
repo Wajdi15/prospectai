@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    ActivityKind,
     FactKind,
     FactStatus,
     ProspectKind,
@@ -25,6 +26,7 @@ from prospectai.db.enums import (
     SnapshotMethod,
 )
 from prospectai.db.models import (
+    Activity,
     FactEntry,
     PostingSnapshot,
     Prospect,
@@ -422,10 +424,22 @@ def build_resume(
     if result.ok and (result.pages or 0) > prefs.page_limit:
         return not_built([f"The résumé has {result.pages} pages; the limit is {prefs.page_limit}."])
     _set_build_flags(resume, [])
+    newly_prepared = resume.status != ResumeStatus.PREPARED
     resume.status = ResumeStatus.PREPARED
     resume.tex_sha256 = sha256_text(tex)
     resume.pdf_pages = result.pages
     resume.prepared_at = utcnow()
+    if newly_prepared:
+        prospect = session.get(Prospect, resume.prospect_id)
+        session.add(
+            Activity(
+                prospect_id=resume.prospect_id,
+                campaign_id=prospect.campaign_id if prospect else None,
+                resume_id=resume.id,
+                kind=ActivityKind.RESUME_PREPARED,
+                description=f"Version {resume.version}, {resume.language.value.upper()}",
+            )
+        )
     session.commit()
     return resume
 

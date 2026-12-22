@@ -402,3 +402,27 @@ def test_unbacked_skill_is_flagged(resume_ready, session, app_paths) -> None:
     content.skills = ["Python"]
     update_resume(session, resume_ready, ResumeUpdate(content=content))
     assert resume_ready.flags == []
+
+
+def test_preparing_logs_one_timeline_entry(resume_ready, session, app_paths, monkeypatch) -> None:
+    from prospectai.db.enums import ActivityKind
+    from prospectai.db.models import Activity
+
+    resume = _approved(session, app_paths, resume_ready)
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+
+    def entries():
+        session.expire_all()
+        return session.query(Activity).filter_by(kind=ActivityKind.RESUME_PREPARED).all()
+
+    too_long = build_resume(
+        session, app_paths, ResumePreferences(), resume, runner=FakeRunner(pages=2)
+    )
+    assert too_long.status == ResumeStatus.APPROVED and entries() == []
+    done = build_resume(session, app_paths, ResumePreferences(), resume, runner=FakeRunner(pages=1))
+    (entry,) = entries()
+    assert entry.description == f"Version {done.version}, {done.language.value.upper()}"
+    assert entry.resume_id == done.id and entry.prospect_id == done.prospect_id
+    build_resume(session, app_paths, ResumePreferences(), done, runner=FakeRunner(pages=1))
+    assert len(entries()) == 1

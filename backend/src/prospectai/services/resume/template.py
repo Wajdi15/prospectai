@@ -123,8 +123,13 @@ def _validate(files: list[tuple[str, bytes]]) -> str:
     return main[0]
 
 
-def store_template(paths: AppPaths, files: list[tuple[str, bytes]]) -> TemplateInfo:
-    """Replace the stored template. A refused upload leaves the old template untouched."""
+def store_template(
+    paths: AppPaths, files: list[tuple[str, bytes]], *, demo: bool = False
+) -> TemplateInfo:
+    """Replace the stored template. A refused upload leaves the old template untouched.
+
+    ``demo`` marks the template as the demo's, so that removing the demo can remove it.
+    """
     main = _validate(files)
     uploaded_at = utcnow()
     paths.resume_dir.mkdir(parents=True, exist_ok=True)
@@ -136,7 +141,9 @@ def store_template(paths: AppPaths, files: list[tuple[str, bytes]]) -> TemplateI
         staging.mkdir()
         for name, data in files:
             (staging / name).write_bytes(data)
-        meta = {"main": main, "uploaded_at": uploaded_at.isoformat()}
+        meta: dict[str, object] = {"main": main, "uploaded_at": uploaded_at.isoformat()}
+        if demo:
+            meta["demo"] = True
         (staging / META_FILE).write_text(json.dumps(meta), encoding="utf-8")
         if target.exists():
             target.rename(old)
@@ -162,6 +169,14 @@ def template_info(paths: AppPaths) -> TemplateInfo | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return TemplateInfo(files=names, main=main, uploaded_at=uploaded_at)
+
+
+def is_demo_template(paths: AppPaths) -> bool:
+    try:
+        meta = json.loads((paths.resume_template_dir / META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("demo") is True
 
 
 def delete_template(paths: AppPaths) -> None:

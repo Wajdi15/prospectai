@@ -514,7 +514,8 @@ export type ActivityKind =
   | "message_sent_manually"
   | "reply_received"
   | "interview"
-  | "follow_up_due";
+  | "follow_up_due"
+  | "resume_prepared";
 
 export interface ChannelEligibility {
   channel_id: number;
@@ -1042,7 +1043,12 @@ export const api = {
     request<TrackerRow[]>(`/api/tracker${queryString(query)}`),
   addActivity: (
     prospectId: number,
-    data: { kind: ActivityKind; description?: string | null; occurred_at?: string | null },
+    data: {
+      kind: ActivityKind;
+      description?: string | null;
+      occurred_at?: string | null;
+      resume_id?: number | null;
+    },
   ) => request<Activity>(`/api/prospects/${prospectId}/activities`, json("POST", data)),
   setFollowUp: (prospectId: number, followUpAt: string | null) =>
     request<void>(`/api/prospects/${prospectId}/follow-up`, json("PUT", { follow_up_at: followUpAt })),

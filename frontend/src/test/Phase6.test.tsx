@@ -6,6 +6,7 @@ import { ApiError, api, type FactEntry, type FactStatement, type Resume } from "
 import { ResumeSettingsCard } from "@/components/ResumeSettingsCard";
 import { FactsPage } from "@/pages/Facts";
 import { ResumePage } from "@/pages/Resumes";
+import { TrackingForm } from "@/components/outreach";
 import { ProspectDetailPage } from "@/pages/ProspectDetail";
 
 const statement: FactStatement = {
@@ -466,5 +467,30 @@ describe("Résumé pages", () => {
     await user.click(await screen.findByRole("button", { name: "Discard" }));
     expect(discard).toHaveBeenCalledWith(5);
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument());
+  });
+});
+
+
+describe("Tracking a sent résumé", () => {
+  it("records which résumé was sent with an application", async () => {
+    vi.spyOn(api, "resumes").mockResolvedValue([
+      { ...baseResume, id: 5, prospect_id: 2, version: 2, language: "fr", status: "prepared" },
+      { ...baseResume, id: 6, prospect_id: 2, version: 3, status: "discarded" },
+    ]);
+    const add = vi.spyOn(api, "addActivity").mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<TrackingForm detail={{ id: 2, follow_up_at: null } as never} onSaved={() => undefined} />);
+
+    const picker = await screen.findByLabelText("Résumé sent");
+    expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Résumé sent (optional)",
+      "Version 2 (fr, prepared)",
+    ]);
+    await user.selectOptions(picker, "5");
+    await user.click(screen.getByRole("button", { name: "Add to timeline" }));
+    expect(add).toHaveBeenCalledWith(2, expect.objectContaining({ kind: "application_submitted", resume_id: 5 }));
+
+    await user.selectOptions(screen.getByLabelText("What happened"), "note");
+    expect(screen.queryByLabelText("Résumé sent")).not.toBeInTheDocument();
   });
 });
