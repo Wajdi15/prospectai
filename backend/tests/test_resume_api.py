@@ -265,3 +265,10 @@ def test_review_endpoint(resume_ready, client: TestClient) -> None:
     assert patched.status_code == 200
     blocked = client.post(f"/api/resumes/{resume_id}/approve")
     assert blocked.status_code == 409 and "unsupported" in blocked.json()["detail"]
+
+
+def test_start_refuses_a_posting_that_is_gone(resume_ready, client: TestClient, fake_web) -> None:
+    fake_web.add(URL, text=POSTING, status=404)
+    refused = client.post(f"/api/prospects/{resume_ready.prospect_id}/resumes")
+    assert refused.status_code == 409
+    assert refused.json()["detail"].startswith("The posting is no longer online (HTTP 404).")

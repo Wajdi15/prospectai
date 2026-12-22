@@ -45,8 +45,14 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+GONE_CODES = (404, 410)
+
+
 def _read_page_text(http: SafeHttpClient, robots: RobotsCache, url: str) -> str | None:
-    """The text of the posting page, or None when it cannot be used."""
+    """The text of the posting page, or None when it cannot be used.
+
+    Raises PostingError when the page answers 404 or 410: the posting is gone.
+    """
     current = url
     try:
         for _ in range(MAX_HOPS + 1):
@@ -64,10 +70,17 @@ def _read_page_text(http: SafeHttpClient, robots: RobotsCache, url: str) -> str 
             if result.status_code in REDIRECT_CODES and location:
                 current = urljoin(current, location)
                 continue
+            if result.status_code in GONE_CODES:
+                raise PostingError(
+                    f"The posting is no longer online (HTTP {result.status_code}). ProspectAI "
+                    "does not write résumés for postings that are gone."
+                )
             if not result.ok or result.content_type not in HTML_TYPES:
                 return None
             text = parse_page(result.text(), result.url).text.strip()
             return text if len(text) >= MIN_PAGE_TEXT else None
+    except PostingError:
+        raise  # a ValueError too, but it must reach the user
     except (HttpError, ValueError):
         return None
     return None
@@ -89,7 +102,9 @@ def recheck_posting(
     if opportunity.deadline_at is not None and _utc(opportunity.deadline_at) < _utc(now):
         raise PostingError("The deadline for this posting has passed.")
 
-    page_text = _read_page_text(http, robots, opportunity.url) if opportunity.url else None
+    # Demo postings are fictional: they are never fetched, so no request leaves for demo data.
+    fetch = opportunity.url and not opportunity.is_demo
+    page_text = _read_page_text(http, robots, opportunity.url) if fetch else None
     method = SnapshotMethod.PAGE if page_text is not None else SnapshotMethod.STORED
     organization = opportunity.organization.name if opportunity.organization else ""
     header = (

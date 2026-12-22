@@ -52,13 +52,13 @@ def run(session: Session, fake_web: FakeWeb, opportunity: Opportunity, now: date
 
 def test_page_snapshot(session: Session, fake_web: FakeWeb) -> None:
     fake_web.add(URL, text=page())
-    opportunity = make_opportunity(session, is_demo=True)
+    opportunity = make_opportunity(session)
     check = run(session, fake_web, opportunity)
     snapshot = check.snapshot
     assert snapshot.method == SnapshotMethod.PAGE
     assert check.needs_confirmation is False
     assert snapshot.id is not None
-    assert snapshot.is_demo is True
+    assert snapshot.is_demo is False
     assert snapshot.fetched_at == NOW
     lines = snapshot.text.split("\n")
     assert lines[:3] == ["Title: Data Engineer", "Organization: Acme Example GmbH", f"URL: {URL}"]
@@ -115,6 +115,7 @@ def test_unchanged_hash_reuses_snapshot(session: Session, fake_web: FakeWeb) -> 
 def test_reused_stored_snapshot_needs_confirmation_until_confirmed(
     session: Session, fake_web: FakeWeb
 ) -> None:
+    fake_web.add(URL, text=page(), status=503)
     opportunity = make_opportunity(session)
     first = run(session, fake_web, opportunity)
     assert first.needs_confirmation is True
@@ -145,3 +146,36 @@ def test_robots_disallowed_falls_back_to_stored(session: Session, fake_web: Fake
     assert check.snapshot.method == SnapshotMethod.STORED
     assert check.needs_confirmation is True
     assert URL not in fake_web.urls()
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_posting_that_is_gone_refuses_the_resume(
+    session: Session, fake_web: FakeWeb, status: int
+) -> None:
+    fake_web.add(URL, text=page(), status=status)
+    opportunity = make_opportunity(session)
+    with pytest.raises(PostingError) as refused:
+        run(session, fake_web, opportunity)
+    assert str(refused.value) == (
+        f"The posting is no longer online (HTTP {status}). ProspectAI does not write résumés "
+        "for postings that are gone."
+    )
+    assert session.query(PostingSnapshot).count() == 0
+
+
+def test_posting_gone_after_a_redirect_refuses_the_resume(
+    session: Session, fake_web: FakeWeb
+) -> None:
+    moved = "https://jobs.example.com/openings/closed"
+    fake_web.add(URL, text="", status=301, headers={"location": moved})
+    fake_web.add(moved, text=page(), status=410)
+    with pytest.raises(PostingError, match=r"HTTP 410"):
+        run(session, fake_web, make_opportunity(session))
+
+
+def test_demo_posting_is_never_fetched(session: Session, fake_web: FakeWeb) -> None:
+    fake_web.add(URL, text=page())
+    check = run(session, fake_web, make_opportunity(session, is_demo=True))
+    assert fake_web.urls() == []
+    assert check.snapshot.method == SnapshotMethod.STORED and check.snapshot.is_demo is True
+    assert "Build and run data pipelines." in check.snapshot.text
