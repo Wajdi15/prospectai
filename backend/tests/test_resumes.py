@@ -370,3 +370,35 @@ def test_build_without_engine_exports_tex(resume_ready, session, app_paths, monk
     folder = app_paths.resume_output_dir / str(done.id)
     assert (folder / "resume.tex").is_file() and not (folder / "resume.pdf").exists()
     assert "Built a payments API" in (folder / "resume.tex").read_text(encoding="utf-8")
+
+
+def test_failed_edit_changes_nothing(resume_ready, session, app_paths) -> None:
+    written(session, app_paths, resume_ready)
+    good = ResumeContent.model_validate(resume_ready.content)
+    bad = good.model_copy(deep=True)
+    bad.entries[0].entry_id = 9999
+    before = (resume_ready.language, dict(resume_ready.selection), resume_ready.content_version)
+    snapshot = session.get(PostingSnapshot, resume_ready.snapshot_id)
+    snapshot_language = snapshot.language
+    selection = ResumeSelection(entry_ids=[], statement_ids=[])
+    with pytest.raises(ResumeError):
+        update_resume(
+            session, resume_ready, ResumeUpdate(language="de", selection=selection, content=bad)
+        )
+    session.commit()
+    session.refresh(resume_ready)
+    assert (resume_ready.language, resume_ready.selection, resume_ready.content_version) == before
+    assert snapshot.language == snapshot_language
+
+
+def test_unbacked_skill_is_flagged(resume_ready, session, app_paths) -> None:
+    written(session, app_paths, resume_ready)
+    content = ResumeContent.model_validate(resume_ready.content)
+    content.skills = ["python", "Haskell"]
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert [f for f in resume_ready.flags if f["kind"] == "skill"] == [
+        {"kind": "skill", "value": "Haskell"}
+    ]
+    content.skills = ["Python"]
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert resume_ready.flags == []

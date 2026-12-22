@@ -221,8 +221,15 @@ def update_resume(
 ) -> Resume:
     _editable(resume)
     profile = _profile(session)
-    changed = False
+    # Validate everything first; nothing is touched when a check fails.
+    if data.selection is not None:
+        _check_selection(session, profile.id, data.selection)
+    content: ResumeContent | None = None
+    if data.content is not None:
+        previous = ResumeContent.model_validate(resume.content) if resume.content else None
+        content = _user_content(session, profile.id, data.content, previous)
 
+    changed = False
     if data.language is not None and data.language != resume.language:
         resume.language = data.language
         snapshot = session.get(PostingSnapshot, resume.snapshot_id)
@@ -230,18 +237,22 @@ def update_resume(
             snapshot.language = data.language
         changed = True
     if data.selection is not None:
-        _check_selection(session, profile.id, data.selection)
         resume.selection = {
             "entry_ids": list(data.selection.entry_ids),
             "statement_ids": list(data.selection.statement_ids),
         }
         changed = True
-    if data.content is not None:
-        previous = ResumeContent.model_validate(resume.content) if resume.content else None
-        content = _user_content(session, profile.id, data.content, previous)
+    if content is not None:
         statements = {s.id: s for s in approved_statements(session, profile.id)}
+        known = approved_skills(session, profile)
+        flags = edit_flags(content, statements)
+        flags += [
+            {"kind": "skill", "value": skill}
+            for skill in content.skills
+            if skill.casefold() not in known
+        ]
         resume.content = content.model_dump()
-        resume.flags = edit_flags(content, statements)
+        resume.flags = flags
         resume.review = None
         changed = True
     if data.confirm_open:
