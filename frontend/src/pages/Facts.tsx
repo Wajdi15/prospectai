@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
-import { ExternalLink, formatDateTime } from "@/components/research";
+import { DemoBadge, ExternalLink, formatDateTime } from "@/components/research";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Input, Label, Select } from "@/components/ui/form";
@@ -59,11 +59,13 @@ function Suggestion({
   source,
   sourceRef,
   excerpt,
+  demo,
   editor,
   onApprove,
   onReject,
 }: {
   title: string;
+  demo?: boolean;
   context?: string;
   source: string;
   sourceRef: string | null;
@@ -80,7 +82,9 @@ function Suggestion({
       ) : (
         <>
           {context && <p className="text-xs text-muted-foreground">Under: {context}</p>}
-          <p className="text-sm font-medium">{title}</p>
+          <p className="text-sm font-medium">
+            {title} {demo && <DemoBadge />}
+          </p>
           <Source source={source} ref_={sourceRef} excerpt={excerpt} />
           <div className="flex gap-2">
             <Button size="sm" onClick={onApprove}>
@@ -565,6 +569,7 @@ export function FactsPage() {
                   title={`${entry.kind}: ${entryLine(entry)}`}
                   source={entry.source}
                   sourceRef={entry.source_ref}
+                  demo={entry.is_demo}
                   editor={(done) => (
                     <EntryEditor entry={entry} onSaved={load} onError={fail} done={done} />
                   )}
@@ -580,6 +585,7 @@ export function FactsPage() {
                   source={statement.source}
                   sourceRef={statement.source_ref}
                   excerpt={statement.source_excerpt}
+                  demo={statement.is_demo}
                   editor={(done) => (
                     <StatementEditor
                       statement={statement}
@@ -614,7 +620,8 @@ export function FactsPage() {
             {approved.map((entry) => (
               <div key={entry.id} className="space-y-1">
                 <p className="text-sm font-medium">
-                  {entryLine(entry)} <Badge variant="outline">{entry.kind}</Badge>
+                  {entryLine(entry)} <Badge variant="outline">{entry.kind}</Badge>{" "}
+                  {entry.is_demo && <DemoBadge />}
                 </p>
                 <ul className="list-disc space-y-1 pl-5 text-sm">
                   {entry.statements

@@ -90,6 +90,7 @@ class FactStatementOut(BaseModel):
     status: FactStatus
     edited: bool
     sort_order: int
+    is_demo: bool
     created_at: datetime
     updated_at: datetime
 
@@ -110,6 +111,7 @@ class FactEntryOut(BaseModel):
     status: FactStatus
     edited: bool
     sort_order: int
+    is_demo: bool
     created_at: datetime
     updated_at: datetime
     statements: list[FactStatementOut]

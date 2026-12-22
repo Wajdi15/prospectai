@@ -52,7 +52,8 @@ def build_review_task(session: Session, resume: Resume) -> ReviewTask:
             facts: list[ReviewFact] = []
             for statement_id in bullet.statement_ids:
                 statement = session.get(FactStatement, statement_id)
-                if statement is None:
+                # A demo résumé is reviewed against demo facts only, a real one never is.
+                if statement is None or statement.entry.is_demo != resume.is_demo:
                     continue
                 local = fact_ids.setdefault(statement_id, f"F{len(fact_ids) + 1}")
                 facts.append(ReviewFact(id=local, text=statement.text))

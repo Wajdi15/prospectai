@@ -709,6 +709,7 @@ export interface FactStatement {
   status: FactStatus;
   edited: boolean;
   sort_order: number;
+  is_demo: boolean;
 }
 
 export interface FactEntry {
@@ -725,6 +726,7 @@ export interface FactEntry {
   status: FactStatus;
   edited: boolean;
   sort_order: number;
+  is_demo: boolean;
   statements: FactStatement[];
 }
 

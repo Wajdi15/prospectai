@@ -20,6 +20,7 @@ const statement: FactStatement = {
   status: "suggested",
   edited: false,
   sort_order: 0,
+  is_demo: false,
 };
 
 const entry: FactEntry = {
@@ -36,6 +37,7 @@ const entry: FactEntry = {
   status: "approved",
   edited: false,
   sort_order: 0,
+  is_demo: false,
   statements: [statement],
 };
 
@@ -155,6 +157,16 @@ describe("Facts page", () => {
     );
     expect(alert).toHaveTextContent("Added 1 facts and 2 statements; skipped 1.");
     expect(alert).toHaveTextContent(new Date(reset).toLocaleString());
+  });
+
+  it("marks demo facts", async () => {
+    const demoStatement = { ...statement, id: 70, status: "approved" as const, is_demo: true };
+    vi.spyOn(api, "facts").mockResolvedValue([
+      { ...entry, id: 30, title: "Parcel Tracker", is_demo: true, statements: [demoStatement] },
+    ]);
+    renderPage();
+    const mine = await screen.findByRole("region", { name: "Your facts" });
+    expect(await within(mine).findByText("Demo (fictional)")).toBeInTheDocument();
   });
 
   it("shows the missing-CV message", async () => {
@@ -318,6 +330,22 @@ describe("Résumé pages", () => {
     await user.click(second);
     expect(update).toHaveBeenCalledWith(5, { selection: { entry_ids: [3], statement_ids: [7] } });
     expect(await screen.findByLabelText("Led a team of three.")).not.toBeChecked();
+  });
+
+  it("offers only facts of the same kind (demo or real) as the résumé", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue(baseResume);
+    const demoEntry: FactEntry = {
+      ...approvedEntry,
+      id: 30,
+      is_demo: true,
+      statements: [
+        { ...approvedStatement, id: 70, entry_id: 30, text: "Wrote a demo parcel tracker.", is_demo: true },
+      ],
+    };
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry, demoEntry]);
+    renderResume();
+    expect(await screen.findByLabelText("Led a team of three.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Wrote a demo parcel tracker.")).not.toBeInTheDocument();
   });
 
   it("flags an edited number and adds it as an approved fact", async () => {

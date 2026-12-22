@@ -76,13 +76,13 @@ def test_only_approved_statements_of_approved_entries_are_usable(session, profil
     facts.add_suggestions(session, profile, [suggestion()])
     stmt = session.query(FactStatement).one()
     facts.set_status(session, stmt, FactStatus.APPROVED)
-    assert facts.approved_statements(session, profile.id) == []
+    assert facts.approved_statements(session, profile.id, demo=False) == []
     facts.set_status(session, session.query(FactEntry).one(), FactStatus.APPROVED)
-    usable = facts.approved_statements(session, profile.id)
+    usable = facts.approved_statements(session, profile.id, demo=False)
     assert [s.id for s in usable] == [stmt.id]
     assert usable[0].entry.title == "Backend Engineer"
-    assert "fastapi" in facts.approved_skills(session, profile)
-    assert "rust" in facts.approved_skills(session, profile)
+    assert "fastapi" in facts.approved_skills(session, profile, demo=False)
+    assert "rust" in facts.approved_skills(session, profile, demo=False)
 
 
 def test_technologies_are_detected_from_text(session, profile):

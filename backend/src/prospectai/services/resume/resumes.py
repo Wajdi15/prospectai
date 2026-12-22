@@ -19,7 +19,6 @@ from prospectai.db.base import utcnow
 from prospectai.db.enums import (
     ActivityKind,
     FactKind,
-    FactStatus,
     ProspectKind,
     ResearchRunStatus,
     ResumeStatus,
@@ -47,7 +46,11 @@ from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_import import mark_failed
 from prospectai.services.resume import build
 from prospectai.services.resume.checks import check_result, edit_flags, to_content
-from prospectai.services.resume.facts import approved_skills, approved_statements
+from prospectai.services.resume.facts import (
+    approved_entries,
+    approved_skills,
+    approved_statements,
+)
 from prospectai.services.resume.latex import fill_template, render_blocks
 from prospectai.services.resume.postings import PostingError, confirm_open, recheck_posting
 from prospectai.services.resume.requirements import detect_language, extract_requirements
@@ -88,15 +91,6 @@ def _profile(session: Session):
     return profile
 
 
-def _approved_entries(session: Session, profile_id: int) -> dict[int, FactEntry]:
-    rows = session.scalars(
-        sa.select(FactEntry)
-        .where(FactEntry.profile_id == profile_id, FactEntry.status == FactStatus.APPROVED)
-        .order_by(FactEntry.sort_order, FactEntry.id)
-    )
-    return {row.id: row for row in rows}
-
-
 def _editable(resume: Resume) -> None:
     if resume.status == ResumeStatus.DISCARDED:
         raise ResumeError("This résumé was discarded.")
@@ -129,16 +123,20 @@ def start_resume(
     requirements = extract_requirements(snapshot.text)
     language = detect_language(snapshot.text)
     snapshot.language = language
+    # A demo résumé uses only demo facts, a real one only real facts.
+    is_demo = prospect.is_demo or snapshot.is_demo
 
     education: list[FactEntry] = []
     if "education" in _blocks(paths):
         education = [
             entry
-            for entry in _approved_entries(session, profile.id).values()
+            for entry in approved_entries(session, profile.id, demo=is_demo).values()
             if entry.kind in (FactKind.EDUCATION, FactKind.CERTIFICATION)
         ]
     chosen = select_facts(
-        approved_statements(session, profile.id), requirements, education_entries=education
+        approved_statements(session, profile.id, demo=is_demo),
+        requirements,
+        education_entries=education,
     )
     latest = session.scalar(
         sa.select(sa.func.max(Resume.version)).where(Resume.prospect_id == prospect.id)
@@ -153,7 +151,7 @@ def start_resume(
         requirements=[{"kind": item.kind, "text": item.text} for item in requirements],
         content_version=0,
         flags=[],
-        is_demo=prospect.is_demo or snapshot.is_demo,
+        is_demo=is_demo,
     )
     session.add(resume)
     session.commit()
@@ -163,9 +161,11 @@ def start_resume(
 # --- editing --------------------------------------------------------------------------------
 
 
-def _check_selection(session: Session, profile_id: int, selection: ResumeSelection) -> None:
-    entries = _approved_entries(session, profile_id)
-    statements = {s.id: s for s in approved_statements(session, profile_id)}
+def _check_selection(
+    session: Session, profile_id: int, selection: ResumeSelection, *, demo: bool
+) -> None:
+    entries = approved_entries(session, profile_id, demo=demo)
+    statements = {s.id: s for s in approved_statements(session, profile_id, demo=demo)}
     for entry_id in selection.entry_ids:
         if entry_id not in entries:
             raise ResumeError(f"Entry {entry_id} is not an approved fact.")
@@ -175,10 +175,15 @@ def _check_selection(session: Session, profile_id: int, selection: ResumeSelecti
 
 
 def _user_content(
-    session: Session, profile_id: int, new: ResumeContent, previous: ResumeContent | None
+    session: Session,
+    profile_id: int,
+    new: ResumeContent,
+    previous: ResumeContent | None,
+    *,
+    demo: bool,
 ) -> ResumeContent:
-    entries = _approved_entries(session, profile_id)
-    statements = {s.id: s for s in approved_statements(session, profile_id)}
+    entries = approved_entries(session, profile_id, demo=demo)
+    statements = {s.id: s for s in approved_statements(session, profile_id, demo=demo)}
     known: set[tuple[str, tuple[int, ...]]] = set()
     origins: dict[tuple[str, tuple[int, ...]], str] = {}
     if previous is not None:
@@ -232,11 +237,11 @@ def update_resume(
     profile = _profile(session)
     # Validate everything first; nothing is touched when a check fails.
     if data.selection is not None:
-        _check_selection(session, profile.id, data.selection)
+        _check_selection(session, profile.id, data.selection, demo=resume.is_demo)
     content: ResumeContent | None = None
     if data.content is not None:
         previous = ResumeContent.model_validate(resume.content) if resume.content else None
-        content = _user_content(session, profile.id, data.content, previous)
+        content = _user_content(session, profile.id, data.content, previous, demo=resume.is_demo)
 
     changed = False
     if data.language is not None and data.language != resume.language:
@@ -252,8 +257,10 @@ def update_resume(
         }
         changed = True
     if content is not None:
-        statements = {s.id: s for s in approved_statements(session, profile.id)}
-        known = approved_skills(session, profile)
+        statements = {
+            s.id: s for s in approved_statements(session, profile.id, demo=resume.is_demo)
+        }
+        known = approved_skills(session, profile, demo=resume.is_demo)
         flags = edit_flags(content, statements)
         flags += [
             {"kind": "skill", "value": skill}
@@ -317,7 +324,7 @@ def import_writer_result(
         ) from exc
 
     profile = _profile(session)
-    reasons = check_result(result, task, approved_skills(session, profile))
+    reasons = check_result(result, task, approved_skills(session, profile, demo=resume.is_demo))
     if reasons:
         raise _fail_run(session, run, " ".join(reasons))
     if result.status == "declined":

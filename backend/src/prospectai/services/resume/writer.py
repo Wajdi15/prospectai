@@ -116,7 +116,8 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     def add_entry(entry: FactEntry) -> None:
         if entry.id in entry_ids or entry.profile_id != profile.id:
             return
-        if entry.status != FactStatus.APPROVED:
+        # Only approved facts, and a demo résumé never mixes demo and real facts.
+        if entry.status != FactStatus.APPROVED or entry.is_demo != resume.is_demo:
             return
         # The template has no block for other entries, so they would be dropped silently.
         if entry.kind == FactKind.OTHER:
@@ -149,6 +150,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
             or statement.status != FactStatus.APPROVED
             or statement.entry.status != FactStatus.APPROVED
             or statement.entry.profile_id != profile.id
+            or statement.entry.is_demo != resume.is_demo
         ):
             continue
         add_entry(statement.entry)
@@ -173,7 +175,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
             TaskRequirement(id=local, kind=str(item.get("kind", "other")), text=item["text"])
         )
 
-    approved = approved_skills(session, profile)
+    approved = approved_skills(session, profile, demo=resume.is_demo)
     skills: dict[str, str] = {}
     candidates = [*(profile.skills or [])]
     for item in (*entries, *facts):

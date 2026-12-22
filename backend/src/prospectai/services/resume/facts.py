@@ -328,7 +328,22 @@ def delete_fact(session: Session, fact: FactEntry | FactStatement) -> None:
     session.commit()
 
 
-def approved_statements(session: Session, profile_id: int) -> list[FactStatement]:
+def approved_entries(session: Session, profile_id: int, *, demo: bool) -> dict[int, FactEntry]:
+    """Approved entries of the profile, demo or real only (a résumé never mixes the two)."""
+    rows = session.scalars(
+        sa.select(FactEntry)
+        .where(
+            FactEntry.profile_id == profile_id,
+            FactEntry.status == FactStatus.APPROVED,
+            FactEntry.is_demo.is_(demo),
+        )
+        .order_by(FactEntry.sort_order, FactEntry.id)
+    )
+    return {row.id: row for row in rows}
+
+
+def approved_statements(session: Session, profile_id: int, *, demo: bool) -> list[FactStatement]:
+    """Approved statements of approved entries; `demo` picks the demo or the real entries."""
     return list(
         session.scalars(
             sa.select(FactStatement)
@@ -336,6 +351,7 @@ def approved_statements(session: Session, profile_id: int) -> list[FactStatement
             .where(
                 FactEntry.profile_id == profile_id,
                 FactEntry.status == FactStatus.APPROVED,
+                FactEntry.is_demo.is_(demo),
                 FactStatement.status == FactStatus.APPROVED,
             )
             .options(selectinload(FactStatement.entry))
@@ -346,14 +362,11 @@ def approved_statements(session: Session, profile_id: int) -> list[FactStatement
     )
 
 
-def approved_skills(session: Session, profile: UserProfile) -> set[str]:
+def approved_skills(session: Session, profile: UserProfile, *, demo: bool) -> set[str]:
+    """Profile skills plus the technologies of approved facts (demo or real ones only)."""
     skills = {skill.casefold() for skill in profile.skills or []}
-    for entry in session.scalars(
-        sa.select(FactEntry).where(
-            FactEntry.profile_id == profile.id, FactEntry.status == FactStatus.APPROVED
-        )
-    ):
+    for entry in approved_entries(session, profile.id, demo=demo).values():
         skills.update(tech.casefold() for tech in entry.technologies or [])
-    for statement in approved_statements(session, profile.id):
+    for statement in approved_statements(session, profile.id, demo=demo):
         skills.update(tech.casefold() for tech in statement.technologies or [])
     return skills

@@ -349,12 +349,14 @@ export function ResumePage({ profile }: { profile?: Profile }) {
     loadFacts();
   }, [id, loadFacts]);
 
+  // A demo résumé uses only demo facts and a real one only real facts.
+  const demo = resume?.is_demo ?? false;
   const approvedEntries = useMemo(
     () =>
       facts
-        .filter((e) => e.status === "approved")
+        .filter((e) => e.status === "approved" && e.is_demo === demo)
         .map((e) => ({ ...e, statements: e.statements.filter((s) => s.status === "approved") })),
-    [facts],
+    [facts, demo],
   );
   const statementText = useMemo(() => {
     const map = new Map<number, string>();
