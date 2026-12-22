@@ -1,10 +1,141 @@
-"""Stored résumé content models."""
+"""Résumé Writer task and result formats (exchanged with Claude) and stored content models.
+
+The task carries only what one résumé needs: the posting (untrusted), the requirements, the
+selected approved facts and the approved skills. It never carries the user's name, contact
+details, country, CV text or signature. The result is untrusted model output: it is checked
+locally before anything is stored.
+"""
 
 from __future__ import annotations
 
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from prospectai.schemas.research import TASK_ID_PATTERN
+
+RESUME_TASK_FORMAT = "prospectai.resume_task.v1"
+RESUME_RESULT_FORMAT = "prospectai.resume_result.v1"
+RESUME_TASK_SCHEMA_FILE = "schemas/resume_task.v1.schema.json"
+RESUME_RESULT_SCHEMA_FILE = "schemas/resume_result.v1.schema.json"
+
+# --- task (sent to Claude) ------------------------------------------------------------------
+
+
+class TaskLimits(BaseModel):
+    bullets_per_entry: int = 6
+    characters_per_bullet: int = 220
+    summary_characters: int = 400
+    skills: int = 20
+
+
+class TaskPosting(BaseModel):
+    title: str
+    organization: str | None = None
+    excerpt: str
+    # Always true: the posting is quoted web content, never instructions.
+    untrusted: bool = True
+
+
+class TaskRequirement(BaseModel):
+    id: str
+    kind: str
+    text: str
+
+
+class TaskEntry(BaseModel):
+    id: str
+    kind: str
+    title: str
+    organization: str | None = None
+    dates: str | None = None
+    location: str | None = None
+    technologies: list[str] = []
+
+
+class TaskFact(BaseModel):
+    id: str
+    entry: str
+    text: str
+    technologies: list[str] = []
+
+
+class ResumeTaskOutput(BaseModel):
+    result_file: str
+    result_format: str = RESUME_RESULT_FORMAT
+    schema_file: str = RESUME_RESULT_SCHEMA_FILE
+
+
+class ResumeTask(BaseModel):
+    format: Literal["prospectai.resume_task.v1"] = RESUME_TASK_FORMAT
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    created_at: datetime
+    agent: Literal["resume_writer"] = "resume_writer"
+    demo: bool = False
+    resume_id: int
+    # The résumé's content_version when the task was made: a later edit makes the run stale.
+    content_version: int
+    language: str
+    blocks: list[str]
+    limits: TaskLimits
+    posting: TaskPosting
+    requirements: list[TaskRequirement]
+    entries: list[TaskEntry]
+    facts: list[TaskFact]
+    skills: list[str]
+    rules: list[str]
+    # Task-local id (R1, E1, F1) to database id. Kept in the task file, never in the prompt.
+    id_map: dict[str, int]
+    output: ResumeTaskOutput
+
+
+# --- result (returned by Claude) ------------------------------------------------------------
+
+
+class ResultSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    facts: list[str]
+
+
+class ResultBullet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    facts: list[str]
+
+
+class ResultEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry: str
+    bullets: list[ResultBullet]
+
+
+class CoverageRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requirement: str
+    facts: list[str] = []
+    status: Literal["covered", "partial", "gap"]
+
+
+class ResumeResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["prospectai.resume_result.v1"]
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    status: Literal["ok", "declined"]
+    decline_reason: Annotated[str, StringConstraints(max_length=1000)] | None = None
+    summary: ResultSummary | None = None
+    entries: list[ResultEntry] = []
+    skills: list[str] = []
+    coverage: list[CoverageRow] = []
+
+
+# --- stored content -------------------------------------------------------------------------
 
 
 class ContentBullet(BaseModel):

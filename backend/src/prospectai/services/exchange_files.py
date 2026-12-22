@@ -28,6 +28,12 @@ from prospectai.db.base import utcnow
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DRAFT_RESULT_SCHEMA_FILE, DraftResult, DraftTask
 from prospectai.schemas.research import ResearchResultDocument, ResearchTask
+from prospectai.schemas.resume import (
+    RESUME_RESULT_SCHEMA_FILE,
+    RESUME_TASK_SCHEMA_FILE,
+    ResumeResult,
+    ResumeTask,
+)
 
 TASK_ID = re.compile(r"[0-9a-f]{32}")
 PROJECT_CONFIG = (".mcp.json", "CLAUDE.local.md")
@@ -75,6 +81,14 @@ def exchange_files() -> dict[str, str]:
         + "\n",
         DRAFT_RESULT_SCHEMA_FILE: json.dumps(
             json_schema(DraftResult, "ProspectAI draft result v1"), indent=2
+        )
+        + "\n",
+        RESUME_TASK_SCHEMA_FILE: json.dumps(
+            json_schema(ResumeTask, "ProspectAI resume task v1"), indent=2
+        )
+        + "\n",
+        RESUME_RESULT_SCHEMA_FILE: json.dumps(
+            json_schema(ResumeResult, "ProspectAI resume result v1"), indent=2
         )
         + "\n",
         ".claude/skills/prospectai-research/SKILL.md": read_text("skill.md") + procedure,

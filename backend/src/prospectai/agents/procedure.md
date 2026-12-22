@@ -21,3 +21,9 @@ different: do no web research. Follow `tasks/<task_id>.prompt.md`, write one mes
 from the facts in the task only, and save it as `results/<task_id>.json` in the
 `prospectai.draft_result.v1` format (JSON Schema: `schemas/draft_result.v1.schema.json`).
 Never send it.
+
+**Résumé tasks** (`"format": "prospectai.resume_task.v1"`, agent `resume_writer`) are also
+no research: follow `tasks/<task_id>.prompt.md` (instructions in `agents/resume_writer.md`),
+write one résumé from the facts in the task only, with the facts cited for every bullet, and
+save it as `results/<task_id>.json` in the `prospectai.resume_result.v1` format (JSON Schema:
+`schemas/resume_result.v1.schema.json`). Never invent anything.
