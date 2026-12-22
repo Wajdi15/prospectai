@@ -113,3 +113,53 @@ def test_duplicate_entry_and_key_normalization(session, profile):
 
 def test_find_skills_order():
     assert find_skills("PostgreSQL then FastAPI, fastapi again") == ["PostgreSQL", "FastAPI"]
+
+
+def _rows(session):
+    from prospectai.db.models import FactEntry, FactStatement
+
+    return session.query(FactEntry).all(), session.query(FactStatement).all()
+
+
+def test_reimport_after_editing_a_statement_adds_no_duplicate(session, profile):
+    facts.add_suggestions(session, profile, [suggestion()])
+    _, statements = _rows(session)
+    facts.update_statement(session, statements[0], StatementUpdate(text="Designed APIs"))
+    report = facts.add_suggestions(session, profile, [suggestion()])
+    _, statements = _rows(session)
+    assert report.statements_added == 0
+    assert [s.text for s in statements] == ["Designed APIs"]
+
+
+def test_reimport_after_editing_an_entry_adds_no_duplicate(session, profile):
+    facts.add_suggestions(session, profile, [suggestion()])
+    entries, _ = _rows(session)
+    facts.update_entry(session, entries[0], EntryUpdate(title="Senior Backend Engineer"))
+    facts.add_suggestions(session, profile, [suggestion()])
+    entries, statements = _rows(session)
+    assert [e.title for e in entries] == ["Senior Backend Engineer"]
+    assert len(statements) == 1
+
+
+def test_rejection_survives_an_edit_and_reimport(session, profile):
+    facts.add_suggestions(session, profile, [suggestion()])
+    _, statements = _rows(session)
+    facts.set_status(session, statements[0], FactStatus.REJECTED)
+    facts.update_statement(session, statements[0], StatementUpdate(text="Something else"))
+    facts.add_suggestions(session, profile, [suggestion()])
+    _, statements = _rows(session)
+    assert len(statements) == 1 and statements[0].status == FactStatus.REJECTED
+
+
+def test_importer_data_is_sanitized(session, profile):
+    item = suggestion(
+        title="T" * 300,
+        url="javascript:alert(1)",
+        technologies=["FastAPI", "not-a-skill", "FastAPI"],
+        statements=[],
+    )
+    facts.add_suggestions(session, profile, [item])
+    entries, _ = _rows(session)
+    assert entries[0].url is None
+    assert entries[0].technologies == ["FastAPI"]
+    assert len(entries[0].title) == 200

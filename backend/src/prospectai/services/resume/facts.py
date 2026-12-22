@@ -7,6 +7,7 @@ that already exists, so edits survive a re-import and rejected suggestions stay 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, selectinload
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from prospectai.db.enums import FactKind, FactSource, FactStatus
 from prospectai.db.models import FactEntry, FactStatement, UserProfile
 from prospectai.schemas.facts import EntryIn, EntryUpdate, StatementIn, StatementUpdate
-from prospectai.services.cv_extraction import find_skills
+from prospectai.services.cv_extraction import SKILLS, find_skills
 from prospectai.services.normalize import clean_text, normalize_name
 
 MAX_STATEMENT = 500
@@ -103,7 +104,30 @@ def _statement_technologies(text: str, extra: list[str] | None = None) -> list[s
 
 def _entry_technologies(item: SuggestedEntry) -> list[str]:
     text = " ".join([item.title, item.organization or ""])
-    return _unique([*item.technologies, *find_skills(text)])
+    return _unique([*_known_skills(item.technologies), *find_skills(text)])
+
+
+def _known_skills(names: list[str]) -> list[str]:
+    """Only canonical skill names, deduplicated, in order (importer data is untrusted)."""
+    return _unique([name for name in (n.strip() for n in names) if name in SKILLS])
+
+
+def _http_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc or len(value) > 2048:
+        return None
+    return value
+
+
+def _cut(value: str | None, limit: int) -> str | None:
+    value = _blank_to_none(value)
+    return value[:limit] if value else None
 
 
 def add_suggestions(
@@ -116,8 +140,7 @@ def add_suggestions(
         if not title:
             skipped += 1
             continue
-        organization = _blank_to_none(item.organization)
-        organization = organization[:200] if organization else None
+        organization = _cut(item.organization, 200)
         key = entry_key(item.kind, title, organization)
         entry = _find_entry(session, profile.id, key)
         if entry is None:
@@ -126,12 +149,12 @@ def add_suggestions(
                 kind=item.kind,
                 title=title,
                 organization=organization,
-                location=(_blank_to_none(item.location) or "")[:120] or None,
-                dates_text=(_blank_to_none(item.dates_text) or "")[:80] or None,
-                url=item.url,
+                location=_cut(item.location, 120),
+                dates_text=_cut(item.dates_text, 80),
+                url=_http_url(item.url),
                 technologies=_entry_technologies(item),
                 source=item.source,
-                source_ref=item.source_ref,
+                source_ref=_cut(item.source_ref, 2048),
                 status=FactStatus.SUGGESTED,
                 edited=False,
                 sort_order=_next_order(session, FactEntry, FactEntry.profile_id, profile.id),
@@ -160,7 +183,7 @@ def add_suggestions(
                     text=text,
                     technologies=_statement_technologies(text),
                     source=item.source,
-                    source_ref=item.source_ref,
+                    source_ref=_cut(item.source_ref, 2048),
                     source_excerpt=excerpt[:500] if excerpt else None,
                     status=FactStatus.SUGGESTED,
                     edited=False,
@@ -219,12 +242,8 @@ def update_entry(session: Session, entry: FactEntry, data: EntryUpdate) -> FactE
     organization = (
         _blank_to_none(changes["organization"]) if "organization" in changes else entry.organization
     )
-    key = entry_key(kind, title, organization)
-    if key != entry.key:
-        other = _find_entry(session, entry.profile_id, key)
-        if other is not None and other.id != entry.id:
-            raise FactError("Another entry with the same kind, title and organization exists.")
-    entry.kind, entry.title, entry.organization, entry.key = kind, title, organization, key
+    # The key stays as first created: it is the identity used to dedupe re-imports.
+    entry.kind, entry.title, entry.organization = kind, title, organization
     if "location" in changes:
         entry.location = _blank_to_none(changes["location"])
     if "dates_text" in changes:
@@ -273,11 +292,7 @@ def update_statement(
         text = clean_text(changes["text"])
         if not text:
             raise FactError("The statement is empty.")
-        key = statement_key(text)
-        other = _find_statement(session, statement.entry_id, key)
-        if other is not None and other.id != statement.id:
-            raise FactError("Another statement of this entry has the same text.")
-        statement.text, statement.key = text, key
+        statement.text = text
         if changes.get("technologies") is None:
             statement.technologies = _statement_technologies(text)
     if changes.get("technologies") is not None:
