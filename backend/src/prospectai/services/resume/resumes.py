@@ -49,6 +49,7 @@ from prospectai.services.resume.facts import approved_skills, approved_statement
 from prospectai.services.resume.latex import fill_template, render_blocks
 from prospectai.services.resume.postings import PostingError, confirm_open, recheck_posting
 from prospectai.services.resume.requirements import detect_language, extract_requirements
+from prospectai.services.resume.review import STALE_MESSAGE, blocks_approval
 from prospectai.services.resume.selection import select_facts
 from prospectai.services.resume.template import check_template, read_main, template_info
 from prospectai.services.resume.writer import ResumeError, _blocks, resume_task
@@ -65,8 +66,6 @@ __all__ = [
     "start_resume",
     "update_resume",
 ]
-
-STALE_MESSAGE = "The résumé changed after this run started."
 
 
 class ResumeNotFoundError(ResumeError):
@@ -350,11 +349,6 @@ def import_writer_result(
 # --- approve, build, discard ----------------------------------------------------------------
 
 
-def _has_unsupported(resume: Resume) -> bool:
-    verdicts = (resume.review or {}).get("verdicts") or []
-    return any(item.get("verdict") == "unsupported" for item in verdicts)
-
-
 def approve_resume(session: Session, resume: Resume) -> Resume:
     _editable(resume)
     if resume.status != ResumeStatus.DRAFT:
@@ -368,7 +362,7 @@ def approve_resume(session: Session, resume: Resume) -> Resume:
         and snapshot.confirmed_open_at is None
     ):
         raise ResumeError("Confirm that the posting is still open before you approve.")
-    if _has_unsupported(resume):
+    if blocks_approval(resume):
         raise ResumeError("The review found unsupported claims. Fix or remove them first.")
     resume.status = ResumeStatus.APPROVED
     session.commit()

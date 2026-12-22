@@ -20,6 +20,10 @@ RESUME_TASK_FORMAT = "prospectai.resume_task.v1"
 RESUME_RESULT_FORMAT = "prospectai.resume_result.v1"
 RESUME_TASK_SCHEMA_FILE = "schemas/resume_task.v1.schema.json"
 RESUME_RESULT_SCHEMA_FILE = "schemas/resume_result.v1.schema.json"
+REVIEW_TASK_FORMAT = "prospectai.resume_review_task.v1"
+REVIEW_RESULT_FORMAT = "prospectai.resume_review_result.v1"
+REVIEW_TASK_SCHEMA_FILE = "schemas/resume_review_task.v1.schema.json"
+REVIEW_RESULT_SCHEMA_FILE = "schemas/resume_review_result.v1.schema.json"
 
 # --- task (sent to Claude) ------------------------------------------------------------------
 
@@ -134,6 +138,60 @@ class ResumeResult(BaseModel):
     entries: list[ResultEntry] = []
     skills: list[str] = []
     coverage: list[CoverageRow] = []
+
+
+# --- review task and result -----------------------------------------------------------------
+
+
+class ReviewFact(BaseModel):
+    id: str
+    text: str
+
+
+class ReviewBullet(BaseModel):
+    id: str
+    text: str
+    facts: list[ReviewFact]
+
+
+class ReviewTaskOutput(BaseModel):
+    result_file: str
+    result_format: str = REVIEW_RESULT_FORMAT
+    schema_file: str = REVIEW_RESULT_SCHEMA_FILE
+
+
+class ReviewTask(BaseModel):
+    """Only the bullets and the text of the facts each one cites: nothing else."""
+
+    format: Literal["prospectai.resume_review_task.v1"] = REVIEW_TASK_FORMAT
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    created_at: datetime
+    agent: Literal["resume_reviewer"] = "resume_reviewer"
+    demo: bool = False
+    resume_id: int
+    # The résumé's content_version when the task was made: a later edit makes the run stale.
+    content_version: int
+    bullets: list[ReviewBullet]
+    rules: list[str]
+    # Bullet id (B1) to [entry id, bullet index]. Kept in the task file, never in the prompt.
+    bullet_map: dict[str, list[int]]
+    output: ReviewTaskOutput
+
+
+class ReviewVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bullet: str
+    verdict: Literal["supported", "overstated", "unsupported"]
+    reason: Annotated[str, StringConstraints(max_length=300)]
+
+
+class ReviewResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["prospectai.resume_review_result.v1"]
+    task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
+    verdicts: list[ReviewVerdict]
 
 
 # --- stored content -------------------------------------------------------------------------

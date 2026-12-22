@@ -217,3 +217,44 @@ def test_errors(resume_ready, client: TestClient, fake_web: FakeWeb) -> None:
 @pytest.mark.parametrize("path", ["/api/resumes", "/api/resumes/1"])
 def test_header_required(client: TestClient, path: str) -> None:
     assert client.get(path, headers=NO_HEADER).status_code == 403
+
+
+def test_review_endpoint(resume_ready, client: TestClient) -> None:
+    resume_id = resume_ready.id
+    assert (
+        client.post(f"/api/resumes/{resume_id}/review", json={"mode": "manual"}).status_code == 409
+    )
+    assert (
+        client.post(f"/api/resumes/{resume_id}/review", json={"mode": "bogus"}).status_code == 422
+    )
+    assert client.post("/api/resumes/999999/review", json={"mode": "manual"}).status_code == 404
+    wrote = client.post(f"/api/resumes/{resume_id}/write", json={"mode": "manual"}).json()
+    task_id = client.get(f"/api/research/runs/{wrote['run_id']}").json()["task_id"]
+    imported = client.post(
+        f"/api/research/runs/{wrote['run_id']}/import", json={"content": writer_result(task_id)}
+    )
+    assert imported.status_code == 200, imported.text
+
+    review = client.post(f"/api/resumes/{resume_id}/review", json={"mode": "manual"})
+    assert review.status_code == 201
+    run_id = review.json()["run_id"]
+    info = client.get(f"/api/research/runs/{run_id}").json()
+    assert info["resume_id"] == resume_id and info["agent"] == "resume_reviewer"
+    assert (
+        client.post(f"/api/resumes/{resume_id}/review", json={"mode": "manual"}).status_code == 409
+    )
+    result = json.dumps(
+        {
+            "format": "prospectai.resume_review_result.v1",
+            "task_id": info["task_id"],
+            "verdicts": [{"bullet": "B1", "verdict": "unsupported", "reason": "No such fact."}],
+        }
+    )
+    done = client.post(f"/api/research/runs/{run_id}/import", json={"content": result})
+    assert done.status_code == 200, done.text
+    body = client.get(f"/api/resumes/{resume_id}").json()
+    assert body["review"]["verdicts"][0]["verdict"] == "unsupported"
+    patched = client.patch(f"/api/resumes/{resume_id}", json={"confirm_open": True})
+    assert patched.status_code == 200
+    blocked = client.post(f"/api/resumes/{resume_id}/approve")
+    assert blocked.status_code == 409 and "unsupported" in blocked.json()["detail"]

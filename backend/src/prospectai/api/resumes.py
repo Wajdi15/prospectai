@@ -28,6 +28,7 @@ from prospectai.services.resume import resumes as service
 from prospectai.services.resume import template as tpl
 from prospectai.services.resume.build import find_engine
 from prospectai.services.resume.postings import PostingError
+from prospectai.services.resume.review import create_review_run
 from prospectai.services.resume.writer import create_writer_run
 
 router = APIRouter(prefix="/api/resume", tags=["resume"])
@@ -317,6 +318,20 @@ def write_resume(
     try:
         resume = service.get_resume(session, resume_id)
         run = create_writer_run(session, paths, resume, ResearchMode(body.mode))
+    except (service.ResumeError, tpl.TemplateError) as exc:
+        session.rollback()
+        raise _error(exc) from exc
+    return {"run_id": run.id}
+
+
+@resumes_router.post("/resumes/{resume_id}/review", status_code=status.HTTP_201_CREATED)
+def review_resume(
+    resume_id: int, body: ResumeRunCreate, session: SessionDep, paths: PathsDep
+) -> dict[str, int]:
+    """Create a Résumé Reviewer run. The verdicts appear when its result is imported."""
+    try:
+        resume = service.get_resume(session, resume_id)
+        run = create_review_run(session, paths, resume, ResearchMode(body.mode))
     except (service.ResumeError, tpl.TemplateError) as exc:
         session.rollback()
         raise _error(exc) from exc

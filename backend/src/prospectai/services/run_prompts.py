@@ -8,6 +8,7 @@ from prospectai.db.enums import ResearchAgent, ResearchMode
 from prospectai.db.models import ResearchRun
 from prospectai.services.draft_tasks import DraftTaskError, draft_task, render_draft_prompt
 from prospectai.services.research_tasks import TaskError, render_prompt, run_task
+from prospectai.services.resume.review import render_review_prompt, review_task
 from prospectai.services.resume.writer import ResumeError, render_resume_prompt, resume_task
 
 
@@ -31,6 +32,13 @@ def prompt_for_run(run: ResearchRun, mode: ResearchMode) -> RunPrompt:
             writing = resume_task(run)
             return RunPrompt(
                 render_resume_prompt(writing, mode), writing.task_id, writing.output.result_file
+            )
+        if run.agent == ResearchAgent.RESUME_REVIEWER:
+            reviewing = review_task(run)
+            return RunPrompt(
+                render_review_prompt(reviewing, mode),
+                reviewing.task_id,
+                reviewing.output.result_file,
             )
         research = run_task(run)
     except (TaskError, DraftTaskError, ResumeError) as exc:

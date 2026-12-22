@@ -40,7 +40,7 @@ from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftResult
 from prospectai.schemas.research import ResearchResultDocument
-from prospectai.schemas.resume import ResumeResult
+from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
 from prospectai.services.preferences import ResearchPreferences, load_preferences
 from prospectai.services.research_import import (
@@ -121,6 +121,7 @@ TOOLLESS_AGENTS = frozenset(
 RESULT_MODELS: dict[ResearchAgent, type[BaseModel]] = {
     ResearchAgent.EMAIL_WRITER: DraftResult,
     ResearchAgent.RESUME_WRITER: ResumeResult,
+    ResearchAgent.RESUME_REVIEWER: ReviewResult,
 }
 
 
