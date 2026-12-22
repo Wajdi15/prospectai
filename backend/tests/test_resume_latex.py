@@ -31,7 +31,30 @@ def test_only_http_urls():
     assert safe_url("file:///c:/x") is None
     assert safe_url("javascript:x") is None
     assert safe_url("https://") is None
-    assert safe_url("https://example.com/a%20b#c") == r"https://example.com/a\%20b\#c"
+
+
+def test_unsafe_urls_are_refused():
+    for url in (
+        "https://example.com/}\\input{x}",
+        "https://example.com/{",
+        "https://example.com/\\}",
+        "https://example.com/a b",
+        "https://example.com/\u00e9",
+        "https://example.com/a^b",
+        "https://example.com/a`b",
+    ):
+        assert safe_url(url) is None, url
+
+
+def test_accepted_urls_cannot_leave_url_argument():
+    out = safe_url("https://example.com/a%20b#top")
+    assert out == r"https://example.com/a\%20b\#top"
+    wrapped = "\\url{" + out + "}"
+    assert wrapped.count("{") == 1 and wrapped.count("}") == 1
+
+
+def test_line_separators_become_spaces():
+    assert escape("a\u2028b\u2029c") == "a b c"
 
 
 TEX = "head\n% prospectai:begin summary\nold\n% prospectai:end summary\ntail\n"

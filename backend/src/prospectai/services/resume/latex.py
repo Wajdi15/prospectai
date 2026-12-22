@@ -39,7 +39,7 @@ _ENTRY_BLOCKS = ("experience", "projects", "education")
 def _clean(text: str) -> str:
     out: list[str] = []
     for char in text:
-        if char in "\n\r\t":
+        if char in "\n\r\t\u2028\u2029":
             out.append(" ")
         elif unicodedata.category(char) == "Cc":
             continue
@@ -55,8 +55,13 @@ def escape(text: str) -> str:
     return text.replace(_BACKSLASH, r"\textbackslash{}")
 
 
+_URL_FORBIDDEN = set('{}\\^`|"<>')
+
+
 def safe_url(url: str) -> str | None:
-    url = _clean(url).strip()
+    """Return the URL ready for ``\\url{}``, or None if it is not a plain http(s) URL."""
+    if any(ord(c) < 33 or ord(c) > 126 or c in _URL_FORBIDDEN for c in url):
+        return None
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -64,7 +69,7 @@ def safe_url(url: str) -> str | None:
         return None
     if parts.scheme not in ("http", "https") or not host:
         return None
-    return url.replace("\\", r"\\").replace("%", r"\%").replace("#", r"\#")
+    return url.replace("%", r"\%").replace("#", r"\#")
 
 
 def _title(block: str, titles: dict[str, str]) -> str:
