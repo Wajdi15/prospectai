@@ -104,3 +104,66 @@ def test_other_headings_end_the_section():
     text = "Experience\nEngineer at Example Labs 2020 – 2022\n- One\nSkills\n- Python\n"
     entries = split_cv(text)
     assert [s.text for s in entries[0].statements] == ["One"]
+
+
+def test_location_line_under_an_entry_is_its_location():
+    text = (
+        "Experience\nEngineer at Example Labs 2020 – 2022\nBerlin, Germany\n- One\n"
+        "QA at Sample GmbH 2018 – 2020\n- Two\n"
+    )
+    first, second = split_cv(text)
+    assert first.location == "Berlin, Germany"
+    assert [s.text for s in first.statements] == ["One"]
+    assert second.title == "QA"
+    assert [s.text for s in second.statements] == ["Two"]
+
+
+def test_wrapped_bullet_with_short_tail_is_one_statement():
+    text = (
+        "Experience\nEngineer at Example Labs 2020 – 2022\n"
+        "- Reduced deploy time by 80% across\nthree teams\n- Two\n"
+        "QA at Sample GmbH 2018 – 2020\n- Three\n"
+    )
+    first, second = split_cv(text)
+    assert [s.text for s in first.statements] == [
+        "Reduced deploy time by 80% across three teams",
+        "Two",
+    ]
+    assert first.statements[0].source_excerpt == "- Reduced deploy time by 80% across three teams"
+    assert [s.text for s in second.statements] == ["Three"]
+
+
+def test_title_line_followed_by_date_only_line():
+    text = "Experience\nEngineer at Example Labs\n2020 – 2022\n- One\n"
+    (entry,) = split_cv(text)
+    assert (entry.title, entry.organization) == ("Engineer", "Example Labs")
+    assert entry.dates_text == "2020 – 2022"
+    assert entry.source_ref == "Engineer at Example Labs 2020 – 2022"
+    assert [s.text for s in entry.statements] == ["One"]
+
+
+def test_date_only_line_without_title_is_ignored():
+    assert split_cv("Experience\n2020 – 2022\n- One\n") == []
+
+
+def test_unknown_short_line_does_not_drop_later_entries():
+    text = (
+        "Experience\nEngineer at Example Labs 2020 – 2022\nRemote\n- One\n"
+        "Open source work\nQA at Sample GmbH 2018 – 2020\n- Two\n"
+    )
+    entries = split_cv(text)
+    assert [e.title for e in entries] == ["Engineer", "QA"]
+    assert [s.text for e in entries for s in e.statements] == ["One Open source work", "Two"]
+
+
+def test_skills_heading_ends_the_section():
+    text = "Experience\nEngineer at Example Labs 2020 – 2022\n- One\nSkills\nPython\n- FastAPI\n"
+    (entry,) = split_cv(text)
+    assert [s.text for s in entry.statements] == ["One"]
+
+
+def test_decomposed_heading_still_matches():
+    text = "Expe\u0301rience professionnelle\nDéveloppeur @ Exemple SARL 2020 – 2022\n- Un\n"
+    (entry,) = split_cv(text)
+    assert entry.kind == FactKind.JOB
+    assert entry.statements[0].text == "Un"

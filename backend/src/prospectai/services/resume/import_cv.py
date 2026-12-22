@@ -8,6 +8,7 @@ nothing in it is executed or followed, and contact lines are dropped before anyt
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from prospectai.db.enums import FactKind, FactSource
 from prospectai.logging_setup import redact
@@ -28,7 +29,36 @@ HEADINGS: dict[FactKind, tuple[str, ...]] = {
     FactKind.CERTIFICATION: ("certifications", "zertifikate"),
 }
 
+OTHER_HEADINGS: tuple[str, ...] = (
+    "skills",
+    "technical skills",
+    "languages",
+    "interests",
+    "summary",
+    "profile",
+    "contact",
+    "references",
+    "hobbies",
+    "awards",
+    "publications",
+    "volunteering",
+    "compétences",
+    "langues",
+    "centres d'intérêt",
+    "centres d’intérêt",
+    "loisirs",
+    "résumé",
+    "kenntnisse",
+    "fähigkeiten",
+    "sprachen",
+    "interessen",
+    "kontakt",
+    "hobbys",
+)
+
 _HEADING_LOOKUP = {name: kind for kind, names in HEADINGS.items() for name in names}
+_OTHER_HEADING_LOOKUP = frozenset(OTHER_HEADINGS)
+_MAX_LOCATION_CHARS = 120
 
 _MONTH = (
     r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|janv|févr|fevr|avr|mai|juin|juil"
@@ -46,8 +76,6 @@ DATE_RANGE = re.compile(
 
 _BULLET = re.compile(r"^(?:[•\-–*▪●◦➢\uf0b7]|o(?=\s)|\d+\.(?=\s))\s*")
 _SEPARATORS = (" at ", " @ ", " | ", " – ", " - ")
-_MAX_HEADING_CHARS = 40
-_MAX_HEADING_WORDS = 4
 
 
 def _is_contact_line(line: str) -> bool:
@@ -56,15 +84,8 @@ def _is_contact_line(line: str) -> bool:
         redact(line) != line
         or "linkedin.com" in lowered
         or "github.com/" in lowered
+        or "www." in lowered
         or "http" in lowered
-    )
-
-
-def _other_heading(line: str) -> bool:
-    return (
-        len(line) <= _MAX_HEADING_CHARS
-        and len(line.split()) <= _MAX_HEADING_WORDS
-        and not line.endswith(".")
     )
 
 
@@ -82,48 +103,75 @@ def split_cv(text: str) -> list[SuggestedEntry]:
     entries: list[SuggestedEntry] = []
     kind: FactKind | None = None
     current: SuggestedEntry | None = None
+    pending: str | None = None
 
-    for raw in text.splitlines():
+    def flush_pending() -> None:
+        """A held line is the entry's location or the tail of the previous bullet."""
+        nonlocal pending
+        line, pending = pending, None
+        if line is None or current is None:
+            return
+        if not current.statements and current.location is None:
+            if len(line) <= _MAX_LOCATION_CHARS:
+                current.location = line
+            return
+        if current.statements:
+            last = current.statements[-1]
+            last.text = f"{last.text} {line}"
+            last.source_excerpt = f"{last.source_excerpt} {line}"
+
+    def start_entry(header: str, match: re.Match[str], source_ref: str) -> bool:
+        nonlocal current
+        title, organization = _split_title(header.replace(match.group(0), " ", 1))
+        if not title or kind is None:
+            return False
+        current = SuggestedEntry(
+            kind=kind,
+            title=title,
+            source=FactSource.CV,
+            source_ref=source_ref,
+            organization=organization,
+            dates_text=match.group(0),
+        )
+        entries.append(current)
+        return True
+
+    for raw in unicodedata.normalize("NFC", text).splitlines():
         line = raw.strip()
         if not line or _is_contact_line(line):
             continue
 
-        heading = _HEADING_LOOKUP.get(line.rstrip(":").strip().casefold())
-        if heading is not None:
-            kind, current = heading, None
+        name = line.rstrip(":").strip().casefold()
+        if name in _HEADING_LOOKUP or name in _OTHER_HEADING_LOOKUP:
+            flush_pending()
+            kind, current = _HEADING_LOOKUP.get(name), None
             continue
 
         bullet = _BULLET.match(line)
         if bullet:
+            flush_pending()
             statement = line[bullet.end() :].strip()
             if current is not None and statement:
                 current.statements.append(SuggestedStatement(statement, line))
             continue
 
         match = DATE_RANGE.search(line)
-        if match and kind is not None:
-            title, organization = _split_title(line[: match.start()] + " " + line[match.end() :])
-            if title:
-                current = SuggestedEntry(
-                    kind=kind,
-                    title=title,
-                    source=FactSource.CV,
-                    source_ref=line,
-                    organization=organization,
-                    dates_text=match.group(0),
-                )
-                entries.append(current)
+        if match:
+            date_only = not line.replace(match.group(0), " ", 1).strip(" \t-–|@,;()")
+            if date_only and pending is not None and kind is not None:
+                header, pending = pending, None
+                if not start_entry(header, match, f"{header} {line}"):
+                    current = None
+            elif date_only:
+                flush_pending()
             else:
-                current = None
+                flush_pending()
+                if not start_entry(line, match, line):
+                    current = None
             continue
 
-        if _other_heading(line):
-            kind, current = None, None
-            continue
-
-        if current is not None and current.statements:
-            previous = current.statements[-1]
-            if not previous.text.endswith("."):
-                previous.text = f"{previous.text} {line}"
-                previous.source_excerpt = f"{previous.source_excerpt}\n{line}"
+        flush_pending()
+        if kind is not None:
+            pending = line
+    flush_pending()
     return entries
