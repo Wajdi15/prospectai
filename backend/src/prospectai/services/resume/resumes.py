@@ -450,6 +450,9 @@ def _refuse_problems(session: Session, resume: Resume, review: ContentReview, ve
         raise ResumeError(f"Fix these before you {verb}: " + " ".join(review.problems))
 
 
+BUILD_CHANGED_MESSAGE = "The résumé changed while it was being built. Build it again."
+
+
 def _refuse_open_run(session: Session, resume: Resume, verb: str) -> None:
     waiting = open_run(session, resume)
     if waiting is not None:
@@ -545,31 +548,55 @@ def build_resume(
     filled = render_blocks(content, facts.entries, resume.language, titles, checked.blocks)
     tex = fill_template(read_main(paths), filled)
 
-    result = build.compile_tex(paths, tex, prefs, runner=runner)
-    build.write_output(paths, resume.id, result)
-    no_engine = not result.ok and result.message == build.NO_ENGINE_MESSAGE
-    if not no_engine and not result.ok:
-        return not_built([result.message])
-    if result.ok and (result.pages or 0) > prefs.page_limit:
-        return not_built([f"The résumé has {result.pages} pages; the limit is {prefs.page_limit}."])
-    _set_build_flags(resume, [], content_flags)
-    newly_prepared = resume.status != ResumeStatus.PREPARED
-    resume.status = ResumeStatus.PREPARED
-    resume.tex_sha256 = sha256_text(tex)
-    resume.pdf_pages = result.pages
-    resume.prepared_at = utcnow()
-    if newly_prepared:
-        prospect = session.get(Prospect, resume.prospect_id)
-        session.add(
-            Activity(
-                prospect_id=resume.prospect_id,
-                campaign_id=prospect.campaign_id if prospect else None,
-                resume_id=resume.id,
-                kind=ActivityKind.RESUME_PREPARED,
-                description=f"Version {resume.version}, {resume.language.value.upper()}",
-            )
-        )
+    # The engine can run for a minute. Hold no write lock meanwhile, and afterwards store the
+    # outcome only if nobody edited, approved or discarded the résumé in the meantime.
+    seen = (resume.id, resume.content_version, resume.status)
+    version, language = resume.version, resume.language
     session.commit()
+    result = build.compile_tex(paths, tex, prefs, runner=runner)
+
+    no_engine = not result.ok and result.message == build.NO_ENGINE_MESSAGE
+    problems: list[str] = []
+    if not no_engine and not result.ok:
+        problems = [result.message]
+    elif result.ok and (result.pages or 0) > prefs.page_limit:
+        problems = [f"The résumé has {result.pages} pages; the limit is {prefs.page_limit}."]
+    flags = [*content_flags, *({"kind": "build", "message": text} for text in problems)]
+    if problems:
+        values: dict[str, Any] = {"status": ResumeStatus.APPROVED, "prepared_at": None}
+        values |= {"tex_sha256": None, "pdf_pages": None}
+    else:
+        values = {"status": ResumeStatus.PREPARED, "prepared_at": utcnow()}
+        values |= {"tex_sha256": sha256_text(tex), "pdf_pages": result.pages}
+    stored = session.execute(
+        sa.update(Resume)
+        .where(Resume.id == seen[0], Resume.content_version == seen[1], Resume.status == seen[2])
+        .values(flags=flags, **values)
+        .execution_options(synchronize_session=False)
+    )
+    if stored.rowcount != 1:
+        session.rollback()
+        session.refresh(resume)
+        raise ResumeError(BUILD_CHANGED_MESSAGE)
+    try:
+        # The row stays locked until the commit, so the files match what is stored.
+        build.write_output(paths, seen[0], result)
+        if not problems and seen[2] != ResumeStatus.PREPARED:
+            prospect = session.get(Prospect, resume.prospect_id)
+            session.add(
+                Activity(
+                    prospect_id=resume.prospect_id,
+                    campaign_id=prospect.campaign_id if prospect else None,
+                    resume_id=seen[0],
+                    kind=ActivityKind.RESUME_PREPARED,
+                    description=f"Version {version}, {language.value.upper()}",
+                )
+            )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    session.refresh(resume)
     return resume
 
 

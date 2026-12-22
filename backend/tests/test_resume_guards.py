@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from prospectai.db.enums import (
+    ActivityKind,
     FactKind,
     FactSource,
     FactStatus,
@@ -15,7 +16,7 @@ from prospectai.db.enums import (
     ResearchRunStatus,
     ResumeStatus,
 )
-from prospectai.db.models import FactEntry, FactStatement, Resume
+from prospectai.db.models import Activity, FactEntry, FactStatement, Resume
 from prospectai.schemas.resume import ResumeContent, ResumeSelection, ResumeUpdate
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.resume import build
@@ -322,3 +323,47 @@ def test_build_refuses_while_the_review_blocks_approval(
     with pytest.raises(ResumeError, match="unsupported"):
         build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
     assert runner.engine_calls == [] and resume_ready.status == ResumeStatus.APPROVED
+
+
+# --- I3: a build never marks newer content prepared ---------------------------------------------
+
+
+class EditingRunner(FakeRunner):
+    """A fake engine during whose run another tab edits the résumé."""
+
+    def __init__(self, factory, resume_id: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.factory, self.resume_id, self.edited = factory, resume_id, False
+
+    def __call__(self, args, **kwargs):
+        if args[-1] != "--version" and not self.edited:
+            self.edited = True
+            with self.factory() as other:
+                resume = other.get(Resume, self.resume_id)
+                update_resume(other, resume, ResumeUpdate(language="de"))
+        return super().__call__(args, **kwargs)
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+def test_build_does_not_overwrite_an_edit_made_while_compiling(
+    resume_ready, onboarded: TestClient, session: Session, app_paths, monkeypatch, pages: int
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    approve_resume(session, resume_ready)
+    version = resume_ready.content_version
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    factory = onboarded.app.state.session_factory  # type: ignore[attr-defined]
+    runner = EditingRunner(factory, resume_ready.id, pages=pages)
+
+    with pytest.raises(ResumeError, match=r"changed while it was being built\. Build it again\."):
+        build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
+    session.expire_all()
+    stored = session.get(Resume, resume_ready.id)
+    assert runner.edited
+    assert stored.status == ResumeStatus.DRAFT and stored.content_version == version + 1
+    assert stored.language == "de" and stored.tex_sha256 is None and stored.prepared_at is None
+    assert not [flag for flag in stored.flags if flag["kind"] == "build"]
+    prepared = session.query(Activity).filter_by(kind=ActivityKind.RESUME_PREPARED).all()
+    assert prepared == []
+    assert not (app_paths.resume_output_dir / str(resume_ready.id) / "resume.pdf").exists()
