@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from prospectai.db.models import FactStatement
+from prospectai.schemas.resume import (
+    ContentBullet,
+    ContentEntry,
+    ResumeContent,
+    ResumeResult,
+    ResumeTask,
+    ResumeTaskOutput,
+    TaskEntry,
+    TaskFact,
+    TaskLimits,
+    TaskPosting,
+    TaskRequirement,
+)
+from prospectai.services.resume.checks import check_result, edit_flags, numbers_in, to_content
+
+TASK_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+
+def make_task(blocks: list[str] | None = None) -> ResumeTask:
+    return ResumeTask(
+        task_id=TASK_ID,
+        created_at=datetime(2026, 12, 22, tzinfo=UTC),
+        resume_id=1,
+        content_version=1,
+        language="en",
+        blocks=blocks or ["summary", "experience", "projects", "skills", "education"],
+        limits=TaskLimits(),
+        posting=TaskPosting(title="Backend Engineer", excerpt="Python services."),
+        requirements=[
+            TaskRequirement(id="R1", kind="skill", text="Python"),
+            TaskRequirement(id="R2", kind="skill", text="Kubernetes"),
+        ],
+        entries=[
+            TaskEntry(id="E1", kind="job", title="Engineer", dates="2019 - 2021"),
+            TaskEntry(id="E2", kind="project", title="Tool", dates=None),
+            TaskEntry(id="E3", kind="education", title="BSc"),
+        ],
+        facts=[
+            TaskFact(
+                id="F1",
+                entry="E1",
+                text="Reduced latency by 40% across 1,000 requests with Python.",
+                technologies=["Python"],
+            ),
+            TaskFact(id="F2", entry="E1", text="Led a team of 5 people.", technologies=[]),
+            TaskFact(id="F3", entry="E2", text="Built a CLI in Rust.", technologies=["Rust"]),
+        ],
+        skills=["Python"],
+        rules=[],
+        id_map={"R1": 11, "R2": 12, "E1": 21, "E2": 22, "E3": 23, "F1": 31, "F2": 32, "F3": 33},
+        output=ResumeTaskOutput(result_file="result.json"),
+    )
+
+
+def make_result(**changes) -> ResumeResult:
+    data = {
+        "format": "prospectai.resume_result.v1",
+        "task_id": TASK_ID,
+        "status": "ok",
+        "summary": {"text": "Engineer who led 5 people.", "facts": ["F2"]},
+        "entries": [
+            {
+                "entry": "E1",
+                "bullets": [
+                    {"text": "Cut latency by 40% over 1000 requests in Python.", "facts": ["F1"]},
+                    {"text": "Led a team of 5 from 2019.", "facts": ["F2"]},
+                ],
+            },
+            {"entry": "E2", "bullets": [{"text": "Built a Rust CLI.", "facts": ["F3"]}]},
+        ],
+        "skills": ["Python", "rust"],
+        "coverage": [
+            {"requirement": "R1", "facts": ["F1"], "status": "covered"},
+            {"requirement": "R2", "facts": [], "status": "gap"},
+        ],
+    }
+    data.update(changes)
+    return ResumeResult.model_validate(data)
+
+
+def check(result: ResumeResult, task: ResumeTask | None = None) -> list[str]:
+    return check_result(result, task or make_task(), {"Python"})
+
+
+def bullet_result(text: str, facts: list[str] | None = None, entry: str = "E1") -> ResumeResult:
+    return make_result(
+        summary=None,
+        entries=[
+            {
+                "entry": entry,
+                "bullets": [{"text": text, "facts": ["F1"] if facts is None else facts}],
+            }
+        ],
+        skills=[],
+        coverage=[],
+    )
+
+
+def has(reasons: list[str], word: str) -> bool:
+    return any(word in reason for reason in reasons)
+
+
+def test_valid_result_passes() -> None:
+    assert check(make_result()) == []
+
+
+def test_valid_french_and_german_results_pass() -> None:
+    task = make_task()
+    task.facts[0].text = "Latence réduite de 40 % sur 1 000 requêtes avec Python (3,5 s)."
+    task.facts[1].text = "Leitete 1.000 Anfragen mit Python."
+    fr = bullet_result("Latence réduite de 40% sur 1000 requêtes, 3.5 s, avec Python.")
+    de = bullet_result("Leitete 1000 Anfragen mit Python.", ["F2"])
+    assert check(fr, task) == []
+    assert check(de, task) == []
+
+
+def test_schema_failure_is_a_validation_error() -> None:
+    with pytest.raises(ValidationError):
+        make_result(surprise="field")
+
+
+def test_other_task_id() -> None:
+    reasons = check(make_result(task_id="b1b2c3d4e5f60718293a4b5c6d7e8f90"))
+    assert has(reasons, "different task")
+
+
+def test_declined_result_only_checks_task_id() -> None:
+    declined = ResumeResult.model_validate(
+        {
+            "format": "prospectai.resume_result.v1",
+            "task_id": TASK_ID,
+            "status": "declined",
+            "decline_reason": "Nothing fits.",
+        }
+    )
+    assert check(declined) == []
+
+
+def test_unknown_ids() -> None:
+    assert has(check(bullet_result("Did things.", ["F9"])), "unknown fact F9")
+    assert has(check(bullet_result("Did things.", entry="E9")), "unknown entry E9")
+    summary = make_result(summary={"text": "Hi.", "facts": ["F8"]})
+    assert has(check(summary), "unknown fact F8")
+    cover = make_result(coverage=[{"requirement": "R7", "facts": ["F7"], "status": "partial"}])
+    reasons = check(cover)
+    assert has(reasons, "unknown requirement R7") and has(reasons, "unknown fact F7")
+
+
+def test_entry_not_in_blocks() -> None:
+    task = make_task(["summary", "projects", "skills"])
+    assert has(check(bullet_result("Cut latency by 40% in Python."), task), "not in the template")
+
+
+def test_summary_and_skills_need_their_blocks() -> None:
+    task = make_task(["experience", "projects"])
+    reasons = check(make_result(), task)
+    assert has(reasons, "no summary block") and has(reasons, "no skills block")
+
+
+def test_entry_twice() -> None:
+    result = make_result(
+        entries=[
+            {"entry": "E1", "bullets": [{"text": "Led 5 people.", "facts": ["F2"]}]},
+            {"entry": "E1", "bullets": [{"text": "Led 5 people.", "facts": ["F2"]}]},
+        ]
+    )
+    assert has(check(result), "more than once")
+
+
+def test_uncited_bullet_and_summary() -> None:
+    assert has(check(bullet_result("Did things.", [])), "cites no fact")
+    assert has(
+        check(make_result(summary={"text": "Hi.", "facts": []})), "The summary cites no fact"
+    )
+
+
+def test_fact_of_another_entry() -> None:
+    assert has(check(bullet_result("Built a CLI.", ["F3"])), "another entry")
+
+
+def test_invented_number() -> None:
+    assert has(check(bullet_result("Cut latency by 45% in Python.")), "number 45%")
+    assert has(check(make_result(summary={"text": "Led 6 people.", "facts": ["F2"]})), "number 6")
+
+
+def test_summary_numbers_do_not_include_dates() -> None:
+    summary = make_result(summary={"text": "Led 5 people since 2019.", "facts": ["F2"]})
+    assert has(check(summary), "number 2019")
+
+
+def test_years_from_entry_dates_are_allowed() -> None:
+    assert check(bullet_result("Led 5 people from 2019 to 2021.", ["F2"])) == []
+    assert has(check(bullet_result("Led 5 people in 2018.", ["F2"])), "number 2018")
+
+
+def test_invented_technology() -> None:
+    assert has(check(bullet_result("Cut latency with Python and Kubernetes.")), "kubernetes")
+    summary = make_result(summary={"text": "Led 5 people in Go.", "facts": ["F2"]})
+    assert has(check(summary), "names go")
+
+
+def test_technology_of_fact_technologies_is_allowed() -> None:
+    task = make_task()
+    task.facts[1].technologies = ["Go"]
+    assert check(bullet_result("Led 5 people in Go.", ["F2"]), task) == []
+
+
+def test_skill_not_approved() -> None:
+    assert has(check(make_result(skills=["Python", "Haskell"])), "Skill 'Haskell'")
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("Email alex@example.com about Python.", "email"),
+        ("Call +44 20 7946 0123 about Python.", "phone"),
+        ("See https://example.com for Python.", "URL"),
+        ("See www.example.com for Python.", "URL"),
+        ("Cut latency [metric] in Python.", "placeholder"),
+        ("Cut latency {{metric}} in Python.", "placeholder"),
+        ("Cut latency <metric> in Python.", "placeholder"),
+        ("TODO cut latency in Python.", "placeholder"),
+        ("xxx cut latency in Python.", "placeholder"),
+        ("Lorem ipsum in Python.", "placeholder"),
+        ("Cut latency\\n in Python.", "backslash"),
+    ],
+)
+def test_forbidden_content(text: str, word: str) -> None:
+    assert has(check(bullet_result(text)), word)
+
+
+def test_forbidden_content_in_summary_and_skills() -> None:
+    assert has(
+        check(make_result(summary={"text": "Mail alex@example.com", "facts": ["F2"]})), "email"
+    )
+    task = make_task()
+    task.facts[0].technologies = ["https://example.com"]
+    assert has(check(make_result(skills=["https://example.com"]), task), "URL")
+
+
+def test_limits() -> None:
+    long_bullet = "Led 5 people. " * 20
+    assert has(check(bullet_result(long_bullet, ["F2"])), "220 characters")
+    seven = make_result(
+        entries=[
+            {"entry": "E1", "bullets": [{"text": "Led 5 people.", "facts": ["F2"]}] * 7},
+        ]
+    )
+    assert has(check(seven), "more than 6 bullets")
+    long_summary = make_result(summary={"text": "Led 5 people. " * 40, "facts": ["F2"]})
+    assert has(check(long_summary), "400 characters")
+    task = make_task()
+    task.skills = []
+    many = [f"Skill{i}" for i in range(21)]
+    assert has(check_result(make_result(skills=many), task, set(many)), "more than 20 skills")
+
+
+def test_french_and_german_number_formats_match() -> None:  # Review focus 1
+    assert numbers_in("réduit de 3,5 s sur 1 000 requêtes (40 %)") == numbers_in(
+        "cut 3.5 s over 1000 requests (40%)"
+    )
+    assert numbers_in("1.000 Anfragen") == {"1000"}
+
+
+def test_number_normalization_details() -> None:
+    assert numbers_in("1\u202f000\u00a0000 users") == {"1000000"}
+    assert numbers_in("1,000.5 and 5k, 2M, 10+ in 2021") == {"1000.5", "5k", "2M", "10+", "2021"}
+    assert numbers_in("version 1.2.3, 5 10") == {"1.2.3", "5", "10"}
+
+
+def test_to_content_maps_ids() -> None:
+    content = to_content(make_result(), make_task())
+    assert content.summary is not None
+    assert content.summary.statement_ids == [32] and content.summary.origin == "claude"
+    assert [e.entry_id for e in content.entries] == [21, 22]
+    assert content.entries[0].bullets[0].statement_ids == [31]
+    assert content.entries[0].bullets[0].origin == "claude"
+    assert content.skills == ["Python", "rust"]
+    assert content.coverage[1] == {"requirement_id": 12, "statement_ids": [], "status": "gap"}
+
+
+def statement(statement_id: int, text: str, technologies: list[str]) -> FactStatement:
+    item = FactStatement(text=text, technologies=technologies)
+    item.id = statement_id
+    return item
+
+
+def test_edit_flags_only_for_user_bullets() -> None:
+    statements = {1: statement(1, "Cut latency by 40% in Python.", ["Python"])}
+    content = ResumeContent(
+        entries=[
+            ContentEntry(
+                entry_id=5,
+                bullets=[
+                    ContentBullet(
+                        text="Cut latency by 90% with Rust.", statement_ids=[1], origin="user"
+                    ),
+                    ContentBullet(
+                        text="Cut latency by 40% in Python.", statement_ids=[1], origin="user"
+                    ),
+                    ContentBullet(text="Invented 99 with Go.", statement_ids=[1], origin="claude"),
+                ],
+            )
+        ]
+    )
+    assert edit_flags(content, statements) == [
+        {"entry_id": 5, "bullet_index": 0, "kind": "number", "value": "90%"},
+        {"entry_id": 5, "bullet_index": 0, "kind": "technology", "value": "Rust"},
+    ]
