@@ -436,4 +436,35 @@ describe("Résumé pages", () => {
     expect(review).toHaveBeenCalledWith(5, "manual");
     expect(await screen.findByText("run page")).toBeInTheDocument();
   });
+
+  it("lets a prepared résumé be edited", async () => {
+    const prepared: Resume = { ...written, status: "prepared", pdf_pages: 1 };
+    vi.spyOn(api, "resume").mockResolvedValue(prepared);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue({ ...written, status: "draft" });
+    const user = userEvent.setup();
+    renderResume();
+
+    expect(await screen.findByText(/Editing returns this résumé to draft/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download .pdf" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    expect(update).toHaveBeenCalledWith(5, {
+      content: expect.objectContaining({ entries: [{ entry_id: 3, bullets: [] }] }),
+    });
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  it("lets a prepared résumé be discarded", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue({ ...written, status: "prepared", pdf_pages: 1 });
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const discard = vi
+      .spyOn(api, "discardResume")
+      .mockResolvedValue({ ...written, status: "discarded" });
+    const user = userEvent.setup();
+    renderResume();
+
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    expect(discard).toHaveBeenCalledWith(5);
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument());
+  });
 });

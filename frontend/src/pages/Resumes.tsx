@@ -386,7 +386,7 @@ export function ResumePage({ profile }: { profile?: Profile }) {
   }
 
   const content = resume.content;
-  const locked = resume.status === "discarded" || resume.status === "prepared";
+  const locked = resume.status === "discarded";
   const verdicts = resume.review?.verdicts ?? [];
   const unsupported = verdicts.some((v) => v.verdict === "unsupported");
   const flagsFor = (entryId: number, index: number) =>
@@ -477,6 +477,11 @@ export function ResumePage({ profile }: { profile?: Profile }) {
       </div>
       {error && <Alert variant="error">{error}</Alert>}
       {message && <Alert>{message}</Alert>}
+      {(resume.status === "approved" || resume.status === "prepared") && (
+        <p className="text-sm text-muted-foreground">
+          Editing returns this résumé to draft; build it again afterwards.
+        </p>
+      )}
 
       {resume.snapshot?.needs_confirmation && (
         <Alert variant="warning" className="space-y-2">
@@ -714,7 +719,7 @@ export function ResumePage({ profile }: { profile?: Profile }) {
                     Download {ext}
                   </Button>
                 ))}
-              {resume.status !== "discarded" && resume.status !== "prepared" && (
+              {resume.status !== "discarded" && (
                 <Button
                   variant="ghost"
                   disabled={busy}
