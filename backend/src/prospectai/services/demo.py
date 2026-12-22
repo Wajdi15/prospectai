@@ -463,6 +463,9 @@ def _load_demo_resume(session: Session, paths: AppPaths) -> None:
     ).first()
     if profile is None or prospect is None or prospect.opportunity_id is None:
         return
+    already = session.scalar(sa.select(Resume.id).where(Resume.is_demo.is_(True)).limit(1))
+    if already is not None:
+        return
     entries, statements = _demo_facts(session, profile.id)
     snapshot = PostingSnapshot(
         opportunity_id=prospect.opportunity_id,

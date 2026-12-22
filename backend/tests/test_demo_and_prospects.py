@@ -113,3 +113,49 @@ def test_demo_keeps_the_users_own_template(
     assert template_info(app_paths).main == "mine.tex"
     onboarded.delete("/api/research/demo", params={"confirm": "DELETE"})
     assert template_info(app_paths).main == "mine.tex"
+
+
+def test_demo_loads_twice_and_removal_keeps_the_users_facts(
+    onboarded: TestClient, session: Session
+) -> None:
+    from prospectai.db.enums import FactKind, FactSource, FactStatus
+    from prospectai.db.models import FactEntry, FactStatement, Resume, UserProfile
+    from prospectai.services.demo import remove_demo
+
+    profile = session.scalars(sa.select(UserProfile)).first()
+    mine = FactEntry(
+        profile_id=profile.id,
+        kind=FactKind.JOB,
+        title="Own Job",
+        organization="Own Org",
+        source=FactSource.MANUAL,
+        status=FactStatus.APPROVED,
+        key="job|own job|own org",
+    )
+    session.add(mine)
+    session.flush()
+    session.add(
+        FactStatement(
+            entry_id=mine.id,
+            text="My own approved statement.",
+            source=FactSource.MANUAL,
+            status=FactStatus.APPROVED,
+            key="my own approved statement.",
+        )
+    )
+    session.commit()
+
+    assert onboarded.post("/api/research/demo").status_code == 201
+    assert onboarded.post("/api/research/demo").status_code == 201
+    session.expire_all()
+    demo_entries = FactEntry.is_demo.is_(True)
+    assert session.scalar(sa.select(sa.func.count()).select_from(Resume)) == 1
+    assert (
+        session.scalar(sa.select(sa.func.count()).select_from(FactEntry).where(demo_entries)) == 3
+    )
+
+    remove_demo(session, onboarded.app.state.paths)
+    session.expire_all()
+    assert [e.title for e in session.scalars(sa.select(FactEntry))] == ["Own Job"]
+    assert session.scalar(sa.select(sa.func.count()).select_from(FactStatement)) == 1
+    assert session.scalar(sa.select(sa.func.count()).select_from(Resume)) == 0
