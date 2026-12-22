@@ -5,6 +5,7 @@ Single-user application: there is at most one active profile (the first row).
 
 from __future__ import annotations
 
+import shutil
 from typing import Any
 
 import sqlalchemy as sa
@@ -152,6 +153,8 @@ class ProfileService:
         self.session.commit()
         delete_cv_file(paths, storage_name)
         delete_run_files(paths, filter(None, task_ids))
+        if paths.resume_dir.exists():
+            shutil.rmtree(paths.resume_dir, ignore_errors=True)
         compact_database(self.session.get_bind())
         return True
 
