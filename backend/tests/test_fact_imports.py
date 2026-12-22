@@ -1,6 +1,17 @@
 # ruff: noqa: RUF001
+from datetime import UTC, datetime
+
+import pytest
+
 from prospectai.db.enums import FactKind, FactSource
 from prospectai.services.resume.import_cv import split_cv
+from prospectai.services.resume.import_github import (
+    GITHUB_API,
+    GithubError,
+    GithubLimitError,
+    import_repositories,
+    list_repositories,
+)
 
 ENGLISH_CV = """Alex Example
 alex@example.com | +44 20 7946 0001
@@ -167,3 +178,153 @@ def test_decomposed_heading_still_matches():
     (entry,) = split_cv(text)
     assert entry.kind == FactKind.JOB
     assert entry.statements[0].text == "Un"
+
+
+# --- GitHub import ---
+
+GH_USER = "alex-example"
+REPOS_URL = f"{GITHUB_API}/users/{GH_USER}/repos"
+
+
+def _repo(name, **extra):
+    return {
+        "name": name,
+        "html_url": f"https://github.com/alex-example/{name}",
+        "description": extra.pop("description", None),
+        "language": extra.pop("language", None),
+        "topics": extra.pop("topics", []),
+        "fork": extra.pop("fork", False),
+        "archived": extra.pop("archived", False),
+        "created_at": extra.pop("created_at", "2022-03-01T10:00:00Z"),
+        "pushed_at": extra.pop("pushed_at", "2024-05-02T10:00:00Z"),
+    }
+
+
+def _readme(name):
+    return f"{GITHUB_API}/repos/alex-example/{name}/readme"
+
+
+def test_lists_own_repositories_and_marks_forks(fake_web):
+    fake_web.add(
+        REPOS_URL,
+        json_body=[_repo("demo", language="Python"), _repo("copy", fork=True, archived=True)],
+        headers={"X-RateLimit-Remaining": "58", "X-RateLimit-Reset": "1767225600"},
+    )
+    repos, allowance = list_repositories(fake_web.client(), "alex-example")
+    assert [r.name for r in repos] == ["demo", "copy"]
+    assert [(r.fork, r.archived) for r in repos] == [(False, False), (True, True)]
+    assert repos[0].created_at == datetime(2022, 3, 1, 10, tzinfo=UTC)
+    assert allowance.remaining == 58
+    assert allowance.reset_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert "per_page=100" in fake_web.urls()[0] and "type=owner" in fake_web.urls()[0]
+    assert fake_web.requests[0].headers["accept"] == "application/vnd.github+json"
+
+
+def test_listing_reads_at_most_three_pages(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo(f"r{i}") for i in range(100)])
+    repos, _ = list_repositories(fake_web.client(), "alex-example")
+    assert len(repos) == 300
+    assert len(fake_web.urls()) == 3
+
+
+def test_import_builds_projects_from_readme(fake_web):
+    fake_web.add(
+        REPOS_URL,
+        json_body=[
+            _repo("demo", description="Log tool", language="Python", topics=["fastapi", "zzz"]),
+            _repo("other"),
+        ],
+    )
+    fake_web.add(
+        _readme("demo"),
+        text="# Demo\n\n![b](x.png)\n\nA **small** tool for [parsing](x) logs.\n\nMore",
+    )
+    entries, _ = import_repositories(fake_web.client(), "alex-example", ["demo", "missing"])
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.kind, entry.source) == (FactKind.PROJECT, FactSource.GITHUB)
+    assert entry.title == "demo"
+    assert entry.url == entry.source_ref == "https://github.com/alex-example/demo"
+    assert entry.dates_text == "2022 – 2024"
+    assert "Python" in entry.technologies and "FastAPI" in entry.technologies
+    assert [s.text for s in entry.statements] == [
+        "Log tool",
+        "A small tool for parsing logs.",
+    ]
+    assert not any("missing" in u for u in fake_web.urls())
+
+
+def test_missing_readme_still_builds_the_entry(fake_web):
+    fake_web.add(
+        REPOS_URL,
+        json_body=[_repo("demo", description="Log tool", pushed_at="2022-12-01T00:00:00Z")],
+    )
+    entries, _ = import_repositories(fake_web.client(), "alex-example", ["demo"])
+    assert entries[0].dates_text == "2022"
+    assert [s.text for s in entries[0].statements] == ["Log tool"]
+
+
+def test_stops_when_allowance_is_used(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo("one"), _repo("two")])
+    fake_web.add(
+        _readme("one"),
+        text="Hello there.",
+        headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1767225600"},
+    )
+    fake_web.add(_readme("two"), text="Never read.")
+    with pytest.raises(GithubLimitError) as info:
+        import_repositories(fake_web.client(), "alex-example", ["one", "two"])
+    assert info.value.reset_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert [e.title for e in info.value.entries] == ["one"]
+    assert not any("/two/" in u for u in fake_web.urls())
+
+
+def test_rate_limited_response_raises_limit_error(fake_web):
+    fake_web.add(
+        REPOS_URL,
+        status=403,
+        json_body={"message": "rate limit"},
+        headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1767225600"},
+    )
+    with pytest.raises(GithubLimitError):
+        list_repositories(fake_web.client(), "alex-example")
+
+
+def test_unknown_user_and_server_errors(fake_web):
+    with pytest.raises(GithubError, match="GitHub user not found"):
+        list_repositories(fake_web.client(), "alex-example")
+    fake_web.add(REPOS_URL, status=500, text="boom")
+    with pytest.raises(GithubError):
+        list_repositories(fake_web.client(), "alex-example")
+
+
+@pytest.mark.parametrize("name", ["../x", "-bad", "a" * 40, "", "a/b"])
+def test_invalid_username_is_refused(fake_web, name):
+    with pytest.raises(GithubError):
+        list_repositories(fake_web.client(), name)
+    with pytest.raises(GithubError):
+        import_repositories(fake_web.client(), name, ["x"])
+    assert fake_web.urls() == []
+
+
+def test_only_github_api_is_called(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo("demo")])
+    fake_web.add(_readme("demo"), text="Hi.")
+    import_repositories(fake_web.client(), "alex-example", ["demo"])
+    assert fake_web.urls()
+    assert all(u.startswith("https://api.github.com/") for u in fake_web.urls())
+
+
+def test_readme_is_capped(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo("demo", description="Log tool")])
+    fake_web.add(_readme("demo"), text="x" * (64 * 1024 + 10))
+    entries, _ = import_repositories(fake_web.client(), "alex-example", ["demo"])
+    assert [s.text for s in entries[0].statements] == ["Log tool"]
+
+
+def test_long_readme_paragraph_is_cut_at_a_word(fake_web):
+    fake_web.add(REPOS_URL, json_body=[_repo("demo")])
+    fake_web.add(_readme("demo"), text=("word " * 200) + "\n\nnext")
+    entries, _ = import_repositories(fake_web.client(), "alex-example", ["demo"])
+    text = entries[0].statements[0].text
+    assert len(text) <= 500 and text.endswith("word")
