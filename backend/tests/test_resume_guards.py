@@ -29,6 +29,9 @@ from prospectai.services.resume.resumes import (
 )
 from prospectai.services.resume.review import (
     build_review_task,
+    create_review_run,
+    import_review_result,
+    review_task,
 )
 from prospectai.services.resume.template import store_template
 from prospectai.services.resume.writer import build_resume_task, create_writer_run, resume_task
@@ -246,5 +249,76 @@ def test_build_refuses_stale_facts_and_entries_it_cannot_render(
     with pytest.raises(
         ResumeError, match=r"Fix these before you build: .*'Backend Engineer', bullet 1: a fact"
     ):
+        build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
+    assert runner.engine_calls == [] and resume_ready.status == ResumeStatus.APPROVED
+
+
+# --- I2: the review gate ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("agent", ["writer", "reviewer"])
+def test_approve_waits_for_open_runs(resume_ready, session: Session, app_paths, agent) -> None:
+    _approvable(session, app_paths, resume_ready)
+    if agent == "writer":
+        run = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    else:
+        run = create_review_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    for status in (ResearchRunStatus.EXPORTED, ResearchRunStatus.RUNNING):
+        run.status = status
+        session.commit()
+        with pytest.raises(ResumeError, match=f"research run {run.id}"):
+            approve_resume(session, resume_ready)
+        assert resume_ready.status == ResumeStatus.DRAFT
+    run.status = ResearchRunStatus.CANCELLED
+    session.commit()
+    assert approve_resume(session, resume_ready).status == ResumeStatus.APPROVED
+
+
+def test_unsupported_review_returns_a_prepared_resume_to_draft(
+    resume_ready, session: Session, app_paths, monkeypatch
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    run = create_review_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    task = review_task(run)
+    run.status = ResearchRunStatus.FAILED  # e.g. a timeout; its result can still be imported
+    session.commit()
+    approve_resume(session, resume_ready)
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=FakeRunner())
+    assert resume_ready.status == ResumeStatus.PREPARED
+
+    verdicts = [
+        {"bullet": bullet, "verdict": "unsupported", "reason": "No fact says so."}
+        for bullet in task.bullet_map
+    ]
+    data = {
+        "format": "prospectai.resume_review_result.v1",
+        "task_id": task.task_id,
+        "verdicts": verdicts,
+    }
+    import_review_result(session, run, data)
+    assert resume_ready.status == ResumeStatus.DRAFT
+    assert resume_ready.tex_sha256 is None and resume_ready.pdf_pages is None
+    assert resume_ready.prepared_at is None
+
+
+def test_build_refuses_while_the_review_blocks_approval(
+    resume_ready, session: Session, app_paths, monkeypatch
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    approve_resume(session, resume_ready)
+    entry_id = resume_ready.content["entries"][0]["entry_id"]
+    resume_ready.review = {
+        "content_version": resume_ready.content_version,
+        "verdicts": [
+            {"entry_id": entry_id, "bullet_index": 0, "verdict": "unsupported", "reason": "No."}
+        ],
+    }
+    session.commit()
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    runner = FakeRunner()
+    with pytest.raises(ResumeError, match="unsupported"):
         build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
     assert runner.engine_calls == [] and resume_ready.status == ResumeStatus.APPROVED

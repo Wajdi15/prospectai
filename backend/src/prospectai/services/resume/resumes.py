@@ -71,7 +71,13 @@ from prospectai.services.resume.template import (
     read_main,
     template_info,
 )
-from prospectai.services.resume.writer import ResumeError, _blocks, resume_task
+from prospectai.services.resume.writer import (
+    ResumeError,
+    _blocks,
+    back_to_draft,
+    open_run,
+    resume_task,
+)
 from prospectai.services.robots import RobotsCache
 
 __all__ = [
@@ -310,7 +316,7 @@ def update_resume(
 
     if changed:
         resume.content_version += 1
-        _back_to_draft(resume)
+        back_to_draft(resume)
     session.commit()
     return resume
 
@@ -337,13 +343,6 @@ def _review(
         if skill.casefold() not in known
     ]
     return review
-
-
-def _back_to_draft(resume: Resume) -> None:
-    resume.status = ResumeStatus.DRAFT
-    resume.tex_sha256 = None
-    resume.pdf_pages = None
-    resume.prepared_at = None
 
 
 # --- Claude's result ------------------------------------------------------------------------
@@ -421,7 +420,7 @@ def import_writer_result(
     resume.flags = []
     resume.review = None
     resume.content_version += 1
-    _back_to_draft(resume)
+    back_to_draft(resume)
     run.status = ResearchRunStatus.IMPORTED
     run.imported_count = 1
     run.duplicate_count = 0
@@ -451,6 +450,14 @@ def _refuse_problems(session: Session, resume: Resume, review: ContentReview, ve
         raise ResumeError(f"Fix these before you {verb}: " + " ".join(review.problems))
 
 
+def _refuse_open_run(session: Session, resume: Resume, verb: str) -> None:
+    waiting = open_run(session, resume)
+    if waiting is not None:
+        raise ResumeError(
+            f"Wait for research run {waiting.id} to finish, or cancel it, before you {verb}."
+        )
+
+
 def approve_resume(session: Session, resume: Resume, *, paths: AppPaths | None = None) -> Resume:
     """Approve a draft after checking it against the facts as they are now.
 
@@ -468,6 +475,7 @@ def approve_resume(session: Session, resume: Resume, *, paths: AppPaths | None =
         and snapshot.confirmed_open_at is None
     ):
         raise ResumeError("Confirm that the posting is still open before you approve.")
+    _refuse_open_run(session, resume, "approve")
     if blocks_approval(resume):
         raise ResumeError("The review found unsupported claims. Fix or remove them first.")
     profile = _profile(session)
@@ -504,6 +512,9 @@ def build_resume(
         raise ResumeError("There is no content to build.")
     if template_info(paths) is None:
         raise ResumeError("Upload a résumé template first.")
+    _refuse_open_run(session, resume, "build")
+    if blocks_approval(resume):
+        raise ResumeError("The review found unsupported claims. Fix or remove them first.")
 
     content_flags: list[dict] | None = None
 

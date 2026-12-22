@@ -30,7 +30,7 @@ from prospectai.schemas.resume import (
     ReviewTaskOutput,
 )
 from prospectai.services.research_import import mark_failed
-from prospectai.services.resume.writer import _OPEN, CLOSING, ResumeError
+from prospectai.services.resume.writer import _OPEN, CLOSING, ResumeError, back_to_draft
 
 STALE_MESSAGE = "The résumé changed after this run started."
 REVIEW_RULES = [
@@ -209,6 +209,10 @@ def import_review_result(
             for item in result.verdicts
         ],
     }
+    # A run can finish after the résumé was approved (for example after a timeout). An
+    # unsupported claim then takes the approval and any build back.
+    if blocks_approval(resume) and resume.status in (ResumeStatus.APPROVED, ResumeStatus.PREPARED):
+        back_to_draft(resume)
     run.status = ResearchRunStatus.IMPORTED
     run.imported_count = 1
     run.duplicate_count = 0

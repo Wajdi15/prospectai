@@ -77,6 +77,23 @@ CLOSING = {
 _OPEN = (ResearchRunStatus.PENDING, ResearchRunStatus.EXPORTED, ResearchRunStatus.RUNNING)
 
 
+def back_to_draft(resume: Resume) -> None:
+    """Return an approved or prepared résumé to draft; its build no longer counts."""
+    resume.status = ResumeStatus.DRAFT
+    resume.tex_sha256 = None
+    resume.pdf_pages = None
+    resume.prepared_at = None
+
+
+def open_run(session: Session, resume: Resume) -> ResearchRun | None:
+    """The writer or reviewer run of this résumé that has not finished yet, if any."""
+    for run_id in (resume.writer_run_id, resume.reviewer_run_id):
+        run = session.get(ResearchRun, run_id) if run_id else None
+        if run is not None and run.status in _OPEN:
+            return run
+    return None
+
+
 class ResumeError(ValueError):
     pass
 
