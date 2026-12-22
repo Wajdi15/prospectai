@@ -21,6 +21,7 @@ from prospectai.schemas.tracking import (
     WeekOut,
 )
 from prospectai.services import tracking
+from prospectai.services.prospect_queries import activities_out
 
 router = APIRouter(prefix="/api", tags=["tracking"])
 
@@ -82,12 +83,7 @@ def add_activity(prospect_id: int, body: ActivityIn, session: SessionDep) -> Act
         )
     except tracking.TrackingError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    return ActivityOut(
-        id=activity.id,
-        kind=activity.kind,
-        description=activity.description,
-        occurred_at=activity.occurred_at,
-    )
+    return activities_out(session, [activity])[0]
 
 
 @router.put("/prospects/{prospect_id}/follow-up", status_code=status.HTTP_204_NO_CONTENT)

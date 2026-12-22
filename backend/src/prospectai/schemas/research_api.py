@@ -233,6 +233,9 @@ class ActivityOut(BaseModel):
     kind: ActivityKind
     description: str | None
     occurred_at: datetime
+    # The résumé recorded with the entry (prepared, or sent with an application), if any.
+    resume_id: int | None = None
+    resume_version: int | None = None
 
 
 class ProspectDetail(ProspectRow):

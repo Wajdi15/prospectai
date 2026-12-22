@@ -361,6 +361,9 @@ export interface Activity {
   kind: string;
   description: string | null;
   occurred_at: string;
+  /** The résumé recorded with the entry, if any. */
+  resume_id: number | null;
+  resume_version: number | null;
 }
 
 export interface ProspectDetail extends ProspectRow {

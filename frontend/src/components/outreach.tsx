@@ -61,9 +61,21 @@ const ENTRY_LABELS: Partial<Record<ActivityKind, string>> = {
 };
 
 /** A timeline line: what kind of entry it is, then its details. */
-export function activityText(activity: { kind: string; description: string | null }): string {
+export function activityText(activity: {
+  kind: string;
+  description: string | null;
+  resume_version?: number | null;
+}): string {
   const label = ENTRY_LABELS[activity.kind as ActivityKind];
-  const text = activity.description;
+  const resume =
+    activity.kind === "application_submitted" && activity.resume_version
+      ? `Résumé version ${activity.resume_version}`
+      : null;
+  const text = resume
+    ? activity.description
+      ? `${activity.description} (${resume})`
+      : resume
+    : activity.description;
   if (!label) return text ?? activity.kind.replaceAll("_", " ");
   if (!text) return label;
   // Entries ProspectAI wrote itself already say what happened.

@@ -155,7 +155,15 @@ def test_application_can_record_the_resume_sent(
     assert onboarded.post(url, json=body).status_code == 422
     resume_ready.status = ResumeStatus.PREPARED
     session.commit()
-    assert onboarded.post(url, json=body).status_code == 201
+    created = onboarded.post(url, json=body)
+    assert created.status_code == 201
+    assert created.json()["resume_id"] == resume_ready.id
+    assert created.json()["resume_version"] == resume_ready.version
+    timeline = onboarded.get(f"/api/prospects/{mine}").json()["activities"]
+    (sent,) = [a for a in timeline if a["kind"] == "application_submitted"]
+    assert (sent["resume_id"], sent["resume_version"]) == (resume_ready.id, resume_ready.version)
+    note = onboarded.post(url, json={"kind": "note", "description": "Called them."}).json()
+    assert (note["resume_id"], note["resume_version"]) == (None, None)
     session.expire_all()
     kinds = [
         (a.kind.value, a.resume_id) for a in session.query(Activity).filter_by(prospect_id=mine)

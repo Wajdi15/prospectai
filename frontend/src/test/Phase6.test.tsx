@@ -6,7 +6,7 @@ import { ApiError, api, type FactEntry, type FactStatement, type Resume } from "
 import { ResumeSettingsCard } from "@/components/ResumeSettingsCard";
 import { FactsPage } from "@/pages/Facts";
 import { ResumePage } from "@/pages/Resumes";
-import { TrackingForm } from "@/components/outreach";
+import { activityText, TrackingForm } from "@/components/outreach";
 import { ProspectDetailPage } from "@/pages/ProspectDetail";
 
 const statement: FactStatement = {
@@ -688,5 +688,14 @@ describe("Tracking a sent résumé", () => {
 
     await user.selectOptions(screen.getByLabelText("What happened"), "note");
     expect(screen.queryByLabelText("Résumé sent")).not.toBeInTheDocument();
+  });
+
+  it("names the résumé version on the timeline", () => {
+    const sent = { kind: "application_submitted", description: null, resume_id: 5, resume_version: 2 };
+    expect(activityText(sent)).toBe("Application sent: Résumé version 2");
+    expect(activityText({ ...sent, description: "Via the careers page." })).toBe(
+      "Application sent: Via the careers page. (Résumé version 2)",
+    );
+    expect(activityText({ kind: "application_submitted", description: null })).toBe("Application sent");
   });
 });

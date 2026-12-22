@@ -148,7 +148,16 @@ describe("Prospect detail", () => {
         { key: "freshness", label: "Freshness", weight: 10, fraction: 1, points: 10, reasons: ["Posted 3 days ago."] },
       ],
     },
-    activities: [{ id: 1, kind: "status_change", description: "New → Reviewing", occurred_at: "2026-12-15T11:00:00Z" }],
+    activities: [
+      {
+        id: 1,
+        kind: "status_change",
+        description: "New → Reviewing",
+        occurred_at: "2026-12-15T11:00:00Z",
+        resume_id: null,
+        resume_version: null,
+      },
+    ],
     organization: null, evidence: [], contacts: [], channels: [],
   };
 

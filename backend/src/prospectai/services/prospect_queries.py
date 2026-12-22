@@ -28,6 +28,7 @@ from prospectai.db.models import (
     Organization,
     Prospect,
     ResearchRun,
+    Resume,
 )
 from prospectai.schemas.research_api import (
     ActivityOut,
@@ -288,7 +289,7 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         first_seen_at=opportunity.first_seen_at if opportunity else None,
         last_seen_at=opportunity.last_seen_at if opportunity else None,
         score=score_out(prospect.score_breakdown),
-        activities=[ActivityOut.model_validate(a, from_attributes=True) for a in activities],
+        activities=activities_out(session, list(activities)),
         organization=OrganizationOut.model_validate(organization, from_attributes=True).model_copy(
             update={
                 # Facts about the organization itself (registers), not the posting's pages.
@@ -336,3 +337,29 @@ def summary(session: Session, claude_code_running: int | None) -> SummaryOut:
         or 0,
         claude_code_running=claude_code_running,
     )
+
+
+def activities_out(session: Session, activities: list[Activity]) -> list[ActivityOut]:
+    """Timeline entries, each with the version of the résumé it records."""
+    resume_ids = {a.resume_id for a in activities if a.resume_id is not None}
+    versions = (
+        {
+            resume_id: version
+            for resume_id, version in session.execute(
+                sa.select(Resume.id, Resume.version).where(Resume.id.in_(resume_ids))
+            )
+        }
+        if resume_ids
+        else {}
+    )
+    return [
+        ActivityOut(
+            id=a.id,
+            kind=a.kind,
+            description=a.description,
+            occurred_at=a.occurred_at,
+            resume_id=a.resume_id,
+            resume_version=versions.get(a.resume_id) if a.resume_id is not None else None,
+        )
+        for a in activities
+    ]
