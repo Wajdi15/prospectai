@@ -162,6 +162,7 @@ def create_app(
     app.include_router(drafts.router)
     app.include_router(facts.router)
     app.include_router(resumes.router)
+    app.include_router(resumes.resumes_router)
     app.include_router(tracking.router)
     app.include_router(sources.router)
 

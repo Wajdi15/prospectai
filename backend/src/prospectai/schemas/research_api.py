@@ -79,6 +79,7 @@ class RunOut(BaseModel):
     finished_at: datetime | None
     import_report: list[ItemReport] | None = None
     draft_id: int | None = None
+    resume_id: int | None = None
 
 
 class PromptOut(BaseModel):

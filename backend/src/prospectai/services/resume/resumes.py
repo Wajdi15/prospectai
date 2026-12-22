@@ -60,6 +60,7 @@ __all__ = [
     "approve_resume",
     "build_resume",
     "discard_resume",
+    "get_resume",
     "import_writer_result",
     "start_resume",
     "update_resume",
@@ -70,6 +71,13 @@ STALE_MESSAGE = "The résumé changed after this run started."
 
 class ResumeNotFoundError(ResumeError):
     pass
+
+
+def get_resume(session: Session, resume_id: int) -> Resume:
+    resume = session.get(Resume, resume_id)
+    if resume is None:
+        raise ResumeNotFoundError("Résumé not found.")
+    return resume
 
 
 def _profile(session: Session):

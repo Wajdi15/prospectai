@@ -9,11 +9,11 @@ locally before anything is stored.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from prospectai.db.enums import ResumeLanguage
+from prospectai.db.enums import ResumeLanguage, ResumeStatus, SnapshotMethod
 from prospectai.schemas.research import TASK_ID_PATTERN
 
 RESUME_TASK_FORMAT = "prospectai.resume_task.v1"
@@ -187,3 +187,36 @@ class ResumeUpdate(BaseModel):
     selection: ResumeSelection | None = None
     content: ResumeContent | None = None
     confirm_open: bool = False
+
+
+class ResumeSnapshotOut(BaseModel):
+    method: SnapshotMethod
+    fetched_at: datetime
+    needs_confirmation: bool
+
+
+class ResumeRunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["cowork", "claude_code", "manual"]
+
+
+class ResumeOut(BaseModel):
+    id: int
+    prospect_id: int
+    title: str
+    organization: str | None
+    version: int
+    language: ResumeLanguage
+    status: ResumeStatus
+    snapshot: ResumeSnapshotOut | None
+    requirements: list[dict[str, Any]]
+    selection: ResumeSelection
+    content: ResumeContent | None
+    flags: list[dict[str, Any]]
+    review: dict[str, Any] | None
+    writer_run_id: int | None
+    reviewer_run_id: int | None
+    pdf_pages: int | None
+    prepared_at: datetime | None
+    is_demo: bool

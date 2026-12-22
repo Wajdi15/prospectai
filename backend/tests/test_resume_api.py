@@ -1,6 +1,12 @@
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
-from prospectai.services.resume.template import STARTER_SNIPPET
+from prospectai.services.resume import build
+from prospectai.services.resume.template import STARTER_SNIPPET, store_template
+from tests.conftest import FakeWeb
+from tests.test_resumes import POSTING, TEMPLATE, URL
 
 TEX = (
     "\\documentclass{article}\n" + STARTER_SNIPPET + "\\begin{document}\n"
@@ -89,3 +95,125 @@ def test_settings_rejections(client: TestClient, tmp_path) -> None:
     assert client.get("/api/resume/settings").json()["engine_found"] is True
     assert put(engine_path="") == 200
     assert client.get("/api/resume/settings").json()["engine_path"] is None
+
+
+NO_HEADER = {"x-prospectai-request": ""}
+
+
+def writer_result(task_id: str) -> str:
+    return json.dumps(
+        {
+            "format": "prospectai.resume_result.v1",
+            "task_id": task_id,
+            "status": "ok",
+            "summary": {"text": "Backend engineer who builds Python APIs.", "facts": ["F1"]},
+            "entries": [
+                {
+                    "entry": "E1",
+                    "bullets": [{"text": "Built a payments API with Python.", "facts": ["F1"]}],
+                }
+            ],
+            "skills": ["Python"],
+            "coverage": [{"requirement": "R1", "facts": ["F1"], "status": "covered"}],
+        }
+    )
+
+
+def test_full_flow(
+    resume_ready, client: TestClient, app_paths, fake_web: FakeWeb, monkeypatch
+) -> None:
+    fake_web.add(URL, text=POSTING)
+    prospect_id = resume_ready.prospect_id
+
+    created = client.post(f"/api/prospects/{prospect_id}/resumes")
+    assert created.status_code == 201, created.text
+    body = created.json()
+    resume_id = body["id"]
+    assert body["version"] == 2 and body["status"] == "draft"
+    assert body["title"] == "Backend Engineer" and body["organization"] == "Example Labs"
+    assert body["snapshot"]["method"] == "page"
+    assert body["snapshot"]["needs_confirmation"] is False
+    assert body["content"] is None and body["selection"]["statement_ids"]
+
+    listing = client.get("/api/resumes", params={"prospect_id": prospect_id}).json()
+    assert [row["id"] for row in listing] == [resume_id, resume_ready.id]
+    drafts = client.get("/api/resumes", params={"status": "draft"}).json()
+    assert drafts[0]["id"] == resume_id
+    assert client.get("/api/resumes", params={"status": "approved"}).json() == []
+    assert client.get(f"/api/resumes/{resume_id}").json()["id"] == resume_id
+
+    run = client.post(f"/api/resumes/{resume_id}/write", json={"mode": "manual"})
+    assert run.status_code == 201
+    run_id = run.json()["run_id"]
+    run_info = client.get(f"/api/research/runs/{run_id}").json()
+    assert run_info["resume_id"] == resume_id and run_info["agent"] == "resume_writer"
+    task_id = run_info["task_id"]
+    imported = client.post(
+        f"/api/research/runs/{run_id}/import",
+        json={"content": writer_result(task_id)},
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["run"]["resume_id"] == resume_id
+
+    patched = client.patch(f"/api/resumes/{resume_id}", json={"language": "de"})
+    assert patched.status_code == 200 and patched.json()["language"] == "de"
+    assert client.patch(f"/api/resumes/{resume_id}", json={"bogus": 1}).status_code == 422
+    assert (
+        client.patch(
+            f"/api/resumes/{resume_id}", json={"selection": {"entry_ids": [999999]}}
+        ).status_code
+        == 409
+    )
+
+    approved = client.post(f"/api/resumes/{resume_id}/approve")
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"
+
+    assert client.get(f"/api/resumes/{resume_id}/resume.tex").status_code == 404
+    assert client.get(f"/api/resumes/{resume_id}/resume.zip").status_code == 404
+
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: None)
+    built = client.post(f"/api/resumes/{resume_id}/build")
+    assert built.status_code == 200, built.text
+    assert built.json()["status"] == "prepared"
+
+    version = built.json()["version"]
+    for name, media in (("tex", "text/x-tex"), ("zip", "application/zip")):
+        response = client.get(f"/api/resumes/{resume_id}/resume.{name}")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith(media)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="prospectai-resume-{resume_id}-v{version}.{name}"'
+        )
+        assert (
+            client.get(f"/api/resumes/{resume_id}/resume.{name}", headers=NO_HEADER).status_code
+            == 403
+        )
+    assert client.get(f"/api/resumes/{resume_id}/resume.pdf").status_code == 404
+    pdf = app_paths.resume_output_dir / str(resume_id) / "resume.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    response = client.get(f"/api/resumes/{resume_id}/resume.pdf")
+    assert response.status_code == 200 and response.headers["content-type"] == "application/pdf"
+
+    discarded = client.post(f"/api/resumes/{resume_id}/discard")
+    assert discarded.json()["status"] == "discarded"
+    assert client.post(f"/api/resumes/{resume_id}/approve").status_code == 409
+
+
+def test_errors(resume_ready, client: TestClient, fake_web: FakeWeb) -> None:
+    assert client.get("/api/resumes/999999").status_code == 404
+    assert client.post("/api/prospects/999999/resumes").status_code == 404
+    assert client.post("/api/resumes/999999/write", json={"mode": "manual"}).status_code == 404
+    assert client.get("/api/resumes/999999/resume.tex").status_code == 404
+    assert client.post(f"/api/resumes/{resume_ready.id}/build").status_code == 409
+    assert client.post(f"/api/resumes/{resume_ready.id}/approve").status_code == 409
+    assert (
+        client.post(f"/api/resumes/{resume_ready.id}/write", json={"mode": "bogus"}).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize("path", ["/api/resumes", "/api/resumes/1"])
+def test_header_required(client: TestClient, path: str) -> None:
+    assert client.get(path, headers=NO_HEADER).status_code == 403

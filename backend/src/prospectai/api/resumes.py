@@ -6,16 +6,32 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, UploadFile, status
+import sqlalchemy as sa
+from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from prospectai.api.deps import PathsDep
-from prospectai.db.enums import ResumeLanguage
+from prospectai.api.deps import HttpDep, PathsDep, RobotsDep, SessionDep
+from prospectai.db.base import utcnow
+from prospectai.db.enums import ResearchMode, ResumeLanguage, ResumeStatus, SnapshotMethod
+from prospectai.db.models import PostingSnapshot, Prospect, Resume
+from prospectai.schemas.resume import (
+    ResumeContent,
+    ResumeOut,
+    ResumeRunCreate,
+    ResumeSelection,
+    ResumeSnapshotOut,
+    ResumeUpdate,
+)
 from prospectai.services import preferences as prefs_service
+from prospectai.services.resume import build as build_service
+from prospectai.services.resume import resumes as service
 from prospectai.services.resume import template as tpl
 from prospectai.services.resume.build import find_engine
+from prospectai.services.resume.postings import PostingError
+from prospectai.services.resume.writer import create_writer_run
 
 router = APIRouter(prefix="/api/resume", tags=["resume"])
+resumes_router = APIRouter(prefix="/api", tags=["resume"])
 CHUNK_SIZE = 64 * 1024
 SectionTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
@@ -188,3 +204,178 @@ def put_settings(data: ResumeSettingsIn, paths: PathsDep) -> ResumeSettingsOut:
     )
     prefs_service.save_preferences(paths, preferences)
     return _settings_out(paths)
+
+
+# --- résumés --------------------------------------------------------------------------------
+
+DOWNLOADS = {
+    "resume.tex": "text/x-tex",
+    "resume.pdf": "application/pdf",
+    "resume.zip": "application/zip",
+}
+
+
+def _error(exc: Exception) -> HTTPException:
+    if isinstance(exc, service.ResumeNotFoundError):
+        return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+    if isinstance(exc, tpl.TemplateError):
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
+    return HTTPException(status.HTTP_409_CONFLICT, str(exc))
+
+
+def _out(session: SessionDep, resume: Resume) -> ResumeOut:
+    prospect = session.get(Prospect, resume.prospect_id)
+    opportunity = prospect.opportunity if prospect else None
+    organization = prospect.organization if prospect else None
+    snapshot = session.get(PostingSnapshot, resume.snapshot_id)
+    selection = resume.selection or {}
+    return ResumeOut(
+        id=resume.id,
+        prospect_id=resume.prospect_id,
+        title=opportunity.title if opportunity else "",
+        organization=organization.name if organization else None,
+        version=resume.version,
+        language=resume.language,
+        status=resume.status,
+        snapshot=ResumeSnapshotOut(
+            method=snapshot.method,
+            fetched_at=snapshot.fetched_at,
+            needs_confirmation=snapshot.method == SnapshotMethod.STORED
+            and snapshot.confirmed_open_at is None,
+        )
+        if snapshot
+        else None,
+        requirements=list(resume.requirements or []),
+        selection=ResumeSelection(
+            entry_ids=selection.get("entry_ids", []),
+            statement_ids=selection.get("statement_ids", []),
+        ),
+        content=ResumeContent.model_validate(resume.content) if resume.content else None,
+        flags=list(resume.flags or []),
+        review=resume.review,
+        writer_run_id=resume.writer_run_id,
+        reviewer_run_id=resume.reviewer_run_id,
+        pdf_pages=resume.pdf_pages,
+        prepared_at=resume.prepared_at,
+        is_demo=resume.is_demo,
+    )
+
+
+@resumes_router.post(
+    "/prospects/{prospect_id}/resumes",
+    response_model=ResumeOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def start_resume(
+    prospect_id: int, session: SessionDep, paths: PathsDep, http: HttpDep, robots: RobotsDep
+) -> ResumeOut:
+    try:
+        resume = service.start_resume(session, paths, http, robots, prospect_id, now=utcnow())
+    except (service.ResumeError, PostingError) as exc:
+        session.rollback()
+        raise _error(exc) from exc
+    return _out(session, resume)
+
+
+@resumes_router.get("/resumes", response_model=list[ResumeOut])
+def list_resumes(
+    session: SessionDep,
+    prospect_id: int | None = None,
+    status_: Annotated[ResumeStatus | None, Query(alias="status")] = None,
+) -> list[ResumeOut]:
+    query = sa.select(Resume).order_by(Resume.created_at.desc(), Resume.id.desc()).limit(500)
+    if prospect_id is not None:
+        query = query.where(Resume.prospect_id == prospect_id)
+    if status_ is not None:
+        query = query.where(Resume.status == status_)
+    return [_out(session, resume) for resume in session.scalars(query)]
+
+
+@resumes_router.get("/resumes/{resume_id}", response_model=ResumeOut)
+def get_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+    try:
+        return _out(session, service.get_resume(session, resume_id))
+    except service.ResumeError as exc:
+        raise _error(exc) from exc
+
+
+@resumes_router.patch("/resumes/{resume_id}", response_model=ResumeOut)
+def update_resume(resume_id: int, body: ResumeUpdate, session: SessionDep) -> ResumeOut:
+    try:
+        resume = service.get_resume(session, resume_id)
+        return _out(session, service.update_resume(session, resume, body, now=utcnow()))
+    except (service.ResumeError, PostingError) as exc:
+        session.rollback()
+        raise _error(exc) from exc
+
+
+@resumes_router.post("/resumes/{resume_id}/write", status_code=status.HTTP_201_CREATED)
+def write_resume(
+    resume_id: int, body: ResumeRunCreate, session: SessionDep, paths: PathsDep
+) -> dict[str, int]:
+    """Create a Résumé Writer run. The content appears when its result is imported."""
+    try:
+        resume = service.get_resume(session, resume_id)
+        run = create_writer_run(session, paths, resume, ResearchMode(body.mode))
+    except (service.ResumeError, tpl.TemplateError) as exc:
+        session.rollback()
+        raise _error(exc) from exc
+    return {"run_id": run.id}
+
+
+@resumes_router.post("/resumes/{resume_id}/approve", response_model=ResumeOut)
+def approve_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+    try:
+        resume = service.get_resume(session, resume_id)
+        return _out(session, service.approve_resume(session, resume))
+    except service.ResumeError as exc:
+        session.rollback()
+        raise _error(exc) from exc
+
+
+@resumes_router.post("/resumes/{resume_id}/build", response_model=ResumeOut)
+def build_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> ResumeOut:
+    try:
+        resume = service.get_resume(session, resume_id)
+        prefs = prefs_service.load_preferences(paths).resume
+        return _out(session, service.build_resume(session, paths, prefs, resume))
+    except (service.ResumeError, tpl.TemplateError) as exc:
+        session.rollback()
+        raise _error(exc) from exc
+
+
+@resumes_router.post("/resumes/{resume_id}/discard", response_model=ResumeOut)
+def discard_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+    try:
+        resume = service.get_resume(session, resume_id)
+        return _out(session, service.discard_resume(session, resume))
+    except service.ResumeError as exc:
+        session.rollback()
+        raise _error(exc) from exc
+
+
+@resumes_router.get("/resumes/{resume_id}/{name}")
+def download(resume_id: int, name: str, session: SessionDep, paths: PathsDep) -> Response:
+    media_type = DOWNLOADS.get(name)
+    if media_type is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    try:
+        resume = service.get_resume(session, resume_id)
+    except service.ResumeError as exc:
+        raise _error(exc) from exc
+    try:
+        if name == "resume.zip":
+            content = build_service.zip_sources(paths, resume.id)
+        else:
+            content = (paths.resume_output_dir / str(resume.id) / name).read_bytes()
+    except FileNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"There is no {name} yet.") from exc
+    filename = f"prospectai-resume-{resume.id}-v{resume.version}.{name.rsplit('.', 1)[1]}"
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )

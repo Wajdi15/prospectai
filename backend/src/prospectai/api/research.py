@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from prospectai.agents import AGENTS
 from prospectai.api.deps import PathsDep, SessionDep
 from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
-from prospectai.db.models import Campaign, Draft, ResearchRun
+from prospectai.db.models import Campaign, Draft, ResearchRun, Resume
 from prospectai.schemas.research import AGENT_KIND
 from prospectai.schemas.research_api import (
     AgentOut,
@@ -54,15 +54,27 @@ def _draft_id(session: Session, run: ResearchRun) -> int | None:
     return session.scalar(sa.select(Draft.id).where(Draft.research_run_id == run.id).limit(1))
 
 
+def _resume_id(session: Session, run: ResearchRun) -> int | None:
+    if run.agent not in (ResearchAgent.RESUME_WRITER, ResearchAgent.RESUME_REVIEWER):
+        return None
+    return session.scalar(
+        sa.select(Resume.id)
+        .where(sa.or_(Resume.writer_run_id == run.id, Resume.reviewer_run_id == run.id))
+        .limit(1)
+    )
+
+
 def _run_out(
     run: ResearchRun,
     *,
     with_report: bool = False,
     campaign_name: str | None = None,
     draft_id: int | None = None,
+    resume_id: int | None = None,
 ) -> RunOut:
     return RunOut(
         draft_id=draft_id,
+        resume_id=resume_id,
         id=run.id,
         agent=run.agent,
         mode=run.mode.value,
@@ -175,6 +187,7 @@ def get_run(run_id: int, session: SessionDep) -> RunOut:
         with_report=True,
         campaign_name=names.get(run.campaign_id),
         draft_id=_draft_id(session, run),
+        resume_id=_resume_id(session, run),
     )
 
 
@@ -210,7 +223,12 @@ def import_pasted_result(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     session.refresh(run)
     return ImportOut(
-        run=_run_out(run, with_report=True, draft_id=_draft_id(session, run)),
+        run=_run_out(
+            run,
+            with_report=True,
+            draft_id=_draft_id(session, run),
+            resume_id=_resume_id(session, run),
+        ),
         notes=summary.notes,
     )
 
