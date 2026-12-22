@@ -99,6 +99,8 @@ def test_environment_restricts_file_access(app_paths, prefs):
     assert kwargs["env"]["shell_escape"] == "f"
     assert kwargs["stdin"] == subprocess.DEVNULL
     assert kwargs["timeout"] == 60
+    assert not kwargs.get("text") and not kwargs.get("capture_output")
+    assert kwargs["stdout"] == subprocess.DEVNULL and kwargs["stderr"] == subprocess.DEVNULL
     assert args[-1] == "resume.tex"
     assert "shell" not in kwargs
 
@@ -118,6 +120,13 @@ def test_timeout_is_reported(app_paths, prefs):
     assert not result.ok and result.pdf is None
     assert result.tex == "my tex"
     assert "longer than 60 seconds" in result.message
+
+
+def test_unexpected_runner_exception_is_reported(app_paths, prefs):
+    err = UnicodeDecodeError("cp1252", b"\x81", 0, 1, "undefined")
+    result = compile_tex(app_paths, "Ā", prefs, runner=FakeRunner(raises=err))
+    assert not result.ok and result.tex == "Ā"
+    assert result.message == "The TeX engine stopped with an error. See the log."
 
 
 def test_engine_error_keeps_tex_and_log(app_paths, prefs):

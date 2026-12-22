@@ -85,6 +85,7 @@ def is_miktex(engine: Path, runner: Runner = subprocess.run) -> bool:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
         )
     except Exception:
         return False
@@ -141,8 +142,8 @@ def compile_tex(
                     cwd=folder,
                     env=env,
                     stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     timeout=COMPILE_TIMEOUT_SECONDS,
                 )
             except subprocess.TimeoutExpired:
@@ -154,6 +155,8 @@ def compile_tex(
                 )
             except OSError:
                 return _fail(tex, NO_ENGINE_MESSAGE)
+            except Exception:
+                return _fail(tex, "The TeX engine stopped with an error. See the log.", folder)
             exit_code = done.returncode
             if exit_code != 0 or "Rerun to get" not in _read_log(folder):
                 break
