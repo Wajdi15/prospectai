@@ -158,12 +158,9 @@ def test_full_flow(
     patched = client.patch(f"/api/resumes/{resume_id}", json={"language": "de"})
     assert patched.status_code == 200 and patched.json()["language"] == "de"
     assert client.patch(f"/api/resumes/{resume_id}", json={"bogus": 1}).status_code == 422
-    assert (
-        client.patch(
-            f"/api/resumes/{resume_id}", json={"selection": {"entry_ids": [999999]}}
-        ).status_code
-        == 409
-    )
+    # A selection drops ids that are not approved facts instead of refusing the edit.
+    pruned = client.patch(f"/api/resumes/{resume_id}", json={"selection": {"entry_ids": [999999]}})
+    assert pruned.status_code == 200 and pruned.json()["selection"]["entry_ids"] == []
 
     approved = client.post(f"/api/resumes/{resume_id}/approve")
     assert approved.status_code == 200 and approved.json()["status"] == "approved"

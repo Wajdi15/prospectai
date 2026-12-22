@@ -7,15 +7,35 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from prospectai.db.enums import ResearchMode
+from prospectai.db.enums import (
+    FactKind,
+    FactSource,
+    FactStatus,
+    ResearchMode,
+    ResearchRunStatus,
+    ResumeStatus,
+)
 from prospectai.db.models import FactEntry, FactStatement, Resume
-from prospectai.schemas.resume import ResumeContent
-from prospectai.services.resume.resumes import ResumeError, import_writer_result, start_resume
-from prospectai.services.resume.review import build_review_task
+from prospectai.schemas.resume import ResumeContent, ResumeSelection, ResumeUpdate
+from prospectai.services.preferences import ResumePreferences
+from prospectai.services.resume import build
+from prospectai.services.resume.resumes import (
+    ResumeError,
+    approve_resume,
+    build_resume,
+    import_writer_result,
+    start_resume,
+    update_resume,
+)
+from prospectai.services.resume.review import (
+    build_review_task,
+)
+from prospectai.services.resume.template import store_template
 from prospectai.services.resume.writer import build_resume_task, create_writer_run, resume_task
 from prospectai.services.robots import RobotsCache
 from tests.conftest import FakeWeb
-from tests.test_resumes import NOW, POSTING, URL, result_for
+from tests.test_resume_build import ENGINE, FakeRunner
+from tests.test_resumes import NOW, POSTING, TEMPLATE, URL, result_for
 
 
 def _demo_ids(session: Session) -> tuple[set[int], set[int]]:
@@ -86,3 +106,145 @@ def test_fact_output_marks_demo_facts(onboarded: TestClient) -> None:
     facts = onboarded.get("/api/facts").json()
     demo = [entry for entry in facts if entry["is_demo"]]
     assert demo and all(s["is_demo"] for entry in demo for s in entry["statements"])
+
+
+# --- I1: facts that change after writing ------------------------------------------------------
+
+
+def _run_with_two_bullets(session: Session, app_paths, resume):
+    run = create_writer_run(session, app_paths, resume, ResearchMode.MANUAL)
+    bullets = [
+        {"text": "Built a payments API with Python.", "facts": ["F1"]},
+        {"text": "Cut the nightly job from 40 to 25 minutes.", "facts": ["F2"]},
+    ]
+    return run, result_for(run, entries=[{"entry": "E1", "bullets": bullets}])
+
+
+def _approvable(session: Session, app_paths, resume) -> None:
+    run, result = _run_with_two_bullets(session, app_paths, resume)
+    import_writer_result(session, run, result)
+    update_resume(session, resume, ResumeUpdate(confirm_open=True), now=NOW)
+
+
+@pytest.mark.parametrize("change", ["reject", "edit", "delete", "reject_entry"])
+def test_fact_changed_while_the_run_is_open_fails_the_import(
+    resume_ready, session: Session, app_paths, change: str
+) -> None:
+    run, result = _run_with_two_bullets(session, app_paths, resume_ready)
+    statement = session.get(FactStatement, run.task_payload["id_map"]["F2"])
+    if change == "reject":
+        statement.status = FactStatus.REJECTED
+    elif change == "edit":
+        statement.text = "Cut the nightly job time from 40 to 30 minutes."
+    elif change == "delete":
+        session.delete(statement)
+    else:
+        statement.entry.status = FactStatus.REJECTED
+    session.commit()
+    with pytest.raises(ResumeError, match="A fact used by this run changed after it started"):
+        import_writer_result(session, run, result)
+    assert run.status == ResearchRunStatus.FAILED
+    assert resume_ready.content is None
+
+
+def test_rejected_fact_is_pruned_from_the_selection(resume_ready, session: Session) -> None:
+    ids = list(resume_ready.selection["statement_ids"])
+    session.get(FactStatement, ids[0]).status = FactStatus.REJECTED
+    session.commit()
+    selection = ResumeSelection(entry_ids=resume_ready.selection["entry_ids"], statement_ids=ids)
+    update_resume(session, resume_ready, ResumeUpdate(selection=selection))
+    assert resume_ready.selection["statement_ids"] == ids[1:]
+
+
+def test_deleted_fact_is_flagged_and_blocks_approval(
+    resume_ready, session: Session, app_paths
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    content = ResumeContent.model_validate(resume_ready.content)
+    entry_id = content.entries[0].entry_id
+    cited = content.entries[0].bullets[1].statement_ids[0]
+    session.delete(session.get(FactStatement, cited))
+    session.commit()
+
+    content.entries[0].bullets[0].text = "Built a payments API in Python."
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert resume_ready.content["entries"][0]["bullets"][1]["statement_ids"] == [cited]
+    stale = {"kind": "stale_fact", "entry_id": entry_id, "bullet_index": 1, "value": cited}
+    assert stale in resume_ready.flags
+    with pytest.raises(ResumeError, match=r"'Backend Engineer', bullet 2: a fact it cites"):
+        approve_resume(session, resume_ready)
+    assert resume_ready.status == ResumeStatus.DRAFT
+    assert stale in resume_ready.flags
+
+
+def test_new_citation_of_an_unapproved_fact_is_still_refused(
+    resume_ready, session: Session, app_paths
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    content = ResumeContent.model_validate(resume_ready.content)
+    suggested = FactStatement(
+        entry_id=content.entries[0].entry_id,
+        text="Mentored two new engineers.",
+        technologies=[],
+        source=FactSource.MANUAL,
+        status=FactStatus.SUGGESTED,
+        sort_order=9,
+        key="mentored two new engineers",
+    )
+    session.add(suggested)
+    session.commit()
+    content.entries[0].bullets[1].statement_ids = [suggested.id]
+    with pytest.raises(ResumeError, match="not an approved fact of this entry"):
+        update_resume(session, resume_ready, ResumeUpdate(content=content))
+
+
+def test_edited_fact_number_blocks_approval_of_claude_text(
+    resume_ready, session: Session, app_paths
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    cited = resume_ready.content["entries"][0]["bullets"][1]["statement_ids"][0]
+    session.get(FactStatement, cited).text = "Cut the nightly job time from 40 to 30 minutes."
+    session.commit()
+    with pytest.raises(ResumeError, match=r"'Backend Engineer', bullet 2: .*25"):
+        approve_resume(session, resume_ready)
+    assert resume_ready.status == ResumeStatus.DRAFT
+    entry_id = resume_ready.content["entries"][0]["entry_id"]
+    assert {"entry_id": entry_id, "bullet_index": 1, "kind": "number", "value": "25"} in (
+        resume_ready.flags
+    )
+
+
+def test_user_text_mismatch_stays_a_flag(resume_ready, session: Session, app_paths) -> None:
+    _approvable(session, app_paths, resume_ready)
+    content = ResumeContent.model_validate(resume_ready.content)
+    content.entries[0].bullets[0].text = "Built 3 payments APIs with Python."
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert approve_resume(session, resume_ready).status == ResumeStatus.APPROVED
+    assert [f["value"] for f in resume_ready.flags if f["kind"] == "number"] == ["3"]
+
+
+def test_build_refuses_stale_facts_and_entries_it_cannot_render(
+    resume_ready, session: Session, app_paths, monkeypatch
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    approve_resume(session, resume_ready)
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    entry = session.get(FactEntry, resume_ready.content["entries"][0]["entry_id"])
+
+    entry.kind = FactKind.PROJECT  # the template has no projects block
+    session.commit()
+    runner = FakeRunner(pages=1)
+    with pytest.raises(ResumeError, match=r"'Backend Engineer' .*no block in your template"):
+        build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
+    assert runner.engine_calls == []
+
+    entry.kind = FactKind.JOB
+    cited = resume_ready.content["entries"][0]["bullets"][0]["statement_ids"][0]
+    session.get(FactStatement, cited).status = FactStatus.REJECTED
+    session.commit()
+    with pytest.raises(
+        ResumeError, match=r"Fix these before you build: .*'Backend Engineer', bullet 1: a fact"
+    ):
+        build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=runner)
+    assert runner.engine_calls == [] and resume_ready.status == ResumeStatus.APPROVED

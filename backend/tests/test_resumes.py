@@ -292,22 +292,22 @@ def test_content_edit_validation(resume_ready, session, app_paths) -> None:
     assert resume_ready.content_version == 5
 
 
-def test_selection_must_be_approved(resume_ready, session) -> None:
+def test_selection_keeps_only_approved_facts(resume_ready, session) -> None:
     entry = session.get(FactEntry, resume_ready.selection["entry_ids"][0])
     ids = resume_ready.selection["statement_ids"]
-    with pytest.raises(ResumeError, match="not an approved fact"):
-        update_resume(
-            session,
-            resume_ready,
-            ResumeUpdate(selection=ResumeSelection(entry_ids=[entry.id], statement_ids=[9999])),
-        )
+    update_resume(
+        session,
+        resume_ready,
+        ResumeUpdate(selection=ResumeSelection(entry_ids=[entry.id, 9999], statement_ids=[9999])),
+    )
+    assert resume_ready.selection == {"entry_ids": [entry.id], "statement_ids": []}
     update_resume(
         session,
         resume_ready,
         ResumeUpdate(selection=ResumeSelection(entry_ids=[entry.id], statement_ids=ids[:1])),
     )
     assert resume_ready.selection == {"entry_ids": [entry.id], "statement_ids": ids[:1]}
-    assert resume_ready.content_version == 4
+    assert resume_ready.content_version == 5
 
 
 def _approved(session, app_paths, resume):

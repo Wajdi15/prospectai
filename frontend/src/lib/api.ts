@@ -798,8 +798,10 @@ export interface ResumeContent {
   coverage: { requirement_id: number | string; statement_ids: number[]; status: "covered" | "partial" | "gap" }[];
 }
 
+/** entry_id and bullet_index are null for the summary; bullet_index is null for a whole entry. */
 export type ResumeFlag =
-  | { entry_id: number; bullet_index: number; kind: "number" | "technology"; value: string }
+  | { entry_id: number | null; bullet_index: number | null; kind: "number" | "technology"; value: string }
+  | { entry_id: number | null; bullet_index: number | null; kind: "stale_fact"; value: number }
   | { kind: "skill"; value: string }
   | { kind: "build"; message: string };
 

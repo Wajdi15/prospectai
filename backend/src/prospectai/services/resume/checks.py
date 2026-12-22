@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass, field
 
-from prospectai.db.models import FactStatement
+from prospectai.db.models import FactEntry, FactStatement
 from prospectai.logging_setup import EMAIL_PATTERN, PHONE_PATTERN
 from prospectai.schemas.resume import (
     ContentBullet,
@@ -285,28 +286,110 @@ def to_content(result: ResumeResult, task: ResumeTask) -> ResumeContent:
     )
 
 
-def edit_flags(content: ResumeContent, statements: dict[int, FactStatement]) -> list[dict]:
-    """Numbers and technologies of user-written bullets that their facts do not contain.
+STALE_FACT = "stale_fact"
 
-    Each flag is `{"entry_id": int, "bullet_index": int, "kind": "number" | "technology",
-    "value": str}` (bullet_index is zero-based). Bullets of origin `claude` are not examined.
+
+@dataclass
+class ContentReview:
+    """Flags to show in the editor, and the problems that stop approval and builds."""
+
+    flags: list[dict] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+
+def unbacked(
+    text: str, facts: list[FactStatement], dates: str | None = None
+) -> tuple[list[str], list[str]]:
+    """Numbers and technologies in the text that the facts (and the entry's dates) lack."""
+    text = unicodedata.normalize("NFKC", text)
+    numbers = numbers_in(dates or "")
+    tech: set[str] = set()
+    for fact in facts:
+        numbers |= numbers_in(fact.text)
+        tech |= _technologies(fact.text) | {t.casefold() for t in fact.technologies or []}
+    missing_tech = [name for name in find_skills(text) if name.casefold() not in tech]
+    return sorted(numbers_in(text) - numbers), missing_tech
+
+
+def review_content(
+    content: ResumeContent,
+    entries: dict[int, FactEntry],
+    statements: dict[int, FactStatement],
+    *,
+    names: dict[int, str],
+    blocks: list[str],
+) -> ContentReview:
+    """Compare stored content with the facts as they are now.
+
+    `entries` and `statements` are the approved facts the résumé may use. A citation of
+    anything else is a stale fact (removed, rejected or moved). A number or technology that
+    the cited facts do not contain is flagged; in Claude's text it also stops approval,
+    because the facts changed after Claude wrote it. An entry the template cannot show stops
+    approval and builds too. `names` gives entry titles for the messages.
     """
-    flags: list[dict] = []
-    for entry in content.entries:
-        for index, bullet in enumerate(entry.bullets):
-            if bullet.origin != "user":
-                continue
-            found = [statements[i] for i in bullet.statement_ids if i in statements]
-            numbers: set[str] = set()
-            tech: set[str] = set()
-            for statement in found:
-                numbers |= numbers_in(statement.text)
-                tech |= _technologies(statement.text)
-                tech |= {t.casefold() for t in statement.technologies or []}
-            base = {"entry_id": entry.entry_id, "bullet_index": index}
-            for number in sorted(numbers_in(bullet.text) - numbers):
-                flags.append({**base, "kind": "number", "value": number})
-            for name in find_skills(bullet.text):
-                if name.casefold() not in tech:
-                    flags.append({**base, "kind": "technology", "value": name})
-    return flags
+    review = ContentReview()
+
+    def name(entry_id: int) -> str:
+        return f"'{names[entry_id]}'" if entry_id in names else f"Entry {entry_id}"
+
+    def check(
+        label: str,
+        text: str,
+        cited: list[int],
+        origin: str,
+        entry_id: int | None,
+        index: int | None,
+        dates: str | None,
+    ) -> None:
+        base = {"entry_id": entry_id, "bullet_index": index}
+        found: list[FactStatement] = []
+        for statement_id in cited:
+            statement = statements.get(statement_id)
+            if statement is None or (entry_id is not None and statement.entry_id != entry_id):
+                review.flags.append({"kind": STALE_FACT, **base, "value": statement_id})
+            else:
+                found.append(statement)
+        if len(found) < len(cited):
+            review.problems.append(f"{label}: a fact it cites was removed or rejected.")
+        if not found:
+            return
+        numbers, technologies = unbacked(text, found, dates)
+        review.flags += [{**base, "kind": "number", "value": value} for value in numbers]
+        review.flags += [{**base, "kind": "technology", "value": value} for value in technologies]
+        if origin == "claude" and (numbers or technologies):
+            missing = ", ".join([*numbers, *technologies])
+            review.problems.append(f"{label}: its facts no longer contain {missing}.")
+
+    if content.summary is not None:
+        summary = content.summary
+        check("The summary", summary.text, summary.statement_ids, summary.origin, None, None, None)
+    for item in content.entries:
+        entry = entries.get(item.entry_id)
+        if entry is None:
+            review.flags.append(
+                {
+                    "kind": STALE_FACT,
+                    "entry_id": item.entry_id,
+                    "bullet_index": None,
+                    "value": item.entry_id,
+                }
+            )
+            review.problems.append(f"{name(item.entry_id)}: this fact was removed or rejected.")
+        elif not any(block in blocks for block in _BLOCK_OF_KIND.get(entry.kind, ())):
+            review.problems.append(
+                f"{name(item.entry_id)} ({entry.kind}) has no block in your template. "
+                "Remove it or change its kind."
+            )
+        dates = entry.dates_text if entry is not None else None
+        for index, bullet in enumerate(item.bullets):
+            label = f"{name(item.entry_id)}, bullet {index + 1}"
+            check(
+                label,
+                bullet.text,
+                bullet.statement_ids,
+                bullet.origin,
+                item.entry_id,
+                index,
+                dates,
+            )
+    return review

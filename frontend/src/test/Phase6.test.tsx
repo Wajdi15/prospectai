@@ -387,6 +387,28 @@ describe("Résumé pages", () => {
     await vi.waitFor(() => expect(screen.queryByText(/is not in this bullet's facts/)).not.toBeInTheDocument());
   });
 
+  it("explains a stale fact and removes an entry", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue({
+      ...written,
+      flags: [
+        { kind: "stale_fact", entry_id: 3, bullet_index: 0, value: 7 },
+        { kind: "stale_fact", entry_id: 3, bullet_index: null, value: 3 },
+      ],
+    });
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue(written);
+    const user = userEvent.setup();
+    renderResume();
+
+    expect(
+      await screen.findByText("This fact was removed or rejected. Remove the bullet or cite another fact."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/This entry was removed or rejected/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add as a fact" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove entry orders-api" }));
+    expect(update).toHaveBeenCalledWith(5, { content: expect.objectContaining({ entries: [] }) });
+  });
+
   it("lists gaps and adds a bullet from facts", async () => {
     vi.spyOn(api, "resume").mockResolvedValue(written);
     vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);

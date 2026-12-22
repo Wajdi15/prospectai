@@ -8,6 +8,7 @@ stale. Claude's result and the user's edits are untrusted until they pass the ch
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -27,16 +28,19 @@ from prospectai.db.enums import (
 from prospectai.db.models import (
     Activity,
     FactEntry,
+    FactStatement,
     PostingSnapshot,
     Prospect,
     ResearchRun,
     Resume,
+    UserProfile,
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.resume import (
     ResumeContent,
     ResumeResult,
     ResumeSelection,
+    ResumeTask,
     ResumeUpdate,
 )
 from prospectai.services.http_client import SafeHttpClient
@@ -45,7 +49,12 @@ from prospectai.services.preferences import ResumePreferences
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_import import mark_failed
 from prospectai.services.resume import build
-from prospectai.services.resume.checks import check_result, edit_flags, to_content
+from prospectai.services.resume.checks import (
+    ContentReview,
+    check_result,
+    review_content,
+    to_content,
+)
 from prospectai.services.resume.facts import (
     approved_entries,
     approved_skills,
@@ -56,7 +65,12 @@ from prospectai.services.resume.postings import PostingError, confirm_open, rech
 from prospectai.services.resume.requirements import detect_language, extract_requirements
 from prospectai.services.resume.review import STALE_MESSAGE, blocks_approval
 from prospectai.services.resume.selection import select_facts
-from prospectai.services.resume.template import check_template, read_main, template_info
+from prospectai.services.resume.template import (
+    TEMPLATE_BLOCKS,
+    check_template,
+    read_main,
+    template_info,
+)
 from prospectai.services.resume.writer import ResumeError, _blocks, resume_task
 from prospectai.services.robots import RobotsCache
 
@@ -161,29 +175,53 @@ def start_resume(
 # --- editing --------------------------------------------------------------------------------
 
 
-def _check_selection(
-    session: Session, profile_id: int, selection: ResumeSelection, *, demo: bool
-) -> None:
-    entries = approved_entries(session, profile_id, demo=demo)
-    statements = {s.id: s for s in approved_statements(session, profile_id, demo=demo)}
-    for entry_id in selection.entry_ids:
-        if entry_id not in entries:
-            raise ResumeError(f"Entry {entry_id} is not an approved fact.")
-    for statement_id in selection.statement_ids:
-        if statement_id not in statements:
-            raise ResumeError(f"Statement {statement_id} is not an approved fact.")
+@dataclass
+class _Facts:
+    """The approved facts a résumé may use now (same profile, demo or real like the résumé)."""
+
+    entries: dict[int, FactEntry]
+    statements: dict[int, FactStatement]
+
+
+def _facts(session: Session, profile_id: int, *, demo: bool) -> _Facts:
+    return _Facts(
+        approved_entries(session, profile_id, demo=demo),
+        {s.id: s for s in approved_statements(session, profile_id, demo=demo)},
+    )
+
+
+def _pruned(facts: _Facts, selection: ResumeSelection) -> dict[str, list[int]]:
+    """The selection without facts that are no longer approved (they are dropped silently)."""
+    return {
+        "entry_ids": list(dict.fromkeys(i for i in selection.entry_ids if i in facts.entries)),
+        "statement_ids": list(
+            dict.fromkeys(i for i in selection.statement_ids if i in facts.statements)
+        ),
+    }
+
+
+def _cited(content: ResumeContent | None) -> tuple[set[int], set[int]]:
+    """Entry ids and statement ids the content uses."""
+    if content is None:
+        return set(), set()
+    statements = set(content.summary.statement_ids) if content.summary else set()
+    for item in content.entries:
+        for bullet in item.bullets:
+            statements.update(bullet.statement_ids)
+    return {item.entry_id for item in content.entries}, statements
 
 
 def _user_content(
-    session: Session,
-    profile_id: int,
-    new: ResumeContent,
-    previous: ResumeContent | None,
-    *,
-    demo: bool,
+    session: Session, facts: _Facts, new: ResumeContent, previous: ResumeContent | None
 ) -> ResumeContent:
-    entries = approved_entries(session, profile_id, demo=demo)
-    statements = {s.id: s for s in approved_statements(session, profile_id, demo=demo)}
+    """Check the user's content. Raises on structural errors.
+
+    A fact that was cited before and is no longer approved (rejected, deleted, its entry
+    rejected) stays and is flagged as stale, so the rest of the résumé can still be edited.
+    A new citation must be an approved fact of the bullet's own entry.
+    """
+    entries, statements = facts.entries, facts.statements
+    old_entries, old_statements = _cited(previous)
     known: set[tuple[str, tuple[int, ...]]] = set()
     origins: dict[tuple[str, tuple[int, ...]], str] = {}
     if previous is not None:
@@ -203,7 +241,7 @@ def _user_content(
         if not summary.statement_ids:
             raise ResumeError("The summary must cite at least one fact.")
         for statement_id in summary.statement_ids:
-            if statement_id not in statements:
+            if statement_id not in statements and statement_id not in old_statements:
                 raise ResumeError(
                     f"The summary cites statement {statement_id}, which is not approved."
                 )
@@ -212,15 +250,21 @@ def _user_content(
             tuple(summary.statement_ids),
         )
         summary.origin = summary_origin[2] if same and summary_origin else "user"  # type: ignore[assignment]
+        if not same and not any(i in statements for i in summary.statement_ids):
+            raise ResumeError("The summary must cite at least one approved fact.")
     for item in content.entries:
-        if item.entry_id not in entries:
+        if item.entry_id not in entries and item.entry_id not in old_entries:
             raise ResumeError(f"Entry {item.entry_id} is not an approved fact.")
         for number, bullet in enumerate(item.bullets, 1):
             if not bullet.statement_ids:
                 raise ResumeError(f"Entry {item.entry_id}, bullet {number} cites no fact.")
             for statement_id in bullet.statement_ids:
                 statement = statements.get(statement_id)
-                if statement is None or statement.entry_id != item.entry_id:
+                if statement is not None and statement.entry_id == item.entry_id:
+                    continue
+                stale = statement is None and statement_id in old_statements
+                current = session.get(FactStatement, statement_id) if stale else None
+                if not stale or (current is not None and current.entry_id != item.entry_id):
                     raise ResumeError(
                         f"Entry {item.entry_id}, bullet {number} cites statement "
                         f"{statement_id}, which is not an approved fact of this entry."
@@ -235,13 +279,12 @@ def update_resume(
 ) -> Resume:
     _editable(resume)
     profile = _profile(session)
+    facts = _facts(session, profile.id, demo=resume.is_demo)
     # Validate everything first; nothing is touched when a check fails.
-    if data.selection is not None:
-        _check_selection(session, profile.id, data.selection, demo=resume.is_demo)
     content: ResumeContent | None = None
     if data.content is not None:
         previous = ResumeContent.model_validate(resume.content) if resume.content else None
-        content = _user_content(session, profile.id, data.content, previous, demo=resume.is_demo)
+        content = _user_content(session, facts, data.content, previous)
 
     changed = False
     if data.language is not None and data.language != resume.language:
@@ -251,24 +294,13 @@ def update_resume(
             snapshot.language = data.language
         changed = True
     if data.selection is not None:
-        resume.selection = {
-            "entry_ids": list(data.selection.entry_ids),
-            "statement_ids": list(data.selection.statement_ids),
-        }
+        resume.selection = _pruned(facts, data.selection)
         changed = True
     if content is not None:
-        statements = {
-            s.id: s for s in approved_statements(session, profile.id, demo=resume.is_demo)
-        }
-        known = approved_skills(session, profile, demo=resume.is_demo)
-        flags = edit_flags(content, statements)
-        flags += [
-            {"kind": "skill", "value": skill}
-            for skill in content.skills
-            if skill.casefold() not in known
-        ]
         resume.content = content.model_dump()
-        resume.flags = flags
+        resume.flags = _review(
+            session, profile, resume, content, facts, list(TEMPLATE_BLOCKS)
+        ).flags
         resume.review = None
         changed = True
     if data.confirm_open:
@@ -283,6 +315,30 @@ def update_resume(
     return resume
 
 
+def _review(
+    session: Session,
+    profile: UserProfile,
+    resume: Resume,
+    content: ResumeContent,
+    facts: _Facts,
+    blocks: list[str],
+) -> ContentReview:
+    """Content checked against the current facts; flags include skills that are not known."""
+    ids = [item.entry_id for item in content.entries]
+    names = {
+        entry.id: entry.title
+        for entry in session.scalars(sa.select(FactEntry).where(FactEntry.id.in_(ids)))
+    }
+    review = review_content(content, facts.entries, facts.statements, names=names, blocks=blocks)
+    known = approved_skills(session, profile, demo=resume.is_demo)
+    review.flags += [
+        {"kind": "skill", "value": skill}
+        for skill in content.skills
+        if skill.casefold() not in known
+    ]
+    return review
+
+
 def _back_to_draft(resume: Resume) -> None:
     resume.status = ResumeStatus.DRAFT
     resume.tex_sha256 = None
@@ -291,6 +347,34 @@ def _back_to_draft(resume: Resume) -> None:
 
 
 # --- Claude's result ------------------------------------------------------------------------
+
+FACT_CHANGED_MESSAGE = "A fact used by this run changed after it started. Start a new writer run."
+
+
+def _facts_changed(task: ResumeTask, result: ResumeResult, facts: _Facts) -> bool:
+    """True when a fact or entry the result cites is no longer what the task showed Claude."""
+    ids = task.id_map
+    task_entries = {entry.id: entry for entry in task.entries}
+    task_facts = {fact.id: fact for fact in task.facts}
+    cited: set[str] = set(result.summary.facts) if result.summary else set()
+    for item in result.entries:
+        entry = facts.entries.get(ids[item.entry])
+        if entry is None or str(entry.kind) != task_entries[item.entry].kind:
+            return True
+        for bullet in item.bullets:
+            cited.update(bullet.facts)
+    for row in result.coverage:
+        cited.update(row.facts)
+    for local in cited:
+        fact = task_facts[local]
+        statement = facts.statements.get(ids[local])
+        if (
+            statement is None
+            or statement.text != fact.text
+            or statement.entry_id != ids[fact.entry]
+        ):
+            return True
+    return False
 
 
 def _fail_run(session: Session, run: ResearchRun, message: str) -> ResumeError:
@@ -330,6 +414,8 @@ def import_writer_result(
     if result.status == "declined":
         reason = result.decline_reason or "no reason given"
         raise _fail_run(session, run, f"Claude declined: {reason}")
+    if _facts_changed(task, result, _facts(session, profile.id, demo=resume.is_demo)):
+        raise _fail_run(session, run, FACT_CHANGED_MESSAGE)
 
     resume.content = to_content(result, task).model_dump()
     resume.flags = []
@@ -358,7 +444,18 @@ def import_writer_result(
 # --- approve, build, discard ----------------------------------------------------------------
 
 
-def approve_resume(session: Session, resume: Resume) -> Resume:
+def _refuse_problems(session: Session, resume: Resume, review: ContentReview, verb: str) -> None:
+    """Store the recomputed flags; refuse when a bullet rests on facts that changed."""
+    if review.problems:
+        session.commit()
+        raise ResumeError(f"Fix these before you {verb}: " + " ".join(review.problems))
+
+
+def approve_resume(session: Session, resume: Resume, *, paths: AppPaths | None = None) -> Resume:
+    """Approve a draft after checking it against the facts as they are now.
+
+    `paths` gives the template whose blocks must show every entry (all blocks without one).
+    """
     _editable(resume)
     if resume.status != ResumeStatus.DRAFT:
         raise ResumeError("Only a draft résumé can be approved.")
@@ -373,13 +470,22 @@ def approve_resume(session: Session, resume: Resume) -> Resume:
         raise ResumeError("Confirm that the posting is still open before you approve.")
     if blocks_approval(resume):
         raise ResumeError("The review found unsupported claims. Fix or remove them first.")
+    profile = _profile(session)
+    content = ResumeContent.model_validate(resume.content)
+    blocks = _blocks(paths) if paths is not None else list(TEMPLATE_BLOCKS)
+    review = _review(
+        session, profile, resume, content, _facts(session, profile.id, demo=resume.is_demo), blocks
+    )
+    resume.flags = review.flags
+    _refuse_problems(session, resume, review, "approve")
     resume.status = ResumeStatus.APPROVED
     session.commit()
     return resume
 
 
-def _set_build_flags(resume: Resume, messages: list[str]) -> None:
-    kept = [flag for flag in resume.flags or [] if flag.get("kind") != "build"]
+def _set_build_flags(resume: Resume, messages: list[str], kept: list[dict] | None = None) -> None:
+    if kept is None:
+        kept = [flag for flag in resume.flags or [] if flag.get("kind") != "build"]
     resume.flags = [*kept, *({"kind": "build", "message": text} for text in messages)]
 
 
@@ -399,8 +505,10 @@ def build_resume(
     if template_info(paths) is None:
         raise ResumeError("Upload a résumé template first.")
 
+    content_flags: list[dict] | None = None
+
     def not_built(messages: list[str]) -> Resume:
-        _set_build_flags(resume, messages)
+        _set_build_flags(resume, messages, content_flags)
         resume.status = ResumeStatus.APPROVED
         resume.tex_sha256 = None
         resume.pdf_pages = None
@@ -412,15 +520,18 @@ def build_resume(
     if not checked.ok:
         return not_built([problem.message for problem in checked.problems])
 
+    # Every entry and citation is checked against the facts as they are now, and nothing is
+    # dropped while rendering: an entry the template cannot show stops the build.
+    profile = _profile(session)
     content = ResumeContent.model_validate(resume.content)
-    entries = {
-        entry.id: entry
-        for entry in session.scalars(
-            sa.select(FactEntry).where(FactEntry.id.in_([e.entry_id for e in content.entries]))
-        )
-    }
+    facts = _facts(session, profile.id, demo=resume.is_demo)
+    review = _review(session, profile, resume, content, facts, checked.blocks)
+    content_flags = review.flags
+    resume.flags = content_flags
+    _refuse_problems(session, resume, review, "build")
+
     titles = prefs.section_titles.get(resume.language, {})
-    filled = render_blocks(content, entries, resume.language, titles, checked.blocks)
+    filled = render_blocks(content, facts.entries, resume.language, titles, checked.blocks)
     tex = fill_template(read_main(paths), filled)
 
     result = build.compile_tex(paths, tex, prefs, runner=runner)
@@ -430,7 +541,7 @@ def build_resume(
         return not_built([result.message])
     if result.ok and (result.pages or 0) > prefs.page_limit:
         return not_built([f"The résumé has {result.pages} pages; the limit is {prefs.page_limit}."])
-    _set_build_flags(resume, [])
+    _set_build_flags(resume, [], content_flags)
     newly_prepared = resume.status != ResumeStatus.PREPARED
     resume.status = ResumeStatus.PREPARED
     resume.tex_sha256 = sha256_text(tex)

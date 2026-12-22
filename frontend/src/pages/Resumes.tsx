@@ -13,6 +13,7 @@ import {
   type Resume,
   type ResumeBullet,
   type ResumeContent,
+  type ResumeFlag,
   type ResumeLanguage,
   type ResumeStatus,
   type ResumeUpdate,
@@ -98,6 +99,10 @@ export function ResumesPage() {
   );
 }
 
+const STALE_FACT_TEXT = "This fact was removed or rejected. Remove the bullet or cite another fact.";
+
+type PlacedFlag = Extract<ResumeFlag, { entry_id: number | null }>;
+
 const VERDICT_TEXT = {
   supported: "Supported",
   overstated: "Overstated",
@@ -180,7 +185,7 @@ function BulletRow({
   index: number;
   count: number;
   facts: string[];
-  flags: { kind: string; value: string }[];
+  flags: PlacedFlag[];
   verdict: { verdict: keyof typeof VERDICT_TEXT; reason: string } | undefined;
   disabled: boolean;
   onChange: (text: string) => void;
@@ -239,16 +244,22 @@ function BulletRow({
       ) : (
         <p className="text-xs text-muted-foreground">No fact is cited for this bullet.</p>
       )}
-      {flags.map((f) => (
-        <Alert key={`${f.kind}-${f.value}`} variant="warning" className="flex flex-wrap items-center gap-2">
-          <span>
-            The {f.kind} “{f.value}” is not in this bullet's facts. Check it is true.
-          </span>
-          <Button size="sm" variant="outline" disabled={disabled} onClick={onAddFact}>
-            Add as a fact
-          </Button>
-        </Alert>
-      ))}
+      {flags.map((f) =>
+        f.kind === "stale_fact" ? (
+          <Alert key={`${f.kind}-${f.value}`} variant="warning">
+            {STALE_FACT_TEXT}
+          </Alert>
+        ) : (
+          <Alert key={`${f.kind}-${f.value}`} variant="warning" className="flex flex-wrap items-center gap-2">
+            <span>
+              The {f.kind} “{f.value}” is not in this bullet's facts. Check it is true.
+            </span>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={onAddFact}>
+              Add as a fact
+            </Button>
+          </Alert>
+        ),
+      )}
       {verdict && (
         <p className="text-xs">
           <Badge variant={verdict.verdict === "supported" ? "default" : "warning"}>
@@ -391,11 +402,9 @@ export function ResumePage({ profile }: { profile?: Profile }) {
   const locked = resume.status === "discarded";
   const verdicts = resume.review?.verdicts ?? [];
   const unsupported = verdicts.some((v) => v.verdict === "unsupported");
-  const flagsFor = (entryId: number, index: number) =>
-    resume.flags.filter(
-      (f): f is { entry_id: number; bullet_index: number; kind: "number" | "technology"; value: string } =>
-        "entry_id" in f && f.entry_id === entryId && f.bullet_index === index,
-    );
+  const placed = resume.flags.filter((f): f is PlacedFlag => "entry_id" in f);
+  const flagsFor = (entryId: number | null, index: number | null) =>
+    placed.filter((f) => f.entry_id === entryId && f.bullet_index === index);
   const otherFlags = resume.flags.filter((f) => !("entry_id" in f));
 
   const saveContent = (next: ResumeContent) => save({ content: next });
@@ -407,6 +416,11 @@ export function ResumePage({ profile }: { profile?: Profile }) {
         e.entry_id === entryId ? { ...e, bullets: fn(e.bullets) } : e,
       ),
     });
+  };
+
+  const removeEntry = (entryId: number) => {
+    if (!content) return;
+    saveContent({ ...content, entries: content.entries.filter((e) => e.entry_id !== entryId) });
   };
 
   const addAsFact = (entryId: number, index: number) => {
@@ -579,10 +593,26 @@ export function ResumePage({ profile }: { profile?: Profile }) {
               approvedEntries.find((e) => e.id === entry.entry_id)?.statements ?? [];
             return (
               <Card key={entry.entry_id}>
-                <CardHeader>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                   <CardTitle>{entryTitle(entry.entry_id)}</CardTitle>
+                  {!locked && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove entry ${entryTitle(entry.entry_id)}`}
+                      disabled={busy}
+                      onClick={() => removeEntry(entry.entry_id)}
+                    >
+                      Remove entry
+                    </Button>
+                  )}
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {flagsFor(entry.entry_id, null).some((f) => f.kind === "stale_fact") && (
+                    <Alert variant="warning">
+                      This entry was removed or rejected in your facts. Remove it from the résumé.
+                    </Alert>
+                  )}
                   <ul className="space-y-2">
                     {entry.bullets.map((bullet, i) => (
                       <BulletRow

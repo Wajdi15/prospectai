@@ -5,10 +5,12 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from prospectai.db.models import FactStatement
+from prospectai.db.enums import FactKind
+from prospectai.db.models import FactEntry, FactStatement
 from prospectai.schemas.resume import (
     ContentBullet,
     ContentEntry,
+    ContentSummary,
     ResumeContent,
     ResumeResult,
     ResumeTask,
@@ -19,7 +21,7 @@ from prospectai.schemas.resume import (
     TaskPosting,
     TaskRequirement,
 )
-from prospectai.services.resume.checks import check_result, edit_flags, numbers_in, to_content
+from prospectai.services.resume.checks import check_result, numbers_in, review_content, to_content
 
 TASK_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
@@ -287,13 +289,27 @@ def test_to_content_maps_ids() -> None:
     assert content.coverage[1] == {"requirement_id": 12, "statement_ids": [], "status": "gap"}
 
 
-def statement(statement_id: int, text: str, technologies: list[str]) -> FactStatement:
-    item = FactStatement(text=text, technologies=technologies)
+def statement(
+    statement_id: int, text: str, technologies: list[str], entry_id: int = 5
+) -> FactStatement:
+    item = FactStatement(text=text, technologies=technologies, entry_id=entry_id)
     item.id = statement_id
     return item
 
 
-def test_edit_flags_only_for_user_bullets() -> None:
+def job(entry_id: int = 5, dates: str | None = "2019 - 2021") -> FactEntry:
+    item = FactEntry(kind=FactKind.JOB, title="Engineer", dates_text=dates)
+    item.id = entry_id
+    return item
+
+
+def review(content: ResumeContent, statements: dict, entries: dict | None = None, blocks=None):
+    entries = {5: job()} if entries is None else entries
+    blocks = blocks or ["summary", "experience", "education"]
+    return review_content(content, entries, statements, names={5: "Engineer"}, blocks=blocks)
+
+
+def test_review_flags_unbacked_text_and_refuses_it_in_claude_text() -> None:
     statements = {1: statement(1, "Cut latency by 40% in Python.", ["Python"])}
     content = ResumeContent(
         entries=[
@@ -307,13 +323,52 @@ def test_edit_flags_only_for_user_bullets() -> None:
                         text="Cut latency by 40% in Python.", statement_ids=[1], origin="user"
                     ),
                     ContentBullet(text="Invented 99 with Go.", statement_ids=[1], origin="claude"),
+                    ContentBullet(text="Since 2019 in Python.", statement_ids=[1], origin="claude"),
                 ],
             )
         ]
     )
-    assert edit_flags(content, statements) == [
+    result = review(content, statements)
+    assert result.flags == [
         {"entry_id": 5, "bullet_index": 0, "kind": "number", "value": "90%"},
         {"entry_id": 5, "bullet_index": 0, "kind": "technology", "value": "Rust"},
+        {"entry_id": 5, "bullet_index": 2, "kind": "number", "value": "99"},
+        {"entry_id": 5, "bullet_index": 2, "kind": "technology", "value": "Go"},
+    ]
+    # The entry's dates back "2019"; only Claude's text that the facts no longer back refuses.
+    assert result.problems == ["'Engineer', bullet 3: its facts no longer contain 99, Go."]
+
+
+def test_review_flags_stale_facts_and_unshowable_entries() -> None:
+    statements = {1: statement(1, "Cut latency by 40% in Python.", ["Python"])}
+    content = ResumeContent(
+        summary=ContentSummary(text="Cut latency by 40%.", statement_ids=[1, 7], origin="claude"),
+        entries=[
+            ContentEntry(
+                entry_id=5,
+                bullets=[ContentBullet(text="Cut latency.", statement_ids=[7], origin="user")],
+            ),
+            ContentEntry(entry_id=6, bullets=[]),
+        ],
+    )
+    result = review(content, statements)
+    assert {"kind": "stale_fact", "entry_id": None, "bullet_index": None, "value": 7} in (
+        result.flags
+    )
+    assert {"kind": "stale_fact", "entry_id": 5, "bullet_index": 0, "value": 7} in result.flags
+    assert {"kind": "stale_fact", "entry_id": 6, "bullet_index": None, "value": 6} in result.flags
+    assert result.problems == [
+        "The summary: a fact it cites was removed or rejected.",
+        "'Engineer', bullet 1: a fact it cites was removed or rejected.",
+        "Entry 6: this fact was removed or rejected.",
+    ]
+    project = FactEntry(kind=FactKind.PROJECT, title="Tool")
+    project.id = 5
+    unshown = review(
+        ResumeContent(entries=[ContentEntry(entry_id=5, bullets=[])]), {}, {5: project}
+    )
+    assert unshown.problems == [
+        "'Engineer' (project) has no block in your template. Remove it or change its kind."
     ]
 
 

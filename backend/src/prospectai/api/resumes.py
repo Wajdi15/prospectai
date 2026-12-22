@@ -339,10 +339,10 @@ def review_resume(
 
 
 @resumes_router.post("/resumes/{resume_id}/approve", response_model=ResumeOut)
-def approve_resume(resume_id: int, session: SessionDep) -> ResumeOut:
+def approve_resume(resume_id: int, session: SessionDep, paths: PathsDep) -> ResumeOut:
     try:
         resume = service.get_resume(session, resume_id)
-        return _out(session, service.approve_resume(session, resume))
+        return _out(session, service.approve_resume(session, resume, paths=paths))
     except service.ResumeError as exc:
         session.rollback()
         raise _error(exc) from exc
