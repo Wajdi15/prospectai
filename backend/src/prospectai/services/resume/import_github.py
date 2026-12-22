@@ -145,11 +145,14 @@ def _repo_from_json(item: object) -> RepoInfo:
 def _list(session: _Session, username: str) -> list[RepoInfo]:
     repos: list[RepoInfo] = []
     for page in range(1, MAX_PAGES + 1):
-        result = session.get(
-            f"{GITHUB_API}/users/{username}/repos",
-            accept="application/vnd.github+json",
-            params={"type": "owner", "sort": "pushed", "per_page": PER_PAGE, "page": page},
-        )
+        try:
+            result = session.get(
+                f"{GITHUB_API}/users/{username}/repos",
+                accept="application/vnd.github+json",
+                params={"type": "owner", "sort": "pushed", "per_page": PER_PAGE, "page": page},
+            )
+        except ResponseTooLargeError as exc:
+            raise GithubError("GitHub returned too much data") from exc
         if result.status_code == 404:
             raise GithubError("GitHub user not found")
         if not result.ok:

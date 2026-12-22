@@ -328,3 +328,9 @@ def test_long_readme_paragraph_is_cut_at_a_word(fake_web):
     entries, _ = import_repositories(fake_web.client(), "alex-example", ["demo"])
     text = entries[0].statements[0].text
     assert len(text) <= 500 and text.endswith("word")
+
+
+def test_oversized_listing_is_a_github_error(fake_web):
+    fake_web.add(REPOS_URL, text="[" + " " * 2_100_000 + "]", content_type="application/json")
+    with pytest.raises(GithubError, match="too much data"):
+        list_repositories(fake_web.client(), GH_USER)
