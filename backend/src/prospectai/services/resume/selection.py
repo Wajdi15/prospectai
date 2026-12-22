@@ -46,7 +46,11 @@ def select_facts(
     max_statements: int = MAX_STATEMENTS,
     max_entries: int = MAX_ENTRIES,
 ) -> Selection:
-    """Rank statements by requirement overlap and apply the statement and entry caps."""
+    """Rank statements by requirement overlap and apply the statement and entry caps.
+
+    Statements that match no requirement (score 0) are not pre-selected; the user can tick
+    them. Education entries are always added.
+    """
     prepared = [(r, _technologies(find_skills(r.text)), _words(r.text)) for r in requirements]
 
     entry_order: dict[int, int] = {}
@@ -62,9 +66,10 @@ def select_facts(
             total += weight * (len(techs & req_techs) * TECHNOLOGY_POINTS + len(words & req_words))
         return total
 
+    scores = [score(statement) for statement in statements]
     ranked = sorted(
-        range(len(statements)),
-        key=lambda i: (-score(statements[i]), entry_order[statements[i].entry_id], i),
+        (i for i in range(len(statements)) if scores[i] > 0),
+        key=lambda i: (-scores[i], entry_order[statements[i].entry_id], i),
     )
 
     chosen_entries: set[int] = set()
