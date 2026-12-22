@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import {
   CHANNEL_LABELS,
   DemoBadge,
@@ -21,6 +21,7 @@ import {
   type Profile,
   type ProspectDetail as Detail,
   type ProspectStatus,
+  type Resume,
   type VerificationStatus,
 } from "@/lib/api";
 
@@ -214,6 +215,61 @@ function Workflow({
   );
 }
 
+function TailorResumeCard({ prospectId }: { prospectId: number }) {
+  const navigate = useNavigate();
+  const [items, setItems] = useState<Resume[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .resumes({ prospect_id: prospectId })
+      .then(setItems)
+      .catch(() => setItems([]));
+  }, [prospectId]);
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const resume = await api.startResume(prospectId);
+      navigate(`/resumes/${resume.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Résumé</CardTitle>
+        <CardDescription>
+          A résumé built from your approved facts and the requirements of this posting.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {error && <Alert variant="error">{error}</Alert>}
+        {items.length > 0 && (
+          <ul className="space-y-1">
+            {items.map((r) => (
+              <li key={r.id}>
+                <Link className="text-primary hover:underline" to={`/resumes/${r.id}`}>
+                  Version {r.version}
+                </Link>{" "}
+                <Badge variant="outline">{r.status}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Button disabled={busy} onClick={start}>
+          Tailor résumé
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ProspectDetailPage({ profile }: { profile?: Profile }) {
   const id = Number(useParams().id);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -309,6 +365,10 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
           />
         </CardContent>
       </Card>
+
+      {(detail.kind === "job" || detail.kind === "research") && (
+        <TailorResumeCard key={detail.id} prospectId={detail.id} />
+      )}
 
       <Card>
         <CardHeader>

@@ -16,6 +16,7 @@ import { ProspectDetailPage } from "@/pages/ProspectDetail";
 import { ProspectsPage } from "@/pages/Prospects";
 import { ResearchPage } from "@/pages/Research";
 import { ResearchRunPage } from "@/pages/ResearchRunPage";
+import { ResumePage, ResumesPage } from "@/pages/Resumes";
 import { SettingsPage } from "@/pages/Settings";
 import { TrackerPage } from "@/pages/Tracker";
 
@@ -25,6 +26,7 @@ const NAV = [
   { to: "/campaigns", label: "Campaigns" },
   { to: "/prospects", label: "Prospects" },
   { to: "/drafts", label: "Drafts" },
+  { to: "/resumes", label: "Résumés" },
   { to: "/tracker", label: "Tracker" },
   { to: "/analytics", label: "Analytics" },
   { to: "/history", label: "History" },
@@ -136,6 +138,8 @@ function AppRoutes() {
         <Route path="/prospects/:id" element={<ProspectDetailPage profile={profile} />} />
         <Route path="/drafts" element={<DraftsPage />} />
         <Route path="/drafts/:id" element={<DraftPage />} />
+        <Route path="/resumes" element={<ResumesPage />} />
+        <Route path="/resumes/:id" element={<ResumePage profile={profile} />} />
         <Route path="/tracker" element={<TrackerPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/profile" element={<ProfilePage profile={profile} onChange={reload} />} />

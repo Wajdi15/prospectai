@@ -217,6 +217,7 @@ export interface ResearchRun {
   finished_at: string | null;
   import_report: ItemReport[] | null;
   draft_id: number | null;
+  resume_id: number | null;
 }
 
 export interface RunCreate {
@@ -777,6 +778,63 @@ export interface ResumeSettings {
 
 export type ResumeSettingsInput = Omit<ResumeSettings, "engine_found">;
 
+export type ResumeLanguage = "en" | "fr" | "de";
+export type ResumeStatus = "draft" | "approved" | "prepared" | "discarded";
+export type ResumeOrigin = "claude" | "user";
+
+export interface ResumeBullet {
+  text: string;
+  statement_ids: number[];
+  origin: ResumeOrigin;
+}
+
+export interface ResumeContent {
+  summary: { text: string; statement_ids: number[]; origin: ResumeOrigin } | null;
+  entries: { entry_id: number; bullets: ResumeBullet[] }[];
+  skills: string[];
+  coverage: { requirement_id: number | string; statement_ids: number[]; status: "covered" | "partial" | "gap" }[];
+}
+
+export type ResumeFlag =
+  | { entry_id: number; bullet_index: number; kind: "number" | "technology"; value: string }
+  | { kind: "skill"; value: string }
+  | { kind: "build"; message: string };
+
+export interface ResumeVerdict {
+  entry_id: number;
+  bullet_index: number;
+  verdict: "supported" | "overstated" | "unsupported";
+  reason: string;
+}
+
+export interface Resume {
+  id: number;
+  prospect_id: number;
+  title: string;
+  organization: string | null;
+  version: number;
+  language: ResumeLanguage;
+  status: ResumeStatus;
+  snapshot: { method: string; fetched_at: string; needs_confirmation: boolean } | null;
+  requirements: { kind: string; text: string }[];
+  selection: { entry_ids: number[]; statement_ids: number[] };
+  content: ResumeContent | null;
+  flags: ResumeFlag[];
+  review: { content_version: number; verdicts: ResumeVerdict[] } | null;
+  writer_run_id: number | null;
+  reviewer_run_id: number | null;
+  pdf_pages: number | null;
+  prepared_at: string | null;
+  is_demo: boolean;
+}
+
+export interface ResumeUpdate {
+  language?: ResumeLanguage;
+  selection?: { entry_ids: number[]; statement_ids: number[] };
+  content?: ResumeContent;
+  confirm_open?: boolean;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -1034,4 +1092,19 @@ export const api = {
   resumeSettings: () => request<ResumeSettings>("/api/resume/settings"),
   saveResumeSettings: (data: ResumeSettingsInput) =>
     request<ResumeSettings>("/api/resume/settings", json("PUT", data)),
+
+  startResume: (prospectId: number) =>
+    request<Resume>(`/api/prospects/${prospectId}/resumes`, { method: "POST" }),
+  resumes: (query: { prospect_id?: number; status?: ResumeStatus | "" } = {}) =>
+    request<Resume[]>(`/api/resumes${queryString(query)}`),
+  resume: (id: number) => request<Resume>(`/api/resumes/${id}`),
+  updateResume: (id: number, data: ResumeUpdate) =>
+    request<Resume>(`/api/resumes/${id}`, json("PATCH", data)),
+  writeResume: (id: number, mode: ClaudeMode) =>
+    request<{ run_id: number }>(`/api/resumes/${id}/write`, json("POST", { mode })),
+  reviewResume: (id: number, mode: ClaudeMode) =>
+    request<{ run_id: number }>(`/api/resumes/${id}/review`, json("POST", { mode })),
+  approveResume: (id: number) => request<Resume>(`/api/resumes/${id}/approve`, { method: "POST" }),
+  buildResume: (id: number) => request<Resume>(`/api/resumes/${id}/build`, { method: "POST" }),
+  discardResume: (id: number) => request<Resume>(`/api/resumes/${id}/discard`, { method: "POST" }),
 };

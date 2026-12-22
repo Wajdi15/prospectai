@@ -1,10 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
-import { ApiError, api, type FactEntry, type FactStatement } from "@/lib/api";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, api, type FactEntry, type FactStatement, type Resume } from "@/lib/api";
 import { ResumeSettingsCard } from "@/components/ResumeSettingsCard";
 import { FactsPage } from "@/pages/Facts";
+import { ResumePage } from "@/pages/Resumes";
+import { ProspectDetailPage } from "@/pages/ProspectDetail";
 
 const statement: FactStatement = {
   id: 7,
@@ -218,5 +220,220 @@ describe("Résumé settings card", () => {
     await user.selectOptions(screen.getByLabelText("Page limit"), "2");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ page_limit: 2, engine: "pdflatex" }));
+  });
+});
+
+const approvedStatement: FactStatement = { ...statement, status: "approved" };
+const approvedEntry: FactEntry = { ...entry, statements: [approvedStatement, { ...approvedStatement, id: 8, text: "Led a team of three." }] };
+
+const baseResume: Resume = {
+  id: 5,
+  prospect_id: 2,
+  title: "Backend Engineer",
+  organization: "Example Labs",
+  version: 1,
+  language: "en",
+  status: "draft",
+  snapshot: { method: "page", fetched_at: "2026-12-22T10:00:00Z", needs_confirmation: false },
+  requirements: [
+    { kind: "must", text: "Python" },
+    { kind: "must", text: "Kubernetes" },
+  ],
+  selection: { entry_ids: [3], statement_ids: [7, 8] },
+  content: null,
+  flags: [],
+  review: null,
+  writer_run_id: null,
+  reviewer_run_id: null,
+  pdf_pages: null,
+  prepared_at: null,
+  is_demo: false,
+};
+
+const written: Resume = {
+  ...baseResume,
+  content: {
+    summary: null,
+    entries: [{ entry_id: 3, bullets: [{ text: "Built a REST API with FastAPI.", statement_ids: [7], origin: "claude" }] }],
+    skills: [],
+    coverage: [
+      { requirement_id: 0, statement_ids: [7], status: "covered" },
+      { requirement_id: 1, statement_ids: [], status: "gap" },
+    ],
+  },
+};
+
+function renderResume() {
+  return render(
+    <MemoryRouter initialEntries={["/resumes/5"]}>
+      <Routes>
+        <Route path="/resumes/:id" element={<ResumePage />} />
+        <Route path="/research/:id" element={<p>run page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe("Résumé pages", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("starts a résumé from a prospect", async () => {
+    vi.spyOn(api, "prospect").mockResolvedValue({
+      id: 2, kind: "job", title: "Backend Engineer", campaign_id: 1, campaign_name: "c",
+      score_total: 50, score: null, channels: [], contacts: [], evidence: [], organization: null,
+      is_demo: false, eligibility_status: "eligible", eligibility_reasons: [], activities: [], status: "new", requirements_text: null,
+    } as never);
+    vi.spyOn(api, "resumes").mockResolvedValue([]);
+    const start = vi.spyOn(api, "startResume").mockResolvedValue(baseResume);
+    vi.spyOn(api, "resume").mockResolvedValue(baseResume);
+    vi.spyOn(api, "facts").mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/prospects/2"]}>
+        <Routes>
+          <Route path="/prospects/:id" element={<ProspectDetailPage />} />
+          <Route path="/resumes/:id" element={<p>editor opened</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Tailor résumé" }));
+    expect(start).toHaveBeenCalledWith(2);
+    expect(await screen.findByText("editor opened")).toBeInTheDocument();
+  });
+
+  it("saves the selection when a fact is unticked", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue(baseResume);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue({
+      ...baseResume,
+      selection: { entry_ids: [3], statement_ids: [7] },
+    });
+    const user = userEvent.setup();
+    renderResume();
+
+    const second = await screen.findByLabelText("Led a team of three.");
+    expect(second).toBeChecked();
+    expect(screen.getByLabelText("Built a REST API with FastAPI.")).toBeChecked();
+    await user.click(second);
+    expect(update).toHaveBeenCalledWith(5, { selection: { entry_ids: [3], statement_ids: [7] } });
+    expect(await screen.findByLabelText("Led a team of three.")).not.toBeChecked();
+  });
+
+  it("flags an edited number and adds it as an approved fact", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue(written);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const edited = { ...written.content!, entries: [{ entry_id: 3, bullets: [{ text: "Built 40 REST APIs.", statement_ids: [7], origin: "user" as const }] }] };
+    const update = vi
+      .spyOn(api, "updateResume")
+      .mockResolvedValueOnce({
+        ...written,
+        content: edited,
+        flags: [{ entry_id: 3, bullet_index: 0, kind: "number", value: "40" }],
+      })
+      .mockResolvedValueOnce({
+        ...written,
+        content: { ...edited, entries: [{ entry_id: 3, bullets: [{ text: "Built 40 REST APIs.", statement_ids: [7, 99], origin: "user" }] }] },
+      });
+    const add = vi.spyOn(api, "addStatement").mockResolvedValue({ ...approvedStatement, id: 99, text: "Built 40 REST APIs." });
+    const decide = vi.spyOn(api, "setFactStatus").mockResolvedValue({ ...approvedStatement, id: 99 });
+    const user = userEvent.setup();
+    renderResume();
+
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Bullet 1 text");
+    await user.clear(box);
+    await user.type(box, "Built 40 REST APIs.");
+    await user.click(screen.getByRole("button", { name: "Save bullet" }));
+    expect(update).toHaveBeenNthCalledWith(1, 5, { content: edited });
+    expect(await screen.findByText(/The number “40” is not in this bullet's facts/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add as a fact" }));
+    expect(add).toHaveBeenCalledWith(3, "Built 40 REST APIs.");
+    expect(decide).toHaveBeenCalledWith("statements", 99, "approved");
+    expect(update).toHaveBeenNthCalledWith(2, 5, {
+      content: expect.objectContaining({
+        entries: [{ entry_id: 3, bullets: [expect.objectContaining({ statement_ids: [7, 99] })] }],
+      }),
+    });
+    await vi.waitFor(() => expect(screen.queryByText(/is not in this bullet's facts/)).not.toBeInTheDocument());
+  });
+
+  it("lists gaps and adds a bullet from facts", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue(written);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue(written);
+    const user = userEvent.setup();
+    renderResume();
+
+    const gaps = (await screen.findByText("Gaps")).parentElement!;
+    expect(within(gaps).getByText("Kubernetes")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Fact to add to orders-api"), "8");
+    await user.click(screen.getByRole("button", { name: "Add from facts" }));
+    const bullets = (update.mock.calls[0][1].content!.entries[0].bullets);
+    expect(bullets[1]).toEqual({ text: "Led a team of three.", statement_ids: [8], origin: "user" });
+  });
+
+  it("asks to confirm a stored posting", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue({
+      ...baseResume,
+      snapshot: { method: "stored", fetched_at: "2026-12-22T10:00:00Z", needs_confirmation: true },
+    });
+    vi.spyOn(api, "facts").mockResolvedValue([]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue(baseResume);
+    const user = userEvent.setup();
+    renderResume();
+
+    expect(await screen.findByText(/could not be re-read/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText(/I checked that the posting is still open/));
+    expect(update).toHaveBeenCalledWith(5, { confirm_open: true });
+  });
+
+  it("approves, builds and downloads", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue(written);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    vi.spyOn(api, "approveResume").mockResolvedValue({ ...written, status: "approved" });
+    const build = vi
+      .spyOn(api, "buildResume")
+      .mockResolvedValue({ ...written, status: "prepared", pdf_pages: 1 });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response("x", { headers: { "Content-Disposition": 'attachment; filename="resume.pdf"' } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderResume();
+
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await user.click(await screen.findByRole("button", { name: "Build" }));
+    expect(build).toHaveBeenCalledWith(5);
+    expect(await screen.findByText("Built: 1 page.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Download .pdf" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/resumes/5/resume.pdf",
+      expect.objectContaining({ headers: { "X-ProspectAI-Request": "1" } }),
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it("blocks Approve on an unsupported verdict and starts a review", async () => {
+    vi.spyOn(api, "resume").mockResolvedValue({
+      ...written,
+      review: {
+        content_version: 1,
+        verdicts: [{ entry_id: 3, bullet_index: 0, verdict: "unsupported", reason: "No fact says this." }],
+      },
+    });
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const review = vi.spyOn(api, "reviewResume").mockResolvedValue({ run_id: 9 });
+    const user = userEvent.setup();
+    renderResume();
+
+    expect(await screen.findByText("No fact says this.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Review with Claude" }));
+    expect(review).toHaveBeenCalledWith(5, "manual");
+    expect(await screen.findByText("run page")).toBeInTheDocument();
   });
 });
