@@ -187,6 +187,21 @@ def _snippet(line: str) -> str:
     return redact(" ".join(line[:400].split()))[:160]
 
 
+def find_skills(text: str) -> list[str]:
+    """Canonical skill names found in the text, in order of first appearance."""
+    found: list[tuple[int, str]] = []
+    for canonical, pattern in _SKILL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            found.append((match.start(), canonical))
+    found.sort()
+    result: list[str] = []
+    for _, canonical in found:
+        if canonical not in result:
+            result.append(canonical)
+    return result
+
+
 def extract_suggestions(text: str) -> list[Suggestion]:
     suggestions: list[Suggestion] = []
     seen: set[tuple[str, str]] = set()
