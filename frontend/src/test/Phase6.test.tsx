@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, api, type FactEntry, type FactStatement } from "@/lib/api";
+import { ResumeSettingsCard } from "@/components/ResumeSettingsCard";
 import { FactsPage } from "@/pages/Facts";
 
 const statement: FactStatement = {
@@ -162,5 +163,60 @@ describe("Facts page", () => {
     renderPage();
     await user.click(await screen.findByRole("button", { name: "Import from my CV" }));
     expect(await screen.findByText("Upload a CV first.")).toBeInTheDocument();
+  });
+});
+
+describe("Résumé settings card", () => {
+  const settings = {
+    engine: "pdflatex" as const,
+    engine_path: null,
+    engine_found: false,
+    page_limit: 1,
+    section_titles: {
+      en: { summary: "Summary", experience: "Experience", projects: "Projects", skills: "Skills", education: "Education" },
+      fr: { summary: "Profil", experience: "Expérience", projects: "Projets", skills: "Compétences", education: "Formation" },
+      de: { summary: "Profil", experience: "Berufserfahrung", projects: "Projekte", skills: "Kenntnisse", education: "Ausbildung" },
+    },
+  };
+  const template = { files: ["cv.tex"], main: "cv.tex", uploaded_at: "2026-12-22T10:00:00Z" };
+
+  it("shows problems with line numbers and copies the snippet", async () => {
+    vi.spyOn(api, "resumeSettings").mockResolvedValue(settings);
+    vi.spyOn(api, "resumeTemplate").mockResolvedValue(template);
+    vi.spyOn(api, "resumeSnippet").mockResolvedValue({ snippet: "\\newcommand{\\paSection}[1]{#1}" });
+    vi.spyOn(api, "checkResumeTemplate").mockResolvedValue({
+      ok: false,
+      blocks: ["summary"],
+      problems: [
+        { line: 12, message: "Block 'summary' is never ended." },
+        { line: null, message: "No template uploaded." },
+      ],
+    });
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<ResumeSettingsCard />);
+
+    expect(await screen.findByText("cv.tex")).toBeInTheDocument();
+    expect(await screen.findByText("No engine found — you can still download the .tex files.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText("Line 12: Block 'summary' is never ended.")).toBeInTheDocument();
+    expect(screen.getByText("No template uploaded.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(write).toHaveBeenCalledWith("\\newcommand{\\paSection}[1]{#1}");
+  });
+
+  it("saves the settings", async () => {
+    vi.spyOn(api, "resumeSettings").mockResolvedValue({ ...settings, engine_found: true });
+    vi.spyOn(api, "resumeTemplate").mockResolvedValue(null);
+    vi.spyOn(api, "resumeSnippet").mockResolvedValue({ snippet: "x" });
+    const save = vi.spyOn(api, "saveResumeSettings").mockResolvedValue(settings);
+    const user = userEvent.setup();
+    render(<ResumeSettingsCard />);
+
+    expect(await screen.findByText("Engine found")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Page limit"), "2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ page_limit: 2, engine: "pdflatex" }));
   });
 });

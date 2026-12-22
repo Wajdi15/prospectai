@@ -753,6 +753,30 @@ export interface GithubRepo {
   pushed_at: string;
 }
 
+export interface ResumeTemplateInfo {
+  files: string[];
+  main: string;
+  uploaded_at: string;
+}
+
+export interface ResumeTemplateCheck {
+  ok: boolean;
+  blocks: string[];
+  problems: { line: number | null; message: string }[];
+}
+
+export type ResumeEngine = "pdflatex" | "xelatex" | "lualatex";
+
+export interface ResumeSettings {
+  engine: ResumeEngine;
+  engine_path: string | null;
+  engine_found: boolean;
+  page_limit: number;
+  section_titles: Record<string, Record<string, string>>;
+}
+
+export type ResumeSettingsInput = Omit<ResumeSettings, "engine_found">;
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -994,4 +1018,20 @@ export const api = {
     request<FactImportResult>("/api/facts/import/github", json("POST", { username, repos })),
   importPortfolio: (url: string, text: string) =>
     request<FactImportResult>("/api/facts/import/portfolio", json("POST", { url, text })),
+
+  resumeTemplate: () => request<ResumeTemplateInfo | null>("/api/resume/template"),
+  uploadResumeTemplate: (files: File[]) => {
+    const form = new FormData();
+    files.forEach((file) => form.append("files", file));
+    return request<{ template: ResumeTemplateInfo; check: ResumeTemplateCheck }>(
+      "/api/resume/template",
+      { method: "PUT", body: form },
+    );
+  },
+  deleteResumeTemplate: () => request<void>("/api/resume/template", { method: "DELETE" }),
+  checkResumeTemplate: () => request<ResumeTemplateCheck>("/api/resume/template/check"),
+  resumeSnippet: () => request<{ snippet: string }>("/api/resume/template/snippet"),
+  resumeSettings: () => request<ResumeSettings>("/api/resume/settings"),
+  saveResumeSettings: (data: ResumeSettingsInput) =>
+    request<ResumeSettings>("/api/resume/settings", json("PUT", data)),
 };

@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, Badge } from "@/components/ui/form";
 import { api, type ClaudeCliStatus, type DataLocations } from "@/lib/api";
 import { OutreachSettingsCard } from "@/components/OutreachSettingsCard";
+import { ResumeSettingsCard } from "@/components/ResumeSettingsCard";
 import { ResearchSettingsCard } from "@/components/ResearchSettingsCard";
 import { CordisPanel, SourcesPanel } from "@/components/SourcesPanel";
 
@@ -92,6 +93,8 @@ export function SettingsPage() {
       <ResearchSettingsCard />
 
       <OutreachSettingsCard />
+
+      <ResumeSettingsCard />
 
       <Card>
         <CardHeader>
