@@ -332,6 +332,36 @@ describe("Résumé pages", () => {
     expect(await screen.findByLabelText("Led a team of three.")).not.toBeChecked();
   });
 
+  it("keeps education entries in the selection and lets you untick them", async () => {
+    const degree: FactEntry = {
+      ...entry,
+      id: 9,
+      kind: "education",
+      title: "MSc Computer Science",
+      url: null,
+      source: "manual",
+      source_ref: null,
+      statements: [],
+    };
+    vi.spyOn(api, "resume").mockResolvedValue({
+      ...baseResume,
+      selection: { entry_ids: [3, 9], statement_ids: [7, 8] },
+    });
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry, degree]);
+    const update = vi
+      .spyOn(api, "updateResume")
+      .mockImplementation(async (_id, body) => ({ ...baseResume, selection: body.selection ?? baseResume.selection }));
+    const user = userEvent.setup();
+    renderResume();
+
+    await user.click(await screen.findByLabelText("Led a team of three."));
+    expect(update).toHaveBeenLastCalledWith(5, { selection: { entry_ids: [3, 9], statement_ids: [7] } });
+    const school = screen.getByLabelText("Show MSc Computer Science");
+    expect(school).toBeChecked();
+    await user.click(school);
+    expect(update).toHaveBeenLastCalledWith(5, { selection: { entry_ids: [3], statement_ids: [7] } });
+  });
+
   it("offers only facts of the same kind (demo or real) as the résumé", async () => {
     vi.spyOn(api, "resume").mockResolvedValue(baseResume);
     const demoEntry: FactEntry = {

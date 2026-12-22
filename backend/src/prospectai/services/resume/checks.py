@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Container
 from dataclasses import dataclass, field
 
 from prospectai.db.models import FactEntry, FactStatement
@@ -250,8 +251,17 @@ def check_result(result: ResumeResult, task: ResumeTask, approved_skills: set[st
     return list(dict.fromkeys(reasons))
 
 
-def to_content(result: ResumeResult, task: ResumeTask) -> ResumeContent:
-    """Stored content of a checked result: local ids become database ids, origin `claude`."""
+_EDUCATION_KINDS = ("education", "certification")
+
+
+def to_content(
+    result: ResumeResult, task: ResumeTask, approved: Container[int] | None = None
+) -> ResumeContent:
+    """Stored content of a checked result: local ids become database ids, origin `claude`.
+
+    When the template shows education, the task's education and certification entries that
+    the result left out are added without bullets (only those in `approved`, when given).
+    """
     ids = task.id_map
 
     def mapped(local: list[str]) -> list[int]:
@@ -262,18 +272,28 @@ def to_content(result: ResumeResult, task: ResumeTask) -> ResumeContent:
         summary = ContentSummary(
             text=result.summary.text, statement_ids=mapped(result.summary.facts), origin="claude"
         )
+    entries = [
+        ContentEntry(
+            entry_id=ids[item.entry],
+            bullets=[
+                ContentBullet(text=b.text, statement_ids=mapped(b.facts), origin="claude")
+                for b in item.bullets
+            ],
+        )
+        for item in result.entries
+    ]
+    if "education" in task.blocks:
+        written = {item.entry for item in result.entries}
+        entries += [
+            ContentEntry(entry_id=ids[entry.id], bullets=[])
+            for entry in task.entries
+            if entry.kind in _EDUCATION_KINDS
+            and entry.id not in written
+            and (approved is None or ids[entry.id] in approved)
+        ]
     return ResumeContent(
         summary=summary,
-        entries=[
-            ContentEntry(
-                entry_id=ids[item.entry],
-                bullets=[
-                    ContentBullet(text=b.text, statement_ids=mapped(b.facts), origin="claude")
-                    for b in item.bullets
-                ],
-            )
-            for item in result.entries
-        ],
+        entries=entries,
         skills=list(result.skills),
         coverage=[
             {

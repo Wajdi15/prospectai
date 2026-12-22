@@ -121,15 +121,27 @@ function SelectionPanel({
   disabled: boolean;
 }) {
   const chosen = new Set(resume.selection.statement_ids);
+  // Education and certification entries are shown even without a ticked fact.
+  const shown = new Set(resume.selection.entry_ids);
+  const isSchool = (e: FactEntry) => e.kind === "education" || e.kind === "certification";
+  const save = (statements: Set<number>, schools: Set<number>) =>
+    onSave({
+      entry_ids: entries
+        .filter((e) => e.statements.some((s) => statements.has(s.id)) || (isSchool(e) && schools.has(e.id)))
+        .map((e) => e.id),
+      statement_ids: [...statements],
+    });
   const toggle = (statementId: number) => {
     const next = new Set(chosen);
     if (next.has(statementId)) next.delete(statementId);
     else next.add(statementId);
-    const statement_ids = [...next];
-    const entry_ids = entries
-      .filter((e) => e.statements.some((s) => next.has(s.id)))
-      .map((e) => e.id);
-    onSave({ entry_ids, statement_ids });
+    save(next, shown);
+  };
+  const toggleSchool = (entryId: number) => {
+    const next = new Set(shown);
+    if (next.has(entryId)) next.delete(entryId);
+    else next.add(entryId);
+    save(chosen, next);
   };
   return (
     <Card>
@@ -148,6 +160,19 @@ function SelectionPanel({
         {entries.map((entry) => (
           <fieldset key={entry.id} className="space-y-1">
             <legend className="text-sm font-medium">{entry.title}</legend>
+            {isSchool(entry) && (
+              <div className="flex items-start gap-2 text-sm">
+                <input
+                  id={`entry-${entry.id}`}
+                  type="checkbox"
+                  className="mt-1"
+                  checked={shown.has(entry.id)}
+                  disabled={disabled}
+                  onChange={() => toggleSchool(entry.id)}
+                />
+                <label htmlFor={`entry-${entry.id}`}>Show {entry.title}</label>
+              </div>
+            )}
             {entry.statements.map((s) => (
               <div key={s.id} className="flex items-start gap-2 text-sm">
                 <input

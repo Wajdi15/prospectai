@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from prospectai.services.resume import build
 from prospectai.services.resume.template import STARTER_SNIPPET, store_template
 from tests.conftest import FakeWeb
-from tests.test_resumes import POSTING, TEMPLATE, URL
+from tests.test_resumes import FULL_TEMPLATE, POSTING, URL
 
 TEX = (
     "\\documentclass{article}\n" + STARTER_SNIPPET + "\\begin{document}\n"
@@ -168,7 +168,8 @@ def test_full_flow(
     assert client.get(f"/api/resumes/{resume_id}/resume.tex").status_code == 404
     assert client.get(f"/api/resumes/{resume_id}/resume.zip").status_code == 404
 
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    # The run was written with every block, so the degree is shown under education.
+    store_template(app_paths, [("cv.tex", FULL_TEMPLATE.encode())])
     monkeypatch.setattr(build, "find_engine", lambda prefs: None)
     built = client.post(f"/api/resumes/{resume_id}/build")
     assert built.status_code == 200, built.text

@@ -48,6 +48,17 @@ TEMPLATE = (
     "% prospectai:begin experience\n\\paSection{Experience}\n% prospectai:end experience\n"
     "\\end{document}\n"
 )
+# A template with every block, as when no template is stored yet.
+FULL_TEMPLATE = (
+    "\\documentclass{article}\n"
+    + STARTER_SNIPPET
+    + "\\begin{document}\n"
+    + "".join(
+        f"% prospectai:begin {block}\n% prospectai:end {block}\n"
+        for block in ("summary", "experience", "projects", "skills", "education")
+    )
+    + "\\end{document}\n"
+)
 
 
 def result_for(run, **changes):
@@ -63,7 +74,7 @@ def result_for(run, **changes):
                 "bullets": [{"text": "Built a payments API with Python.", "facts": ["F1"]}],
             }
         ],
-        "skills": ["Python"],
+        "skills": ["Python"] if "skills" in task["blocks"] else [],
         "coverage": [
             {"requirement": "R1", "facts": ["F1"], "status": "covered"},
             {"requirement": "R2", "facts": [], "status": "gap"},
@@ -98,7 +109,8 @@ def test_lifecycle(resume_ready, session: Session, app_paths, fake_web: FakeWeb,
     assert set(started.selection) == {"entry_ids", "statement_ids"}
     assert started.selection["statement_ids"] and started.content is None
 
-    # a writer result in manual mode
+    # a writer result in manual mode, for a template without an education block
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
     run = create_writer_run(session, app_paths, started, ResearchMode.MANUAL)
     summary = import_run_result(session, run, result_for(run))
     assert "résumé" in summary.notes
@@ -124,7 +136,6 @@ def test_lifecycle(resume_ready, session: Session, app_paths, fake_web: FakeWeb,
     assert approved.status == ResumeStatus.APPROVED
 
     # build with a fake engine
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
     monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
     prepared = build_resume(
         session, app_paths, ResumePreferences(), approved, runner=FakeRunner(pages=1)
@@ -310,7 +321,9 @@ def test_selection_keeps_only_approved_facts(resume_ready, session) -> None:
     assert resume_ready.content_version == 5
 
 
-def _approved(session, app_paths, resume):
+def _approved(session, app_paths, resume, *, template: bool = False):
+    if template:  # stored first, so the writer task has only the template's blocks
+        store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
     written(session, app_paths, resume)
     update_resume(session, resume, ResumeUpdate(confirm_open=True), now=NOW)
     return approve_resume(session, resume)
@@ -328,8 +341,7 @@ def test_build_draft_is_refused(resume_ready, session, app_paths) -> None:
 
 
 def test_build_too_many_pages_stays_approved(resume_ready, session, app_paths, monkeypatch) -> None:
-    resume = _approved(session, app_paths, resume_ready)
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    resume = _approved(session, app_paths, resume_ready, template=True)
     monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
     done = build_resume(session, app_paths, ResumePreferences(), resume, runner=FakeRunner(pages=2))
     assert done.status == ResumeStatus.APPROVED and done.tex_sha256 is None
@@ -339,8 +351,7 @@ def test_build_too_many_pages_stays_approved(resume_ready, session, app_paths, m
 
 
 def test_build_engine_failure_flag_replaced(resume_ready, session, app_paths, monkeypatch) -> None:
-    resume = _approved(session, app_paths, resume_ready)
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    resume = _approved(session, app_paths, resume_ready, template=True)
     monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
     runner = FakeRunner(exit_code=1)
     first = build_resume(session, app_paths, ResumePreferences(), resume, runner=runner)
@@ -361,8 +372,7 @@ def test_build_template_problem_goes_to_flags(resume_ready, session, app_paths) 
 
 
 def test_build_without_engine_exports_tex(resume_ready, session, app_paths, monkeypatch) -> None:
-    resume = _approved(session, app_paths, resume_ready)
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    resume = _approved(session, app_paths, resume_ready, template=True)
     monkeypatch.setattr(build, "find_engine", lambda prefs: None)
     done = build_resume(session, app_paths, ResumePreferences(), resume)
     assert done.status == ResumeStatus.PREPARED
@@ -408,8 +418,7 @@ def test_preparing_logs_one_timeline_entry(resume_ready, session, app_paths, mon
     from prospectai.db.enums import ActivityKind
     from prospectai.db.models import Activity
 
-    resume = _approved(session, app_paths, resume_ready)
-    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    resume = _approved(session, app_paths, resume_ready, template=True)
     monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
 
     def entries():

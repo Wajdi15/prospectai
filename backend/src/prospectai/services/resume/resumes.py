@@ -413,10 +413,11 @@ def import_writer_result(
     if result.status == "declined":
         reason = result.decline_reason or "no reason given"
         raise _fail_run(session, run, f"Claude declined: {reason}")
-    if _facts_changed(task, result, _facts(session, profile.id, demo=resume.is_demo)):
+    facts = _facts(session, profile.id, demo=resume.is_demo)
+    if _facts_changed(task, result, facts):
         raise _fail_run(session, run, FACT_CHANGED_MESSAGE)
 
-    resume.content = to_content(result, task).model_dump()
+    resume.content = to_content(result, task, facts.entries).model_dump()
     resume.flags = []
     resume.review = None
     resume.content_version += 1

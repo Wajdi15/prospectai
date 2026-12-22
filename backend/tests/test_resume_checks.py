@@ -282,7 +282,15 @@ def test_to_content_maps_ids() -> None:
     content = to_content(make_result(), make_task())
     assert content.summary is not None
     assert content.summary.statement_ids == [32] and content.summary.origin == "claude"
-    assert [e.entry_id for e in content.entries] == [21, 22]
+    # The degree the result left out is kept, without bullets, while education is shown.
+    assert [e.entry_id for e in content.entries] == [21, 22, 23]
+    assert content.entries[2].bullets == []
+    assert [e.entry_id for e in to_content(make_result(), make_task(), {21, 22}).entries] == [
+        21,
+        22,
+    ]
+    no_school = make_task(["summary", "experience", "projects", "skills"])
+    assert [e.entry_id for e in to_content(make_result(), no_school).entries] == [21, 22]
     assert content.entries[0].bullets[0].statement_ids == [31]
     assert content.entries[0].bullets[0].origin == "claude"
     assert content.skills == ["Python", "rust"]

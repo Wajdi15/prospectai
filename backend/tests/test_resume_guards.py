@@ -39,7 +39,7 @@ from prospectai.services.resume.writer import build_resume_task, create_writer_r
 from prospectai.services.robots import RobotsCache
 from tests.conftest import FakeWeb
 from tests.test_resume_build import ENGINE, FakeRunner
-from tests.test_resumes import NOW, POSTING, TEMPLATE, URL, result_for
+from tests.test_resumes import FULL_TEMPLATE, NOW, POSTING, TEMPLATE, URL, result_for
 
 
 def _demo_ids(session: Session) -> tuple[set[int], set[int]]:
@@ -125,6 +125,7 @@ def _run_with_two_bullets(session: Session, app_paths, resume):
 
 
 def _approvable(session: Session, app_paths, resume) -> None:
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])  # no education block
     run, result = _run_with_two_bullets(session, app_paths, resume)
     import_writer_result(session, run, result)
     update_resume(session, resume, ResumeUpdate(confirm_open=True), now=NOW)
@@ -367,3 +368,44 @@ def test_build_does_not_overwrite_an_edit_made_while_compiling(
     prepared = session.query(Activity).filter_by(kind=ActivityKind.RESUME_PREPARED).all()
     assert prepared == []
     assert not (app_paths.resume_output_dir / str(resume_ready.id) / "resume.pdf").exists()
+
+
+# --- I4: education entries -----------------------------------------------------------------------
+
+
+def test_education_entries_are_kept_and_rendered(
+    resume_ready, session: Session, app_paths, monkeypatch
+) -> None:
+    store_template(app_paths, [("cv.tex", FULL_TEMPLATE.encode())])
+    run = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    task = resume_task(run)
+    assert "education" in task.blocks
+    assert any("education" in rule for rule in task.rules)
+    school = next(entry for entry in task.entries if entry.kind == "education")
+    import_writer_result(session, run, result_for(run))  # the result leaves the degree out
+
+    entries = resume_ready.content["entries"]
+    assert {"entry_id": task.id_map[school.id], "bullets": []} in entries
+    update_resume(session, resume_ready, ResumeUpdate(confirm_open=True), now=NOW)
+    approve_resume(session, resume_ready, paths=app_paths)
+    monkeypatch.setattr(build, "find_engine", lambda prefs: ENGINE)
+    build_resume(session, app_paths, ResumePreferences(), resume_ready, runner=FakeRunner())
+    tex = (app_paths.resume_output_dir / str(resume_ready.id) / "resume.tex").read_text("utf-8")
+    assert "\\paEntry{MSc Computer Science}{Example University}{2020 - 2023}{Remote}" in tex
+
+    # Removing the degree by hand sticks: content saves never add entries.
+    content = ResumeContent.model_validate(resume_ready.content)
+    content.entries = [e for e in content.entries if e.entry_id != task.id_map[school.id]]
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    kept = [e["entry_id"] for e in resume_ready.content["entries"]]
+    assert task.id_map[school.id] not in kept
+
+
+def test_education_left_out_when_the_template_has_no_block(
+    resume_ready, session: Session, app_paths
+) -> None:
+    store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
+    run = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
+    import_writer_result(session, run, result_for(run, skills=[]))
+    kinds = {session.get(FactEntry, e["entry_id"]).kind for e in resume_ready.content["entries"]}
+    assert kinds == {FactKind.JOB}
