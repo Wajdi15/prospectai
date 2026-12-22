@@ -8,11 +8,12 @@ researchers.** ProspectAI finds jobs, freelance clients, decision-makers and res
 positions, and keeps the evidence for every one of them. It runs on your own computer and
 uses your own Claude subscription: no API key, no cloud database, no paid service.
 
-> **Status: Phase 5 of 7 (outreach).** Onboarding, research with Claude (Cowork, Claude
-> Code or manual chat), validated import with evidence, public sources, optional free-tier
-> providers, campaigns, explained scores, filters, evidence inspection, CSV/JSON export,
-> individual drafts with contact eligibility checks, application tracking and analytics
-> work. End-to-end and install tests come in Phase 6. See
+> **Status: Phase 6 of 8 (tailored résumés).** Onboarding, research with Claude (Cowork,
+> Claude Code or manual chat), validated import with evidence, public sources, optional
+> free-tier providers, campaigns, explained scores, filters, evidence inspection, CSV/JSON
+> export, individual drafts with contact eligibility checks, application tracking and
+> analytics, and checked tailored résumés in your own LaTeX design work. End-to-end and
+> install tests come in Phase 7. See
 > [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Contents
@@ -54,12 +55,12 @@ interviews or clients.
 
 ### How it works
 
-```
-React UI ──► FastAPI on 127.0.0.1 ──► SQLite in your app-data folder
-                    │
-                    ├──► exchange folder ◄──► Claude (Cowork, Claude Code CLI or manual chat)
-                    └──► public sources you turned on (job boards, registers, official websites)
-```
+* A React page in your browser talks to a FastAPI server that listens only on `127.0.0.1`.
+* The server keeps everything in a SQLite database in your app-data folder.
+* Claude (Cowork, the Claude Code CLI or manual chat) exchanges task and result files with
+  ProspectAI through a separate exchange folder.
+* Public sources you turned on (job boards, registers, official websites) are read by the
+  server itself.
 
 Everything Claude or a website returns is treated as untrusted data and checked against a
 schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -94,6 +95,29 @@ schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
   automatically) and how many prospects reached each stage.
 
 See [docs/OUTREACH.md](docs/OUTREACH.md).
+
+### Tailored résumés
+
+* **A fact bank you approve.** Import suggestions from your CV, your public GitHub
+  repositories (no token) or pasted portfolio text, or type them. Only facts you approved
+  are ever used, and each one keeps its source.
+* **Your own LaTeX design.** Upload your template and mark the blocks ProspectAI may fill
+  (summary, experience, projects, skills, education). Everything else in it is left alone,
+  and the text is escaped so it can never run as LaTeX.
+* **Tailored to one posting.** ProspectAI re-reads the posting, lists its requirements,
+  picks the language (English, French or German) and pre-selects the matching facts. Claude,
+  in your Claude mode with no tools, rewrites them as bullets that each cite their facts. It
+  receives only the selected facts, never your name, contact details or CV, and never
+  writes LaTeX.
+* **Checked before you see it.** Numbers and technologies must come from the cited facts;
+  contact details, links and placeholders are rejected. An optional second Claude run
+  reviews each bullet against its facts, and "unsupported" blocks approval.
+* **You stay in control.** Edit, approve and build with your local MiKTeX or TeX Live (shell
+  escape off, a page limit of 1 to 3), or download the `.tex` when no engine is installed.
+  Log "Application sent" with the version you used. ProspectAI never submits an
+  application.
+
+See [docs/RESUME.md](docs/RESUME.md).
 
 ## Screenshots
 
@@ -180,7 +204,7 @@ you click an action. Limits and what each one receives: [docs/SOURCES.md](docs/S
 
 | Kind | Sources |
 |---|---|
-| Public, no key | Greenhouse and Lever job boards, OpenAlex/ROR, CORDIS (from a file you download yourself), the French Recherche d'entreprises API, official company and university websites |
+| Public, no key | Greenhouse and Lever job boards, OpenAlex/ROR, CORDIS (from a file you download yourself), the French Recherche d'entreprises API, official company and university websites, and GitHub (only your own public repositories, to suggest résumé facts) |
 | Public, free key | UK Companies House |
 | Contact providers, free tiers only | Hunter, Verifalia |
 
@@ -197,7 +221,8 @@ you click an action. Limits and what each one receives: [docs/SOURCES.md](docs/S
 * ProspectAI stores data locally, but **anything you share with Claude is processed
   remotely by Anthropic** under your Claude account terms. Task files contain only the
   minimum professional context a task needs. Your CV file and database are never given
-  to Claude.
+  to Claude. A résumé task contains the facts you selected for that résumé (including
+  employers and dates), not your name or contact details.
 * Sources and providers you turn on receive what [docs/SOURCES.md](docs/SOURCES.md) lists
   for each one (for example, a company domain for Hunter).
 * Other programs running under your OS user account can read your data folder, just as
@@ -233,6 +258,7 @@ and coding agents are in [CLAUDE.md](CLAUDE.md).
 | [SOURCES.md](docs/SOURCES.md) | Every public source and provider, its limits and what it receives |
 | [SCORING.md](docs/SCORING.md) | Every scoring rule, with the default weights |
 | [OUTREACH.md](docs/OUTREACH.md) | Contact checks, country rules, drafts and tracking |
+| [RESUME.md](docs/RESUME.md) | Fact bank, LaTeX template, tailored résumés and what Claude receives |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, data flow and design decisions |
 | [DATABASE.md](docs/DATABASE.md) | Tables and migrations |
 | [PRIVACY.md](docs/PRIVACY.md) | What is stored, where, and who sees it |

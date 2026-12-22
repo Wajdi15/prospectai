@@ -21,6 +21,7 @@ allowance before every call, and you can set your own limit per source.
 | Recherche d'entreprises (FR) | Public | No | Company status and listed executives | Company names or SIREN numbers |
 | Hunter | Provider | Free key | Addresses Hunter found on public pages; mailbox checks | Domains and addresses you check |
 | Verifalia | Provider | Free account | Mailbox checks | Addresses you check |
+| GitHub | Public | No | Your own public repositories, as suggested project facts for résumés | The username you enter and the repository names you tick |
 | Prospeo | Provider | — | **Not supported** (see below) | Nothing |
 
 ## Shared rules
@@ -79,6 +80,27 @@ name, so you can type it; otherwise the site name is used.
 
 Both job-board sources keep only jobs in your target countries (or remote jobs), optionally
 filtered by keywords, and record the posting page as evidence and as the application URL.
+
+### GitHub (your public repositories, for résumé facts)
+
+Used only by Profile → Facts for résumés → GitHub, to suggest project facts
+([RESUME.md](RESUME.md)). It is not a prospect source and it is not turned on in Settings:
+it runs only when you click **List repositories** or **Import**.
+
+* Host: `api.github.com` only, through the same SSRF-safe client, with redirects not followed.
+  No token and no account are used, so only public data is read.
+* Calls: `GET /users/{username}/repos?type=owner&sort=pushed&per_page=100` (at most 3 pages)
+  and, for each repository you tick, `GET /repos/{owner}/{repo}/readme` as raw text, capped at
+  64 KB. The username must match `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`.
+* What GitHub receives: the username and the names of the repositories you tick, and an
+  ordinary request from your IP address. It receives nothing from your profile or CV.
+* **Allowance**: ProspectAI does not hardcode a quota. It reads `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset` from every answer. When the remaining count is 0 it makes no further
+  call, keeps what was already imported, and shows the reset time. Unauthenticated allowances
+  are small, so list first and tick only the repositories you want.
+* Everything it returns (descriptions, topics, README text) is untrusted data: it is only
+  trimmed, mapped to known skill names and stored as suggestions with the repository URL as
+  source. Nothing becomes a fact until you approve it.
 
 ### OpenAlex / ROR
 
