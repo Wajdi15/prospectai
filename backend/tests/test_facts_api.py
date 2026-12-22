@@ -196,3 +196,38 @@ def test_requests_need_the_header(client: TestClient) -> None:
     ):
         response = getattr(client, method)(path, headers={"X-ProspectAI-Request": ""})
         assert response.status_code == 403, (method, path)
+
+
+def test_rejected_fact_is_not_added_again_by_hand(onboarded: TestClient) -> None:
+    entry = onboarded.post(
+        "/api/facts/entries", json={"kind": "job", "title": "Engineer", "organization": "Example"}
+    ).json()
+    statement = onboarded.post(
+        f"/api/facts/entries/{entry['id']}/statements", json={"text": "Built a tool."}
+    ).json()
+    assert onboarded.post(f"/api/facts/statements/{statement['id']}/reject").status_code == 200
+    again = onboarded.post(
+        f"/api/facts/entries/{entry['id']}/statements", json={"text": "built a tool"}
+    )
+    assert again.status_code == 422
+    assert again.json()["detail"] == (
+        "This statement was rejected earlier. Restore it from 'Show rejected'."
+    )
+
+    assert onboarded.post(f"/api/facts/entries/{entry['id']}/reject").status_code == 200
+    duplicate = onboarded.post(
+        "/api/facts/entries", json={"kind": "job", "title": "engineer", "organization": "Example"}
+    )
+    assert duplicate.status_code == 422
+    assert "rejected earlier. Restore it from 'Show rejected'" in duplicate.json()["detail"]
+
+    # Restoring is approving again; edits and deletes stay available.
+    assert onboarded.post(f"/api/facts/entries/{entry['id']}/approve").json()["status"] == (
+        "approved"
+    )
+    edited = onboarded.patch(
+        f"/api/facts/statements/{statement['id']}",
+        json={"text": "Built a small tool.", "technologies": ["Python"]},
+    ).json()
+    assert (edited["text"], edited["technologies"]) == ("Built a small tool.", ["Python"])
+    assert onboarded.delete(f"/api/facts/statements/{statement['id']}").status_code == 204

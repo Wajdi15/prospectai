@@ -214,11 +214,18 @@ def get_statement(session: Session, profile_id: int, statement_id: int) -> FactS
     return statement
 
 
+def _refuse_existing(found: FactEntry | FactStatement | None, what: str) -> None:
+    if found is None:
+        return
+    if found.status == FactStatus.REJECTED:
+        raise FactError(f"This {what} was rejected earlier. Restore it from 'Show rejected'.")
+    raise FactError(f"This {what} already exists.")
+
+
 def add_entry(session: Session, profile: UserProfile, data: EntryIn) -> FactEntry:
     organization = _blank_to_none(data.organization)
     key = entry_key(data.kind, data.title, organization)
-    if _find_entry(session, profile.id, key):
-        raise FactError("This entry already exists.")
+    _refuse_existing(_find_entry(session, profile.id, key), "entry")
     probe = SuggestedEntry(
         kind=data.kind,
         title=data.title,
@@ -278,8 +285,7 @@ def add_statement(session: Session, entry: FactEntry, data: StatementIn) -> Fact
     if not text:
         raise FactError("The statement is empty.")
     key = statement_key(text)
-    if _find_statement(session, entry.id, key):
-        raise FactError("This statement already exists.")
+    _refuse_existing(_find_statement(session, entry.id, key), "statement")
     statement = FactStatement(
         entry_id=entry.id,
         text=text,

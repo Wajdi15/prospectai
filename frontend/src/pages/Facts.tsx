@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { DemoBadge, ExternalLink, formatDateTime } from "@/components/research";
+import { TagInput } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Input, Label, Select } from "@/components/ui/form";
@@ -115,9 +116,10 @@ function StatementEditor({
   done: () => void;
 }) {
   const [text, setText] = useState(statement.text);
+  const [technologies, setTechnologies] = useState(statement.technologies);
   const save = async () => {
     try {
-      await api.updateStatement(statement.id, text);
+      await api.updateStatement(statement.id, text, technologies);
       done();
       onSaved();
     } catch (e) {
@@ -134,6 +136,7 @@ function StatementEditor({
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
+      <TagInput label="Technologies" values={technologies} onChange={setTechnologies} maxLength={60} />
       <div className="flex gap-2">
         <Button size="sm" disabled={!text.trim()} onClick={save}>
           Save
@@ -157,6 +160,8 @@ function EntryEditor({
   onError: (text: string) => void;
   done: () => void;
 }) {
+  const [kind, setKind] = useState<FactKind>(entry.kind);
+  const [technologies, setTechnologies] = useState(entry.technologies);
   const [draft, setDraft] = useState({
     title: entry.title,
     organization: entry.organization ?? "",
@@ -169,6 +174,8 @@ function EntryEditor({
   const save = async () => {
     try {
       await api.updateEntry(entry.id, {
+        kind,
+        technologies,
         title: draft.title,
         organization: draft.organization || null,
         dates_text: draft.dates_text || null,
@@ -191,6 +198,20 @@ function EntryEditor({
   return (
     <div className="space-y-2">
       <div className="grid gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor={`entry-${entry.id}-kind`}>Kind</Label>
+          <Select
+            id={`entry-${entry.id}-kind`}
+            value={kind}
+            onChange={(e) => setKind(e.target.value as FactKind)}
+          >
+            {KINDS.map((k) => (
+              <option key={k} value={k}>
+                {k}
+              </option>
+            ))}
+          </Select>
+        </div>
         {fields.map(([key, label]) => (
           <div key={key} className="space-y-1">
             <Label htmlFor={`entry-${entry.id}-${key}`}>{label}</Label>
@@ -198,6 +219,7 @@ function EntryEditor({
           </div>
         ))}
       </div>
+      <TagInput label="Technologies" values={technologies} onChange={setTechnologies} maxLength={60} />
       <div className="flex gap-2">
         <Button size="sm" disabled={!draft.title.trim()} onClick={save}>
           Save
@@ -458,8 +480,39 @@ function ManualTab({
   );
 }
 
+const CITED_WARNING =
+  "Résumés that cite it will need fixing before you approve or build them again.";
+
+function FactActions({
+  label,
+  onEdit,
+  onReject,
+  onDelete,
+}: {
+  label: string;
+  onEdit: () => void;
+  onReject: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <span className="ml-2 inline-flex gap-1">
+      <Button size="sm" variant="ghost" aria-label={`Edit ${label}`} onClick={onEdit}>
+        Edit
+      </Button>
+      <Button size="sm" variant="ghost" aria-label={`Reject ${label}`} onClick={onReject}>
+        Reject
+      </Button>
+      <Button size="sm" variant="ghost" aria-label={`Delete ${label}`} onClick={onDelete}>
+        Delete
+      </Button>
+    </span>
+  );
+}
+
 export function FactsPage() {
   const [tab, setTab] = useState<Tab>("cv");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [showRejected, setShowRejected] = useState(false);
   const [entries, setEntries] = useState<FactEntry[] | null>(null);
   const [note, setNote] = useState<Note | null>(null);
 
@@ -503,6 +556,14 @@ export function FactsPage() {
   );
   const approved = live.filter((e) => e.status === "approved");
   const nothing = suggestedEntries.length === 0 && suggestedStatements.length === 0;
+  const rejectedEntries = (entries ?? []).filter((e) => e.status === "rejected");
+  const rejectedStatements = (entries ?? []).flatMap((e) =>
+    e.statements.filter((s) => s.status === "rejected").map((s) => ({ entry: e, statement: s })),
+  );
+  const remove = (kind: "entry" | "statement", id: number, question: string) => {
+    if (!window.confirm(`${question} ${CITED_WARNING}`)) return;
+    void guard(() => (kind === "entry" ? api.deleteEntry(id) : api.deleteStatement(id)));
+  };
 
   return (
     <div className="space-y-6">
@@ -619,22 +680,105 @@ export function FactsPage() {
             )}
             {approved.map((entry) => (
               <div key={entry.id} className="space-y-1">
-                <p className="text-sm font-medium">
-                  {entryLine(entry)} <Badge variant="outline">{entry.kind}</Badge>{" "}
-                  {entry.is_demo && <DemoBadge />}
-                </p>
+                {editing === `e${entry.id}` ? (
+                  <EntryEditor entry={entry} onSaved={load} onError={fail} done={() => setEditing(null)} />
+                ) : (
+                  <p className="text-sm font-medium">
+                    {entryLine(entry)} <Badge variant="outline">{entry.kind}</Badge>{" "}
+                    {entry.is_demo && <DemoBadge />}
+                    <FactActions
+                      label={`entry ${entry.title}`}
+                      onEdit={() => setEditing(`e${entry.id}`)}
+                      onReject={() => guard(() => api.setFactStatus("entries", entry.id, "rejected"))}
+                      onDelete={() =>
+                        remove("entry", entry.id, `Delete “${entry.title}” and all its statements?`)
+                      }
+                    />
+                  </p>
+                )}
                 <ul className="list-disc space-y-1 pl-5 text-sm">
                   {entry.statements
                     .filter((s) => s.status === "approved")
                     .map((s) => (
-                      <li key={s.id}>{s.text}</li>
+                      <li key={s.id}>
+                        {editing === `s${s.id}` ? (
+                          <StatementEditor
+                            statement={s}
+                            onSaved={load}
+                            onError={fail}
+                            done={() => setEditing(null)}
+                          />
+                        ) : (
+                          <>
+                            {s.text}
+                            <FactActions
+                              label={`statement ${s.text}`}
+                              onEdit={() => setEditing(`s${s.id}`)}
+                              onReject={() => guard(() => api.setFactStatus("statements", s.id, "rejected"))}
+                              onDelete={() => remove("statement", s.id, "Delete this fact?")}
+                            />
+                          </>
+                        )}
+                      </li>
                     ))}
                 </ul>
               </div>
             ))}
+            <Button size="sm" variant="outline" onClick={() => setShowRejected((v) => !v)}>
+              {showRejected ? "Hide rejected" : "Show rejected"}
+            </Button>
           </CardContent>
         </Card>
       </section>
+
+      {showRejected && (
+        <section aria-labelledby="rejected-title">
+          <Card>
+            <CardHeader>
+              <CardTitle id="rejected-title">Rejected facts</CardTitle>
+              <CardDescription>
+                Rejected facts are never used and are not suggested again. Restore one to use it.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {rejectedEntries.length === 0 && rejectedStatements.length === 0 && (
+                <p className="text-sm text-muted-foreground">No rejected facts.</p>
+              )}
+              <ul className="space-y-2 text-sm">
+                {rejectedEntries.map((entry) => (
+                  <li key={`e${entry.id}`}>
+                    {entryLine(entry)} <Badge variant="outline">{entry.kind}</Badge>{" "}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Restore ${entry.title}`}
+                      onClick={() => guard(() => api.setFactStatus("entries", entry.id, "approved"))}
+                    >
+                      Restore
+                    </Button>
+                  </li>
+                ))}
+                {rejectedStatements.map(({ entry, statement }) => (
+                  <li key={`s${statement.id}`}>
+                    {statement.text}{" "}
+                    <span className="text-muted-foreground">({entryLine(entry)})</span>{" "}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Restore ${statement.text}`}
+                      onClick={() =>
+                        guard(() => api.setFactStatus("statements", statement.id, "approved"))
+                      }
+                    >
+                      Restore
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        </section>
+      )}
     </div>
   );
 }

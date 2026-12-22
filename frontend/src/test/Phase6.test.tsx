@@ -169,6 +169,62 @@ describe("Facts page", () => {
     expect(await within(mine).findByText("Demo (fictional)")).toBeInTheDocument();
   });
 
+  it("edits, rejects and deletes approved facts", async () => {
+    const kept = { ...statement, status: "approved" as const };
+    vi.spyOn(api, "facts").mockResolvedValue([{ ...entry, status: "approved", statements: [kept] }]);
+    const updateStatement = vi.spyOn(api, "updateStatement").mockResolvedValue(kept);
+    const updateEntry = vi.spyOn(api, "updateEntry").mockResolvedValue(entry);
+    const status = vi.spyOn(api, "setFactStatus").mockResolvedValue(kept);
+    const remove = vi.spyOn(api, "deleteStatement").mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    renderPage();
+    const mine = within(await screen.findByRole("region", { name: "Your facts" }));
+
+    await user.click(await mine.findByRole("button", { name: "Edit statement Built a REST API with FastAPI." }));
+    const text = mine.getByLabelText("Statement");
+    await user.clear(text);
+    await user.type(text, "Built a REST API with FastAPI and Python.");
+    await user.type(mine.getByLabelText("Technologies"), "Python{Enter}");
+    await user.click(mine.getByRole("button", { name: "Save" }));
+    expect(updateStatement).toHaveBeenCalledWith(7, "Built a REST API with FastAPI and Python.", [
+      "FastAPI",
+      "Python",
+    ]);
+
+    await user.click(mine.getByRole("button", { name: "Edit entry orders-api" }));
+    await user.selectOptions(mine.getByLabelText("Kind"), "job");
+    await user.click(mine.getByRole("button", { name: "Save" }));
+    expect(updateEntry).toHaveBeenCalledWith(3, expect.objectContaining({ kind: "job", title: "orders-api" }));
+
+    await user.click(mine.getByRole("button", { name: "Reject statement Built a REST API with FastAPI." }));
+    expect(status).toHaveBeenCalledWith("statements", 7, "rejected");
+    await user.click(mine.getByRole("button", { name: "Delete statement Built a REST API with FastAPI." }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Résumés that cite it"));
+    expect(remove).toHaveBeenCalledWith(7);
+  });
+
+  it("shows rejected facts and restores them", async () => {
+    const rejected = { ...statement, id: 5, text: "Wrote the docs.", status: "rejected" as const };
+    vi.spyOn(api, "facts").mockResolvedValue([
+      { ...entry, status: "approved", statements: [{ ...statement, status: "approved" }, rejected] },
+      { ...entry, id: 6, title: "old-tool", status: "rejected", statements: [] },
+    ]);
+    const status = vi.spyOn(api, "setFactStatus").mockResolvedValue(rejected);
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText("Built a REST API with FastAPI.")).toBeInTheDocument();
+    expect(screen.queryByText("Wrote the docs.")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show rejected" }));
+    const list = within(screen.getByRole("region", { name: "Rejected facts" }));
+    expect(list.getByText("Wrote the docs.")).toBeInTheDocument();
+    await user.click(list.getByRole("button", { name: "Restore old-tool" }));
+    expect(status).toHaveBeenCalledWith("entries", 6, "approved");
+    await user.click(list.getByRole("button", { name: "Restore Wrote the docs." }));
+    expect(status).toHaveBeenCalledWith("statements", 5, "approved");
+  });
+
   it("shows the missing-CV message", async () => {
     vi.spyOn(api, "facts").mockResolvedValue([]);
     vi.spyOn(api, "importCvFacts").mockRejectedValue(

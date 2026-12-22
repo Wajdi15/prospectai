@@ -737,6 +737,7 @@ export interface EntryInput {
   location?: string | null;
   dates_text?: string | null;
   url?: string | null;
+  technologies?: string[];
 }
 
 export interface FactImportResult {
@@ -1070,8 +1071,11 @@ export const api = {
   deleteEntry: (id: number) => request<void>(`/api/facts/entries/${id}`, { method: "DELETE" }),
   addStatement: (entryId: number, text: string) =>
     request<FactStatement>(`/api/facts/entries/${entryId}/statements`, json("POST", { text })),
-  updateStatement: (id: number, text: string) =>
-    request<FactStatement>(`/api/facts/statements/${id}`, json("PATCH", { text })),
+  updateStatement: (id: number, text: string, technologies?: string[]) =>
+    request<FactStatement>(
+      `/api/facts/statements/${id}`,
+      json("PATCH", technologies ? { text, technologies } : { text }),
+    ),
   deleteStatement: (id: number) =>
     request<void>(`/api/facts/statements/${id}`, { method: "DELETE" }),
   setFactStatus: (kind: "entries" | "statements", id: number, status: "approved" | "rejected") =>
