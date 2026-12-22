@@ -8,6 +8,7 @@ import { CampaignsPage } from "@/pages/Campaigns";
 import { Dashboard } from "@/pages/Dashboard";
 import { DraftPage, DraftsPage } from "@/pages/Drafts";
 import { EvidencePage } from "@/pages/Evidence";
+import { FactsPage } from "@/pages/Facts";
 import { HistoryPage } from "@/pages/History";
 import { Onboarding } from "@/pages/Onboarding";
 import { ProfilePage } from "@/pages/Profile";
@@ -138,6 +139,7 @@ function AppRoutes() {
         <Route path="/tracker" element={<TrackerPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route path="/profile" element={<ProfilePage profile={profile} onChange={reload} />} />
+        <Route path="/profile/facts" element={<FactsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -692,6 +692,67 @@ export async function download(path: string, method: "GET" | "POST" = "GET"): Pr
   return name;
 }
 
+export type FactKind = "job" | "project" | "education" | "certification" | "other";
+export type FactSource = "cv" | "github" | "portfolio" | "manual";
+export type FactStatus = "suggested" | "approved" | "rejected";
+
+export interface FactStatement {
+  id: number;
+  entry_id: number;
+  text: string;
+  technologies: string[];
+  source: FactSource;
+  source_ref: string | null;
+  source_excerpt: string | null;
+  status: FactStatus;
+  edited: boolean;
+  sort_order: number;
+}
+
+export interface FactEntry {
+  id: number;
+  kind: FactKind;
+  title: string;
+  organization: string | null;
+  location: string | null;
+  dates_text: string | null;
+  url: string | null;
+  technologies: string[];
+  source: FactSource;
+  source_ref: string | null;
+  status: FactStatus;
+  edited: boolean;
+  sort_order: number;
+  statements: FactStatement[];
+}
+
+export interface EntryInput {
+  kind?: FactKind;
+  title?: string;
+  organization?: string | null;
+  location?: string | null;
+  dates_text?: string | null;
+  url?: string | null;
+}
+
+export interface FactImportResult {
+  entries_added: number;
+  statements_added: number;
+  skipped: number;
+  stopped_at_limit: boolean;
+  reset_at: string | null;
+}
+
+export interface GithubRepo {
+  name: string;
+  description: string | null;
+  url: string;
+  language: string | null;
+  fork: boolean;
+  archived: boolean;
+  pushed_at: string;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -905,4 +966,32 @@ export const api = {
     request<void>(`/api/prospects/${prospectId}/follow-up`, json("PUT", { follow_up_at: followUpAt })),
   analytics: (includeDemo = false) =>
     request<Analytics>(`/api/analytics${queryString({ include_demo: includeDemo || "" })}`),
+
+  facts: () => request<FactEntry[]>("/api/facts"),
+  addEntry: (data: EntryInput & { kind: FactKind; title: string }) =>
+    request<FactEntry>("/api/facts/entries", json("POST", data)),
+  updateEntry: (id: number, data: EntryInput) =>
+    request<FactEntry>(`/api/facts/entries/${id}`, json("PATCH", data)),
+  deleteEntry: (id: number) => request<void>(`/api/facts/entries/${id}`, { method: "DELETE" }),
+  addStatement: (entryId: number, text: string) =>
+    request<FactStatement>(`/api/facts/entries/${entryId}/statements`, json("POST", { text })),
+  updateStatement: (id: number, text: string) =>
+    request<FactStatement>(`/api/facts/statements/${id}`, json("PATCH", { text })),
+  deleteStatement: (id: number) =>
+    request<void>(`/api/facts/statements/${id}`, { method: "DELETE" }),
+  setFactStatus: (kind: "entries" | "statements", id: number, status: "approved" | "rejected") =>
+    request<FactEntry | FactStatement>(
+      `/api/facts/${kind}/${id}/${status === "approved" ? "approve" : "reject"}`,
+      { method: "POST" },
+    ),
+  importCvFacts: () => request<FactImportResult>("/api/facts/import/cv", { method: "POST" }),
+  listGithubRepos: (username: string) =>
+    request<{ repos: GithubRepo[]; allowance: { remaining: number | null; reset_at: string | null } }>(
+      "/api/facts/import/github/list",
+      json("POST", { username }),
+    ),
+  importGithub: (username: string, repos: string[]) =>
+    request<FactImportResult>("/api/facts/import/github", json("POST", { username, repos })),
+  importPortfolio: (url: string, text: string) =>
+    request<FactImportResult>("/api/facts/import/portfolio", json("POST", { url, text })),
 };
