@@ -132,3 +132,16 @@ def test_schema_files_are_installed(client: TestClient, app_paths: AppPaths) -> 
     result = json.loads((app_paths.exchange_root / RESUME_RESULT_SCHEMA_FILE).read_text("utf-8"))
     assert result["properties"]["format"]["const"] == "prospectai.resume_result.v1"
     assert result["additionalProperties"] is False
+
+
+def test_task_leaves_out_other_entries(resume_ready, session: Session, app_paths: AppPaths) -> None:
+    from prospectai.db.enums import FactKind
+    from prospectai.db.models import FactEntry
+
+    task = build_resume_task(session, app_paths, resume_ready)
+    assert task.entries
+    for entry in task.entries:
+        session.get(FactEntry, task.id_map[entry.id]).kind = FactKind.OTHER
+    session.flush()
+    other = build_resume_task(session, app_paths, resume_ready)
+    assert other.entries == [] and other.facts == []

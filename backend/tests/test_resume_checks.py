@@ -315,3 +315,109 @@ def test_edit_flags_only_for_user_bullets() -> None:
         {"entry_id": 5, "bullet_index": 0, "kind": "number", "value": "90%"},
         {"entry_id": 5, "bullet_index": 0, "kind": "technology", "value": "Rust"},
     ]
+
+
+# --- fix round 1 -------------------------------------------------------------------------------
+
+
+def test_numbers_glued_after_separators_are_found() -> None:
+    assert numbers_in("cut by .75 s") == {"75"}
+    assert numbers_in("teams,5 projects") == {"5"}
+    assert numbers_in("version 1.2") == {"1.2"}
+
+
+def test_magnitude_suffixes_are_compared() -> None:
+    assert numbers_in("5K users") == numbers_in("5k users") == {"5k"}
+    assert numbers_in("5m users") == numbers_in("5 million users") == numbers_in("5M") == {"5M"}
+    assert numbers_in("2 Mrd. Euro") == numbers_in("2 milliards") == numbers_in("2bn") == {"2B"}
+    assert numbers_in("3 Millionen") == numbers_in("3 Mio") == {"3M"}
+    assert numbers_in("4 thousand") == numbers_in("4 milliers") == {"4k"}
+    assert numbers_in("a 5 m wall, 5 mm gap, 5 meters") == {"5"}
+    assert has(check(bullet_result("Led 5 million people.", ["F2"])), "number 5M")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cut latency with Kuber\u200bnetes in Python.",
+        "Cut latency with Kubern\u0435tes in Python.",
+        "Email alex\u200b@example.com about Python.",
+        "Cut latency\u00adin Python.",
+        "Cut latency\u202ein Python.",
+    ],
+)
+def test_invisible_and_mixed_script_text_is_rejected(text: str) -> None:
+    assert check(bullet_result(text))
+
+
+def test_homoglyph_technology_is_found_after_normalization() -> None:
+    reasons = check(bullet_result("Cut latency with \uff2bubernetes in Python."))
+    assert has(reasons, "kubernetes")
+    assert has(check(bullet_result("Cut latency with Kubern\u0435tes in Python.")), "mixes Latin")
+    assert has(check(bullet_result("Cut\u200b latency in Python.")), "invisible")
+
+
+def test_non_latin_text_is_not_rejected_as_such() -> None:
+    task = make_task()
+    task.facts[0].text = "Снизил задержку на 40% в Python."
+    assert check(bullet_result("Снизил задержку на 40% в Python."), task) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See github.com/alex-example for Python.",
+        "See linkedin.com/in/alex for Python.",
+        "See example.org for Python.",
+        "See Example.COM for Python.",
+        "Mail mailto:alex for Python.",
+        "Get ftp://files for Python.",
+    ],
+)
+def test_wider_urls_are_rejected(text: str) -> None:
+    assert has(check(bullet_result(text)), "URL")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Used Node.js with Python.", "Used ASP.NET with Python.", "Used React.js/Node.js and Python."],
+)
+def test_framework_names_are_not_urls(text: str) -> None:
+    assert not has(check(bullet_result(text)), "URL")
+
+
+def test_national_phone_numbers_are_rejected() -> None:
+    assert has(check(bullet_result("Call 555-123-4567 about Python.")), "phone")
+    assert has(check(bullet_result("Call (020) 7946 0123 about Python.")), "phone")
+    assert has(check(bullet_result("Call 020 7946 0123 about Python.")), "phone")
+
+
+def test_grouped_numbers_are_not_phone_numbers() -> None:
+    task = make_task()
+    task.facts[1].text = "Handled 1 000 000 and 10 000 000 requests and 100 000 000 rows."
+    result = bullet_result(
+        "Handled 1 000 000 and 10 000 000 requests and 100 000 000 rows.", ["F2"]
+    )
+    assert check(result, task) == []
+
+
+def test_other_entries_are_not_in_the_template() -> None:
+    task = make_task()
+    task.entries.append(TaskEntry(id="E4", kind="other", title="Hobby"))
+    task.facts.append(TaskFact(id="F4", entry="E4", text="Built 3 boats."))
+    result = bullet_result("Built 3 boats.", ["F4"], entry="E4")
+    assert has(check(result, task), "not in the template")
+
+
+def test_coverage_rules() -> None:
+    def cover(*rows: dict) -> list[str]:
+        return check(make_result(coverage=list(rows)))
+
+    assert has(cover({"requirement": "R1", "facts": [], "status": "covered"}), "cites no fact")
+    assert has(cover({"requirement": "R1", "facts": [], "status": "partial"}), "cites no fact")
+    assert has(cover({"requirement": "R2", "facts": ["F1"], "status": "gap"}), "a gap but cites")
+    twice = cover(
+        {"requirement": "R1", "facts": ["F1"], "status": "covered"},
+        {"requirement": "R1", "facts": ["F1"], "status": "partial"},
+    )
+    assert has(twice, "more than once")

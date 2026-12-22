@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from prospectai.agents import read_text
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    FactKind,
     FactStatus,
     ResearchAgent,
     ResearchMode,
@@ -117,6 +118,9 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
             return
         if entry.status != FactStatus.APPROVED:
             return
+        # The template has no block for other entries, so they would be dropped silently.
+        if entry.kind == FactKind.OTHER:
+            return
         local = f"E{len(entries) + 1}"
         entry_ids[entry.id] = local
         id_map[local] = entry.id
@@ -148,6 +152,8 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         ):
             continue
         add_entry(statement.entry)
+        if statement.entry_id not in entry_ids:
+            continue
         local = f"F{len(facts) + 1}"
         id_map[local] = statement.id
         facts.append(
