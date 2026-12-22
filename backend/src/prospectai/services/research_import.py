@@ -499,6 +499,16 @@ def import_run_result(
         raise AlreadyImportedError(
             "This run was already imported. Create a new run for new results."
         )
+    if run.agent == ResearchAgent.RESUME_WRITER:
+        from prospectai.services.resume.resumes import ResumeError, import_writer_result
+
+        try:
+            resume_id, message = import_writer_result(session, run, data)
+        except ResumeError as exc:
+            session.rollback()
+            raise ResultFileError(str(exc)) from exc
+        item = ItemOutcome(0, f"Résumé {resume_id}", "imported")
+        return ImportSummary(run.id, 1, 0, 0, [item], f"{message} (résumé {resume_id})")
     if run.agent != ResearchAgent.EMAIL_WRITER:
         return ResearchImporter(session, outreach=outreach).import_result(run, data)
     # Imported here: the draft modules build on the importer's dependencies.

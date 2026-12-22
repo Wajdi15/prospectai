@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from prospectai.db.enums import ResumeLanguage
 from prospectai.schemas.research import TASK_ID_PATTERN
 
 RESUME_TASK_FORMAT = "prospectai.resume_task.v1"
@@ -168,3 +169,21 @@ class ResumeContent(BaseModel):
     entries: list[ContentEntry] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     coverage: list[dict] = Field(default_factory=list)
+
+
+class ResumeSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_ids: list[int] = Field(default_factory=list)
+    statement_ids: list[int] = Field(default_factory=list)
+
+
+class ResumeUpdate(BaseModel):
+    """An edit of a résumé: every field is optional and only the given ones change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: ResumeLanguage | None = None
+    selection: ResumeSelection | None = None
+    content: ResumeContent | None = None
+    confirm_open: bool = False
