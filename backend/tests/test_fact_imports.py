@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from prospectai.db.enums import FactKind, FactSource
+from prospectai.services.resume.facts import FactError
 from prospectai.services.resume.import_cv import split_cv
 from prospectai.services.resume.import_github import (
     GITHUB_API,
@@ -12,6 +13,7 @@ from prospectai.services.resume.import_github import (
     import_repositories,
     list_repositories,
 )
+from prospectai.services.resume.import_portfolio import split_portfolio
 
 ENGLISH_CV = """Alex Example
 alex@example.com | +44 20 7946 0001
@@ -334,3 +336,54 @@ def test_oversized_listing_is_a_github_error(fake_web):
     fake_web.add(REPOS_URL, text="[" + " " * 2_100_000 + "]", content_type="application/json")
     with pytest.raises(GithubError, match="too much data"):
         list_repositories(fake_web.client(), GH_USER)
+
+
+# --- Portfolio paste ---
+
+PORTFOLIO_URL = "https://example.com/work"
+
+
+def test_title_and_description_blocks_become_projects():
+    text = "Example Tracker\nA web app that tracks example orders.\n\nHome\n\nContact"
+    (entry,) = split_portfolio(text, PORTFOLIO_URL)
+    assert (entry.kind, entry.source, entry.source_ref) == (
+        FactKind.PROJECT,
+        FactSource.PORTFOLIO,
+        PORTFOLIO_URL,
+    )
+    assert entry.title == "Example Tracker"
+    assert [(s.text, s.source_excerpt) for s in entry.statements] == [
+        ("A web app that tracks example orders.", "A web app that tracks example orders.")
+    ]
+
+
+def test_block_lines_are_joined_and_whitespace_collapsed():
+    text = "Example Tracker\r\nA web   app\r\n  that tracks orders.\r\n\r\nNext\r\nSome text."
+    entries = split_portfolio(text, PORTFOLIO_URL)
+    assert [e.title for e in entries] == ["Example Tracker", "Next"]
+    assert entries[0].statements[0].text == "A web app that tracks orders."
+
+
+def test_long_statement_is_cut_at_500_characters():
+    text = "Example Tracker\n" + "word " * 300
+    (entry,) = split_portfolio(text, PORTFOLIO_URL)
+    assert len(entry.statements[0].text) == 500
+    assert entry.statements[0].source_excerpt == entry.statements[0].text
+
+
+def test_title_over_80_characters_or_ending_in_full_stop_is_ignored():
+    long_title = "x" * 81
+    text = f"{long_title}\nBody text.\n\nDone.\nBody text.\n\nFine\nBody text."
+    assert [e.title for e in split_portfolio(text, PORTFOLIO_URL)] == ["Fine"]
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "ftp://example.com/x", "example.com", ""])
+def test_url_must_be_http(url):
+    with pytest.raises(FactError):
+        split_portfolio("Example Tracker\nBody text.", url)
+
+
+def test_paste_limit():
+    assert split_portfolio("a" * (50 * 1024), PORTFOLIO_URL) == []
+    with pytest.raises(FactError):
+        split_portfolio("a" * (50 * 1024 + 1), PORTFOLIO_URL)
