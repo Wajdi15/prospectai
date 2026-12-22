@@ -316,6 +316,115 @@ function BulletRow({
   );
 }
 
+type ResumeSummary = NonNullable<ResumeContent["summary"]>;
+
+function SummaryCard({
+  summary,
+  facts,
+  flags,
+  verdict,
+  disabled,
+  onChange,
+  onRemove,
+}: {
+  summary: ResumeSummary;
+  facts: string[];
+  flags: PlacedFlag[];
+  verdict: { verdict: keyof typeof VERDICT_TEXT; reason: string } | undefined;
+  disabled: boolean;
+  onChange: (text: string) => void;
+  onRemove: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(summary.text);
+  return (
+    <section aria-label="Summary">
+      <Card>
+        <CardHeader>
+          <CardTitle>Summary</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          {editing ? (
+            <div className="space-y-2">
+              <textarea
+                aria-label="Summary text"
+                className="w-full rounded-md border border-input bg-card p-2 text-sm"
+                rows={4}
+                maxLength={400}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  disabled={disabled || !text.trim()}
+                  onClick={() => {
+                    onChange(text.trim());
+                    setEditing(false);
+                  }}
+                >
+                  Save summary
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setText(summary.text);
+                    setEditing(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p>
+              {summary.text} {summary.origin === "user" && <Badge variant="outline">Edited by you</Badge>}
+            </p>
+          )}
+          {facts.length > 0 ? (
+            <ul className="list-disc pl-5 text-xs text-muted-foreground">
+              {facts.map((f) => (
+                <li key={f}>Fact: {f}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">No approved fact is cited for the summary.</p>
+          )}
+          {flags.map((f) => (
+            <Alert key={`${f.kind}-${f.value}`} variant="warning">
+              {f.kind === "stale_fact"
+                ? "A fact of the summary was removed or rejected. Edit the summary or remove it."
+                : `The ${f.kind} “${f.value}” is not in the summary's facts. Check it is true.`}
+            </Alert>
+          ))}
+          {verdict && (
+            <p className="text-xs">
+              <Badge variant={verdict.verdict === "supported" ? "default" : "warning"}>
+                Review: {VERDICT_TEXT[verdict.verdict]}
+              </Badge>{" "}
+              {verdict.reason}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled || editing}
+              onClick={() => setEditing(true)}
+            >
+              Edit summary
+            </Button>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={onRemove}>
+              Remove summary
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
 function Requirements({ resume }: { resume: Resume }) {
   const rows = resume.content?.coverage ?? [];
   const statusOf = (i: number) => rows.find((r) => Number(r.requirement_id) === i)?.status;
@@ -606,12 +715,20 @@ export function ResumePage({ profile }: { profile?: Profile }) {
             </p>
           )}
           {content?.summary && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Summary</CardTitle>
-              </CardHeader>
-              <CardContent className="text-sm">{content.summary.text}</CardContent>
-            </Card>
+            <SummaryCard
+              key={content.summary.text}
+              summary={content.summary}
+              facts={content.summary.statement_ids
+                .map((sid) => statementText.get(sid))
+                .filter((t): t is string => Boolean(t))}
+              flags={flagsFor(null, null)}
+              verdict={verdicts.find((v) => v.entry_id === null && v.bullet_index === null)}
+              disabled={busy || locked}
+              onChange={(text) =>
+                saveContent({ ...content, summary: { ...content.summary!, text, origin: "user" } })
+              }
+              onRemove={() => saveContent({ ...content, summary: null })}
+            />
           )}
           {content?.entries.map((entry) => {
             const options =

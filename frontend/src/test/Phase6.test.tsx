@@ -417,6 +417,46 @@ describe("Résumé pages", () => {
     await vi.waitFor(() => expect(screen.queryByText(/is not in this bullet's facts/)).not.toBeInTheDocument());
   });
 
+  it("shows the summary's facts, flags and verdict and edits or removes it", async () => {
+    const summarized: Resume = {
+      ...written,
+      content: {
+        ...written.content!,
+        summary: { text: "Backend engineer for 7 years.", statement_ids: [7], origin: "user" },
+      },
+      flags: [{ entry_id: null, bullet_index: null, kind: "number", value: "7" }],
+      review: {
+        content_version: 3,
+        verdicts: [{ entry_id: null, bullet_index: null, verdict: "overstated", reason: "No years in the facts." }],
+      },
+    };
+    vi.spyOn(api, "resume").mockResolvedValue(summarized);
+    vi.spyOn(api, "facts").mockResolvedValue([approvedEntry]);
+    const update = vi.spyOn(api, "updateResume").mockResolvedValue(summarized);
+    const user = userEvent.setup();
+    renderResume();
+
+    const card = within(await screen.findByRole("region", { name: "Summary" }));
+    expect(card.getByText("Backend engineer for 7 years.")).toBeInTheDocument();
+    expect(card.getByText("Edited by you")).toBeInTheDocument();
+    expect(card.getByText("Fact: Built a REST API with FastAPI.")).toBeInTheDocument();
+    expect(card.getByText(/The number “7” is not in the summary's facts/)).toBeInTheDocument();
+    expect(card.getByText("No years in the facts.")).toBeInTheDocument();
+
+    await user.click(card.getByRole("button", { name: "Edit summary" }));
+    const box = card.getByLabelText("Summary text");
+    await user.clear(box);
+    await user.type(box, "Backend engineer.");
+    await user.click(card.getByRole("button", { name: "Save summary" }));
+    expect(update).toHaveBeenLastCalledWith(5, {
+      content: expect.objectContaining({
+        summary: { text: "Backend engineer.", statement_ids: [7], origin: "user" },
+      }),
+    });
+    await user.click(card.getByRole("button", { name: "Remove summary" }));
+    expect(update).toHaveBeenLastCalledWith(5, { content: expect.objectContaining({ summary: null }) });
+  });
+
   it("explains a stale fact and removes an entry", async () => {
     vi.spyOn(api, "resume").mockResolvedValue({
       ...written,

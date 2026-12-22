@@ -40,7 +40,8 @@ from prospectai.services.resume.writer import (
 
 STALE_MESSAGE = "The résumé changed after this run started."
 REVIEW_RULES = [
-    "Judge each bullet only against the facts listed with it.",
+    "Judge each bullet only against the facts listed with it. S1 is the summary: judge it the "
+    "same way.",
     "supported: the facts back the whole bullet. overstated: the bullet claims more than the "
     "facts say. unsupported: the facts do not back the claim.",
     "Give exactly one verdict for every bullet, with a reason of at most 300 characters.",
@@ -53,20 +54,34 @@ def build_review_task(session: Session, resume: Resume) -> ReviewTask:
     bullets: list[ReviewBullet] = []
     bullet_map: dict[str, list[int]] = {}
     fact_ids: dict[int, str] = {}
+
+    def cited(statement_ids: list[int]) -> list[ReviewFact]:
+        facts: list[ReviewFact] = []
+        for statement_id in statement_ids:
+            statement = session.get(FactStatement, statement_id)
+            # A demo résumé is reviewed against demo facts only, a real one never is.
+            if statement is None or statement.entry.is_demo != resume.is_demo:
+                continue
+            refuse_contact(statement.text, statement.text, before="the review")
+            local = fact_ids.setdefault(statement_id, f"F{len(fact_ids) + 1}")
+            facts.append(ReviewFact(id=local, text=statement.text))
+        return facts
+
+    # The summary is reviewed as S1; its verdict is stored with entry and bullet None.
+    if content is not None and content.summary is not None:
+        bullet_map["S1"] = []
+        bullets.append(
+            ReviewBullet(
+                id="S1", text=content.summary.text, facts=cited(content.summary.statement_ids)
+            )
+        )
     for item in content.entries if content else []:
         for index, bullet in enumerate(item.bullets):
-            facts: list[ReviewFact] = []
-            for statement_id in bullet.statement_ids:
-                statement = session.get(FactStatement, statement_id)
-                # A demo résumé is reviewed against demo facts only, a real one never is.
-                if statement is None or statement.entry.is_demo != resume.is_demo:
-                    continue
-                refuse_contact(statement.text, statement.text, before="the review")
-                local = fact_ids.setdefault(statement_id, f"F{len(fact_ids) + 1}")
-                facts.append(ReviewFact(id=local, text=statement.text))
-            local_bullet = f"B{len(bullets) + 1}"
+            local_bullet = f"B{sum(1 for key in bullet_map if key.startswith('B')) + 1}"
             bullet_map[local_bullet] = [item.entry_id, index]
-            bullets.append(ReviewBullet(id=local_bullet, text=bullet.text, facts=facts))
+            bullets.append(
+                ReviewBullet(id=local_bullet, text=bullet.text, facts=cited(bullet.statement_ids))
+            )
     task_id = uuid.uuid4().hex
     return ReviewTask(
         task_id=task_id,
@@ -208,8 +223,9 @@ def import_review_result(
         "content_version": resume.content_version,
         "verdicts": [
             {
-                "entry_id": task.bullet_map[item.bullet][0],
-                "bullet_index": task.bullet_map[item.bullet][1],
+                # The summary (S1) maps to []: it has no entry and no bullet index.
+                "entry_id": (task.bullet_map[item.bullet] or [None, None])[0],
+                "bullet_index": (task.bullet_map[item.bullet] or [None, None])[1],
                 "verdict": item.verdict,
                 "reason": item.reason,
             }

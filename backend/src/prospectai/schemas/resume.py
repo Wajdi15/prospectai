@@ -173,7 +173,8 @@ class ReviewTask(BaseModel):
     content_version: int
     bullets: list[ReviewBullet]
     rules: list[str]
-    # Bullet id (B1) to [entry id, bullet index]. Kept in the task file, never in the prompt.
+    # Bullet id (B1) to [entry id, bullet index], and S1 (the summary) to []. Kept in the task
+    # file, never in the prompt.
     bullet_map: dict[str, list[int]]
     output: ReviewTaskOutput
 

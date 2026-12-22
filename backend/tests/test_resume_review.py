@@ -4,8 +4,14 @@ import pytest
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus, ResumeStatus
-from prospectai.db.models import PostingSnapshot, ResearchRun
+from prospectai.db.enums import (
+    FactStatus,
+    ResearchAgent,
+    ResearchMode,
+    ResearchRunStatus,
+    ResumeStatus,
+)
+from prospectai.db.models import FactStatement, PostingSnapshot, ResearchRun
 from prospectai.schemas.resume import (
     REVIEW_RESULT_SCHEMA_FILE,
     REVIEW_TASK_SCHEMA_FILE,
@@ -43,13 +49,14 @@ def written(session: Session, paths, resume):
 
 
 def verdicts(task, *kinds: str) -> dict:
-    ids = list(task.bullet_map)
+    """One verdict per bullet, in order (S1 first); the last kind is used for the rest."""
+    chosen = [kinds[min(i, len(kinds) - 1)] for i in range(len(task.bullet_map))]
     return {
         "format": "prospectai.resume_review_result.v1",
         "task_id": task.task_id,
         "verdicts": [
-            {"bullet": ids[i], "verdict": kind, "reason": f"Because {kind}."}
-            for i, kind in enumerate(kinds)
+            {"bullet": bullet, "verdict": kind, "reason": f"Because {kind}."}
+            for bullet, kind in zip(task.bullet_map, chosen, strict=True)
         ],
     }
 
@@ -67,14 +74,18 @@ def test_task_holds_only_bullets_and_facts(
 ) -> None:
     written(session, app_paths, resume_ready)
     task = build_review_task(session, resume_ready)
-    assert [b.id for b in task.bullets] == ["B1"]
-    assert task.bullets[0].text == "Built a payments API with Python."
-    assert [f.text for f in task.bullets[0].facts] == [
-        "Built a payments API with Python and FastAPI."
-    ]
-    assert task.bullet_map == {"B1": [resume_ready.content["entries"][0]["entry_id"], 0]}
+    # The summary is reviewed too, as S1, with the text of the facts it cites.
+    assert [b.id for b in task.bullets] == ["S1", "B1"]
+    assert task.bullets[0].text == "Backend engineer who builds Python APIs."
+    assert task.bullets[1].text == "Built a payments API with Python."
+    for bullet in task.bullets:
+        assert [f.text for f in bullet.facts] == ["Built a payments API with Python and FastAPI."]
+    assert task.bullet_map == {
+        "S1": [],
+        "B1": [resume_ready.content["entries"][0]["entry_id"], 0],
+    }
     prompt = render_review_prompt(task, ResearchMode.MANUAL)
-    for hidden in ("bullet_map", "Backend engineer who builds", "Springfield", "Alex Example"):
+    for hidden in ("bullet_map", "Springfield", "Alex Example"):
         assert hidden not in prompt
     assert "Backend Engineer at Example Labs" not in prompt
     for absent in ("summary", "entries", "posting", "skills", "requirements"):
@@ -103,7 +114,7 @@ def test_create_run_rules(resume_ready, session: Session, app_paths) -> None:
 def test_import_stores_verdicts_and_unsupported_blocks_approval(reviewed, session: Session) -> None:
     resume, run, task = reviewed
     version = resume.content_version
-    message = import_review_result(session, run, verdicts(task, "unsupported"))
+    message = import_review_result(session, run, verdicts(task, "supported", "unsupported"))
     assert message[0] == resume.id
     assert run.status == ResearchRunStatus.IMPORTED
     assert resume.content_version == version
@@ -112,11 +123,17 @@ def test_import_stores_verdicts_and_unsupported_blocks_approval(reviewed, sessio
         "content_version": version,
         "verdicts": [
             {
+                "entry_id": None,
+                "bullet_index": None,
+                "verdict": "supported",
+                "reason": "Because supported.",
+            },
+            {
                 "entry_id": entry_id,
                 "bullet_index": 0,
                 "verdict": "unsupported",
                 "reason": "Because unsupported.",
-            }
+            },
         ],
     }
     assert blocks_approval(resume)
@@ -124,9 +141,43 @@ def test_import_stores_verdicts_and_unsupported_blocks_approval(reviewed, sessio
         approve_resume(session, resume)
 
 
+def test_unsupported_summary_blocks_approval(reviewed, session: Session) -> None:
+    resume, run, task = reviewed
+    import_review_result(session, run, verdicts(task, "unsupported", "supported"))
+    assert resume.review["verdicts"][0]["entry_id"] is None
+    assert blocks_approval(resume)
+    with pytest.raises(ResumeError, match="unsupported"):
+        approve_resume(session, resume)
+
+
+def test_user_summary_is_flagged_and_must_cite_an_approved_fact(
+    resume_ready, session: Session, app_paths
+) -> None:
+    written(session, app_paths, resume_ready)
+    content = ResumeContent.model_validate(resume_ready.content)
+    content.summary.text = "Backend engineer with 7 years of Python and Go."
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert resume_ready.content["summary"]["origin"] == "user"
+    summary_flags = [f for f in resume_ready.flags if f["entry_id"] is None]
+    assert summary_flags == [
+        {"entry_id": None, "bullet_index": None, "kind": "number", "value": "7"},
+        {"entry_id": None, "bullet_index": None, "kind": "technology", "value": "Go"},
+    ]
+
+    cited = content.summary.statement_ids[0]
+    session.get(FactStatement, cited).status = FactStatus.REJECTED
+    session.commit()
+    content.summary.text = "Backend engineer."
+    with pytest.raises(ResumeError, match="at least one approved fact"):
+        update_resume(session, resume_ready, ResumeUpdate(content=content))
+    content.summary = None
+    update_resume(session, resume_ready, ResumeUpdate(content=content))
+    assert resume_ready.content["summary"] is None
+
+
 def test_overstated_does_not_block(reviewed, session: Session) -> None:
     resume, run, task = reviewed
-    import_review_result(session, run, verdicts(task, "overstated"))
+    import_review_result(session, run, verdicts(task, "overstated", "overstated"))
     assert not blocks_approval(resume)
     assert approve_resume(session, resume).status == ResumeStatus.APPROVED
 

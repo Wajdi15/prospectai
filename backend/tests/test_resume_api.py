@@ -245,13 +245,22 @@ def test_review_endpoint(resume_ready, client: TestClient) -> None:
         {
             "format": "prospectai.resume_review_result.v1",
             "task_id": info["task_id"],
-            "verdicts": [{"bullet": "B1", "verdict": "unsupported", "reason": "No such fact."}],
+            "verdicts": [
+                {"bullet": "S1", "verdict": "supported", "reason": "The fact says so."},
+                {"bullet": "B1", "verdict": "unsupported", "reason": "No such fact."},
+            ],
         }
     )
     done = client.post(f"/api/research/runs/{run_id}/import", json={"content": result})
     assert done.status_code == 200, done.text
     body = client.get(f"/api/resumes/{resume_id}").json()
-    assert body["review"]["verdicts"][0]["verdict"] == "unsupported"
+    assert body["review"]["verdicts"][0] == {
+        "entry_id": None,
+        "bullet_index": None,
+        "verdict": "supported",
+        "reason": "The fact says so.",
+    }
+    assert body["review"]["verdicts"][1]["verdict"] == "unsupported"
     patched = client.patch(f"/api/resumes/{resume_id}", json={"confirm_open": True})
     assert patched.status_code == 200
     blocked = client.post(f"/api/resumes/{resume_id}/approve")

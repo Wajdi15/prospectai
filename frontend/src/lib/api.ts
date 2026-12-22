@@ -805,9 +805,10 @@ export type ResumeFlag =
   | { kind: "skill"; value: string }
   | { kind: "build"; message: string };
 
+/** entry_id and bullet_index are null for the summary's verdict. */
 export interface ResumeVerdict {
-  entry_id: number;
-  bullet_index: number;
+  entry_id: number | null;
+  bullet_index: number | null;
   verdict: "supported" | "overstated" | "unsupported";
   reason: string;
 }
