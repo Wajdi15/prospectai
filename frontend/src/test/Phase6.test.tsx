@@ -116,11 +116,6 @@ describe("Facts page", () => {
     vi.spyOn(api, "facts").mockResolvedValue([]);
     const detail = "GitHub's hourly allowance is used up. Try again after 2026-12-22T15:00:00+00:00.";
     vi.spyOn(api, "listGithubRepos").mockRejectedValue(new ApiError(429, detail, detail));
-    vi.spyOn(api, "importGithub").mockResolvedValue({
-      ...result,
-      stopped_at_limit: true,
-      reset_at: "2026-12-22T15:00:00Z",
-    });
     const user = userEvent.setup();
     renderPage();
 
@@ -130,7 +125,35 @@ describe("Facts page", () => {
     expect(await screen.findByText(/Try again after 2026-12-22T15:00:00\+00:00/)).toBeInTheDocument();
   });
 
-  it("reports a partial import and a missing CV", async () => {
+  it("explains a GitHub import that stopped at the allowance", async () => {
+    vi.spyOn(api, "facts").mockResolvedValue([]);
+    vi.spyOn(api, "listGithubRepos").mockResolvedValue({
+      repos: [repo("orders-api")],
+      allowance: { remaining: 1, reset_at: null },
+    });
+    const reset = "2026-12-22T15:00:00Z";
+    vi.spyOn(api, "importGithub").mockResolvedValue({
+      ...result,
+      skipped: 1,
+      stopped_at_limit: true,
+      reset_at: reset,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("tab", { name: "GitHub" }));
+    await user.type(screen.getByLabelText("GitHub username"), "alex-example");
+    await user.click(screen.getByRole("button", { name: "List repositories" }));
+    await user.click(await screen.findByRole("button", { name: "Import selected" }));
+
+    const alert = await screen.findByText(
+      /GitHub's hourly allowance ran out; imported what was fetched\./,
+    );
+    expect(alert).toHaveTextContent("Added 1 facts and 2 statements; skipped 1.");
+    expect(alert).toHaveTextContent(new Date(reset).toLocaleString());
+  });
+
+  it("shows the missing-CV message", async () => {
     vi.spyOn(api, "facts").mockResolvedValue([]);
     vi.spyOn(api, "importCvFacts").mockRejectedValue(
       new ApiError(422, "Upload a CV first.", "Upload a CV first."),
