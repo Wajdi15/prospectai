@@ -75,3 +75,34 @@ def test_outreach_migration_keeps_runs_and_reverts(tmp_path: Path) -> None:
         agents = connection.execute(sa.text("SELECT agent FROM research_runs")).scalars().all()
     assert agents == ["job_hunter"]
     engine.dispose()
+
+
+def test_resume_tables_upgrade_and_downgrade(tmp_path: Path) -> None:
+    def migrate(action, revision: str) -> None:
+        with engine.begin() as connection:
+            action(alembic_config(connection), revision)
+
+    new_tables = {"fact_entries", "fact_statements", "posting_snapshots", "resumes"}
+    engine = create_db_engine(tmp_path / "resumes.sqlite3")
+    upgrade_to_head(engine)
+    inspector = sa.inspect(engine)
+    assert new_tables <= set(inspector.get_table_names())
+    assert "resume_id" in {col["name"] for col in inspector.get_columns("activities")}
+
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO research_runs (mode, agent, status, requested_count, imported_count, "
+                "duplicate_count, rejected_count, is_demo, created_at, updated_at) VALUES "
+                "('manual', 'resume_writer', 'pending', 1, 0, 0, 0, 0, '2026-12-01 00:00:00', "
+                "'2026-12-01 00:00:00')"
+            )
+        )
+
+    migrate(command.downgrade, "26ed68b7dd57")
+    with engine.connect() as connection:
+        assert connection.execute(sa.text("SELECT count(*) FROM research_runs")).scalar() == 0
+    inspector = sa.inspect(engine)
+    assert not new_tables & set(inspector.get_table_names())
+    assert "resume_id" not in {col["name"] for col in inspector.get_columns("activities")}
+    engine.dispose()

@@ -25,6 +25,9 @@ from prospectai.db.enums import (
     DraftOrigin,
     DraftStatus,
     EligibilityStatus,
+    FactKind,
+    FactSource,
+    FactStatus,
     OrganizationType,
     OutreachPurpose,
     ProspectKind,
@@ -34,6 +37,9 @@ from prospectai.db.enums import (
     ResearchAgent,
     ResearchMode,
     ResearchRunStatus,
+    ResumeLanguage,
+    ResumeStatus,
+    SnapshotMethod,
     SourceType,
     SuppressionKind,
     VerificationStatus,
@@ -438,6 +444,7 @@ class Activity(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     prospect_id: Mapped[int | None] = mapped_column(_fk("prospects.id"), index=True)
     campaign_id: Mapped[int | None] = mapped_column(_fk("campaigns.id"), index=True)
+    resume_id: Mapped[int | None] = mapped_column(_fk("resumes.id", "SET NULL"), index=True)
     kind: Mapped[ActivityKind] = mapped_column(enum_type(ActivityKind, "activity_kind"))
     description: Mapped[str | None] = mapped_column(sa.Text)
     occurred_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
@@ -457,6 +464,117 @@ class SuppressionEntry(TimestampMixin, Base):
     __table_args__ = (sa.UniqueConstraint("kind", "value_normalized"),)
 
 
+class FactEntry(TimestampMixin, Base):
+    """A job, project, degree or similar item of the user's history that resumes can draw on."""
+
+    __tablename__ = "fact_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(_fk("user_profiles.id"), index=True)
+    kind: Mapped[FactKind] = mapped_column(enum_type(FactKind, "fact_kind"))
+    title: Mapped[str] = mapped_column(sa.String(200))
+    organization: Mapped[str | None] = mapped_column(sa.String(200))
+    location: Mapped[str | None] = mapped_column(sa.String(120))
+    dates_text: Mapped[str | None] = mapped_column(sa.String(80))
+    url: Mapped[str | None] = mapped_column(sa.String(URL_LENGTH))
+    technologies: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    source: Mapped[FactSource] = mapped_column(enum_type(FactSource, "fact_source"))
+    source_ref: Mapped[str | None] = mapped_column(sa.String(URL_LENGTH))
+    status: Mapped[FactStatus] = mapped_column(
+        enum_type(FactStatus, "fact_status"), default=FactStatus.SUGGESTED
+    )
+    edited: Mapped[bool] = mapped_column(default=False)
+    sort_order: Mapped[int] = mapped_column(default=0)
+    # Normalized kind, title and organization: the same item is never stored twice.
+    key: Mapped[str] = mapped_column(sa.String(500))
+    is_demo: Mapped[bool] = mapped_column(default=False)
+
+    statements: Mapped[list[FactStatement]] = relationship(
+        back_populates="entry", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (sa.UniqueConstraint("profile_id", "key"),)
+
+
+class FactStatement(TimestampMixin, Base):
+    """One claim about a fact entry (a bullet), with where it came from."""
+
+    __tablename__ = "fact_statements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(_fk("fact_entries.id"), index=True)
+    text: Mapped[str] = mapped_column(sa.String(500))
+    technologies: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    source: Mapped[FactSource] = mapped_column(enum_type(FactSource, "fact_source"))
+    source_ref: Mapped[str | None] = mapped_column(sa.String(URL_LENGTH))
+    source_excerpt: Mapped[str | None] = mapped_column(sa.String(500))
+    status: Mapped[FactStatus] = mapped_column(
+        enum_type(FactStatus, "fact_status"), default=FactStatus.SUGGESTED
+    )
+    edited: Mapped[bool] = mapped_column(default=False)
+    sort_order: Mapped[int] = mapped_column(default=0)
+    # Normalized text: the same statement is never stored twice in one entry.
+    key: Mapped[str] = mapped_column(sa.String(500))
+    is_demo: Mapped[bool] = mapped_column(default=False)
+
+    entry: Mapped[FactEntry] = relationship(back_populates="statements")
+
+    __table_args__ = (sa.UniqueConstraint("entry_id", "key"),)
+
+
+class PostingSnapshot(TimestampMixin, Base):
+    """The posting text a resume was tailored to, as it was when fetched or pasted."""
+
+    __tablename__ = "posting_snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    opportunity_id: Mapped[int] = mapped_column(_fk("opportunities.id"), index=True)
+    method: Mapped[SnapshotMethod] = mapped_column(enum_type(SnapshotMethod, "snapshot_method"))
+    text: Mapped[str] = mapped_column(sa.Text)
+    sha256: Mapped[str] = mapped_column(sa.String(64))
+    fetched_at: Mapped[datetime]
+    confirmed_open_at: Mapped[datetime | None]
+    language: Mapped[ResumeLanguage | None] = mapped_column(
+        enum_type(ResumeLanguage, "resume_language")
+    )
+    is_demo: Mapped[bool] = mapped_column(default=False)
+
+
+class Resume(TimestampMixin, Base):
+    """A resume tailored to one prospect's posting. Versions are numbered per prospect."""
+
+    __tablename__ = "resumes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prospect_id: Mapped[int] = mapped_column(_fk("prospects.id"), index=True)
+    snapshot_id: Mapped[int] = mapped_column(_fk("posting_snapshots.id"), index=True)
+    version: Mapped[int]
+    language: Mapped[ResumeLanguage] = mapped_column(enum_type(ResumeLanguage, "resume_language"))
+    status: Mapped[ResumeStatus] = mapped_column(
+        enum_type(ResumeStatus, "resume_status"), default=ResumeStatus.DRAFT
+    )
+    selection: Mapped[dict[str, Any]] = mapped_column(sa.JSON, default=dict)
+    requirements: Mapped[list[Any]] = mapped_column(sa.JSON, default=list)
+    content: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
+    writer_run_id: Mapped[int | None] = mapped_column(
+        _fk("research_runs.id", "SET NULL"), index=True
+    )
+    reviewer_run_id: Mapped[int | None] = mapped_column(
+        _fk("research_runs.id", "SET NULL"), index=True
+    )
+    writer_task_id: Mapped[str | None] = mapped_column(sa.String(32))
+    # Incremented on every change to content or selection.
+    content_version: Mapped[int] = mapped_column(default=0)
+    review: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
+    flags: Mapped[list[Any]] = mapped_column(sa.JSON, default=list)
+    tex_sha256: Mapped[str | None] = mapped_column(sa.String(64))
+    pdf_pages: Mapped[int | None]
+    prepared_at: Mapped[datetime | None]
+    is_demo: Mapped[bool] = mapped_column(default=False)
+
+    __table_args__ = (sa.UniqueConstraint("prospect_id", "version"),)
+
+
 ALL_MODELS = (
     UserProfile,
     Campaign,
@@ -471,4 +589,8 @@ ALL_MODELS = (
     Draft,
     Activity,
     SuppressionEntry,
+    FactEntry,
+    FactStatement,
+    PostingSnapshot,
+    Resume,
 )
