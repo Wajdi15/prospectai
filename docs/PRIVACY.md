@@ -50,10 +50,15 @@ every task file before you run it.
 contains only the approved facts you selected for that résumé (statements, and the title,
 employer, dates, location and technologies of their entries), the requirements and an excerpt
 of up to 4000 characters of the posting, and your approved skills. It never contains the
-whole fact bank, your name, contact details, country, work authorization, CV file or CV
-text (`tests/test_resume_writer.py`). A Résumé Reviewer task contains only the bullets and
-the text of the facts they cite (`tests/test_resume_review.py`). Claude Code runs both with
-no tools. See [RESUME.md](RESUME.md).
+whole fact bank: facts you did not select, facts that are not approved, and (for a real
+résumé) demo facts are left out, and a demo résumé uses only demo facts
+(`tests/test_resume_guards.py`). It never contains your name, contact details, country, work
+authorization, CV file or CV text (`tests/test_resume_writer.py`). Imports drop lines with an
+email address, phone number, LinkedIn address or `mailto:` link, and a selected fact that
+still contains an email address or phone number stops the run before a task is written. A
+Résumé Reviewer task contains only the summary, the bullets and the text of the facts they
+cite (`tests/test_resume_review.py`). Claude Code runs both with no tools. See
+[RESUME.md](RESUME.md).
 
 ## What public sources and providers see
 
@@ -70,7 +75,9 @@ receives only what its lookup needs (details in [SOURCES.md](SOURCES.md)):
 | CORDIS | Nothing: the file is read on your computer |
 | GitHub (résumé facts) | The username you enter and the repository names you tick, with no token and no account, to `api.github.com` only |
 
-None of them receives your profile, CV, name or contact details. Demo data is never sent.
+None of them receives your profile, CV, name or contact details. Demo data is never sent to
+them: demo postings are not fetched again when you tailor a résumé
+(`tests/test_resume_postings.py`).
 
 People from company registers: only the name and role of current directors are stored,
 with the register page as evidence. Dates of birth, nationality and home addresses are not

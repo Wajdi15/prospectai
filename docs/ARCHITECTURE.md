@@ -259,9 +259,11 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
   throw-away folder with shell escape off, no standard input, restricted file access, a
   60-second limit and at most two runs; the PDF is counted with pypdf.
 * **Posting and selection** (`postings.py`, `requirements.py`, `selection.py`). The posting is
-  re-read with the website source's safe client, robots rules and page parser; a stored copy
-  needs the user's confirmation. Requirements, language and the fact selection are computed
-  locally and deterministically, without a model.
+  re-read with the website source's safe client, robots rules and page parser; HTTP 404 or
+  410 refuses the résumé, other failures fall back to a stored copy that needs the user's
+  confirmation, and demo postings are never fetched. Requirements, language and the fact
+  selection (only matching statements, plus education entries, of the résumé's kind: demo or
+  real) are computed locally and deterministically, without a model.
 * **Writer and reviewer** (`writer.py`, `review.py`, `checks.py`). Both are research runs of
   the agents `resume_writer` and `resume_reviewer`, in the user's Claude mode, with no tools
   and at most three turns in Claude Code. Claude sees task-local ids (`R1`, `E1`, `F1`, `B1`)
@@ -270,11 +272,16 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
   the cited facts, no contact details, links, placeholders, backslashes, hidden characters or
   mixed-script words) before it is stored; otherwise the run is marked failed with the
   reasons. The résumé's `content_version` is compared when a result arrives, so a run that
-  started before an edit cannot overwrite it.
+  started before an edit cannot overwrite it, and a result whose facts changed after the run
+  started fails it. Facts with an email address or phone number never enter a task
+  (`contact.py` also filters the importers).
 * **Lifecycle** (`resumes.py`): `draft`, `approved`, `prepared`, `discarded`. Editing returns
   a résumé to `draft` and clears its review. Approval needs content, a confirmed posting (if
-  the copy is stored) and no `unsupported` verdict. A build that cannot finish leaves the
-  résumé `approved` with the reason in its flags.
+  the copy is stored), no open writer or reviewer run and no `unsupported` verdict; approve
+  and build re-check the content against the current facts (`checks.review_content`). A build
+  that cannot finish leaves the résumé `approved` with the reason and log in its flags. The
+  build commits before the engine runs and stores its outcome with a conditional update, so
+  a résumé edited meanwhile is never marked prepared.
 * **Tracking**: the first preparation adds a `resume_prepared` activity, and an "Application
   sent" entry can name the résumé version (`activities.resume_id`).
 * **Demo**: loading the demo adds fictional facts, a posting copy, one draft résumé and a

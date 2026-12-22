@@ -19,8 +19,8 @@ writes all the LaTeX itself.
    posting, picks the language, lists the requirements and pre-selects the facts that match.
 4. Adjust the selection, then **Write with Claude**. This creates a Résumé Writer run in your
    Claude mode. Import its result (or let Claude Code return it).
-5. Read each bullet and the facts behind it. Edit, reorder, remove or add bullets.
-   Optionally run **Review with Claude**.
+5. Read the summary, each bullet and the facts behind them. Edit, reorder, remove or add
+   bullets, and edit or remove the summary. Optionally run **Review with Claude**.
 6. **Approve**, then **Build**. Download the `.tex`, the `.pdf` and a ZIP of the sources.
 7. Send the application yourself. When you log "Application sent" on the prospect page, pick
    the résumé version you sent.
@@ -47,7 +47,15 @@ Rules:
 * Entries and statements you add by hand are approved at once. Imports are always
   suggestions, shown with their source and excerpt so you can check them.
 * A re-import never duplicates a fact and never changes an approved or edited fact. A fact
-  you rejected is kept, so it is not suggested again.
+  you rejected is kept, so it is not suggested again. **Show rejected** lists rejected facts,
+  and **Restore** approves one again. Adding by hand a fact that matches a rejected one is
+  refused with a pointer to **Show rejected**.
+* Approved facts can be edited (an entry's kind, fields and technologies; a statement's text
+  and technologies), rejected or deleted (after a confirmation). A résumé that cites a fact
+  you changed this way is flagged and must be fixed before it is approved or built again (see
+  [The editor and lifecycle](#the-editor-and-lifecycle)).
+* Demo facts are kept apart: a demo résumé uses only demo facts, and a real résumé never uses
+  a demo fact. Demo facts are marked "Demo (fictional)".
 * Entries of kind `other` can be stored but are not sent to the writer and are not rendered:
   the template has no block for them.
 * A skill you type into a résumé that is not an approved profile skill or a technology of an
@@ -60,7 +68,8 @@ Rules:
   Berufserfahrung, Projects, Projets, Projekte, Education, Formation, Ausbildung,
   Certifications, Zertifikate. A line with a date range starts an entry, and bullet lines
   under it become statements. Lines with email addresses, phone numbers or profile links are
-  skipped. Every suggestion keeps the original line.
+  skipped. Every suggestion keeps the original line. Lines in the form "Title, Organization"
+  are not split: the whole line becomes the title.
 * **GitHub**: enter a username (letters, digits and hyphens, at most 39 characters).
   ProspectAI lists the user's own repositories through `api.github.com` (at most 3 pages of
   100), with no token. Forks and archived repositories are marked. You tick repositories;
@@ -73,6 +82,8 @@ Rules:
   the source and **never fetched**, so JavaScript-rendered sites work. Blocks separated by
   blank lines whose first line is short (80 characters or fewer, no final full stop) and are
   followed by text become suggested projects with one statement. Other text is ignored.
+* In all imports, lines with an email address, a phone number (international or national), a
+  LinkedIn address or a `mailto:` link are dropped, so a contact block never becomes a fact.
 * **By hand**: add, edit, reorder and delete entries and statements.
 
 ## The template
@@ -180,10 +191,21 @@ The page count is read with pypdf. The **page limit** is 1 by default and can be
   template files), so you can compile it yourself.
 
 A résumé over the limit, a template problem, a timeout or a failed compile leaves it
-`approved`, with the reason shown on the résumé page (the log excerpt is redacted like other
-logs) and the `.tex` kept. Outputs are written to `<data root>/resume/output/<résumé id>/`
-as `resume.tex`, `resume.pdf` and `build.log`. Downloads need the request header and are not
-cached.
+`approved`, with the reason shown on the résumé page and the end of the engine's log under
+**Build log** (redacted like other logs). Outputs are written to
+`<data root>/resume/output/<résumé id>/` as `resume.tex`, `resume.pdf` and `build.log`. The
+`.tex` and a ZIP of the sources can be downloaded whenever a `.tex` was written, also after a
+failed build, so you can fix and compile it yourself. The PDF is offered only while the
+résumé is `prepared` (the download answers 409 otherwise). Downloads need the request header
+and are not cached. Characters the engine cannot typeset (for example some symbols with
+`pdflatex`) make the build fail; the log shows where.
+
+Before it renders anything, **Build** refuses while a writer or reviewer run of the résumé is
+still open or the review found an unsupported claim, and it checks the content against your
+facts as they are now (see [The editor and lifecycle](#the-editor-and-lifecycle)). An entry
+whose kind has no block in the template stops the build instead of being left out. If the
+résumé is edited, approved again or discarded while the engine runs, the result is not
+stored and you are asked to build again.
 
 ## Starting a résumé: the posting re-check
 
@@ -191,9 +213,12 @@ cached.
 
 * A deadline in the past refuses the résumé.
 * The posting URL is read again with the same safe client, robots.txt rules and page parser
-  as the website source. If the page cannot be read, or has less than 200 characters of
-  text, the description stored with the opportunity is used instead, and you must confirm
-  that you checked the official page and the posting is still open. The time is recorded.
+  as the website source. If it answers **404 or 410**, the posting is gone and the résumé is
+  refused: ProspectAI does not write résumés for postings that are gone. If the page cannot
+  be read for another reason, or has less than 200 characters of text, the description
+  stored with the opportunity is used instead, and you must confirm that you checked the
+  official page and the posting is still open. The time is recorded.
+* Demo postings are fictional and never fetched: their stored text is used.
 * The text, the method (`page` or `stored`) and its SHA-256 are saved as a posting copy. A
   résumé always points to one copy; a changed posting gives a new copy, and each start gives
   a new résumé version for that prospect.
@@ -204,9 +229,12 @@ headings in English, French and German), and detects the language (English, Fren
 from stop words. Without a clear winner it is English. You can change the language.
 
 Approved statements are ranked by overlap with the requirements (technology terms and words,
-weighted 3 for required, 2 for responsibilities and 1 for preferred). The top 40 statements
-and at most 12 entries are pre-selected, and education entries are always included when the
-template has an education block. You see the selection and can change it before the run.
+weighted 3 for required, 2 for responsibilities and 1 for preferred). Only statements that
+match at least one requirement are pre-selected: at most 40 statements of at most 12
+entries. Approved education and certification entries are always pre-selected. You see the
+selection and can change it before the run: tick any other approved fact, or untick an
+education entry. Only approved facts of the same kind as the résumé (demo or real) are
+offered.
 
 ## What Claude receives
 
@@ -215,7 +243,8 @@ folder, Claude Code with **no tools at all** and at most three turns, or manual 
 and paste. The task (`prospectai.resume_task.v1`) contains:
 
 * the language, the template's blocks and the limits (6 bullets per entry, 220 characters per
-  bullet, 400 for the summary, 20 skills);
+  bullet, 400 for the summary, 20 skills), and the rule to list every education and
+  certification entry when the template has an education block;
 * the posting title, organization and an excerpt of up to 4000 characters, marked as
   untrusted;
 * the requirements (`R1`, `R2`, ...), the selected entries (`E1`, ...) with kind, title,
@@ -223,8 +252,12 @@ and paste. The task (`prospectai.resume_task.v1`) contains:
   ...) and your approved profile skills with the technologies of the selected facts.
 
 It does **not** contain your name, contact details, country, work authorization, CV file or
-CV text, nor facts you did not select. Claude sees only these local ids; the map back to
-database ids stays on your computer. You can read the task file before you run it.
+CV text, nor facts you did not select, nor facts that are not approved, nor demo facts for a
+real résumé (or real facts for a demo résumé). A selected fact whose text, title,
+organization or location contains an email address or a phone number stops the run before
+anything is written: "Fact '…' contains an email address or phone number. Edit it before
+writing." Claude sees only local ids; the map back to database ids stays on your computer.
+You can read the task file before you run it.
 
 Claude returns `prospectai.resume_result.v1`: a summary, ordered entries with bullets, skills
 and one coverage row per requirement, each citing facts. It can also decline when the facts
@@ -252,38 +285,65 @@ The result is rejected, and the run marked failed with the reasons, when:
 * it contains control or invisible characters, or a word that mixes Latin letters with
   Cyrillic or Greek;
 * it breaks a limit, or a coverage row is inconsistent (a gap that cites facts, or a covered
-  row without facts).
+  row without facts);
+* a fact or entry it uses changed after the run started (rejected, deleted, edited, or the
+  entry's kind changed): "A fact used by this run changed after it started. Start a new
+  writer run."
 
-Requirements marked `gap` are listed as gaps and never filled.
+Requirements marked `gap` are listed as gaps and never filled. When the template has an
+education block, approved education and certification entries of the task that the result
+left out are added without bullets, so a degree is never dropped. Saving your own edits never
+adds an entry back.
+
+These checks reject some valid text, for example "ASP.NET/MVC" or "Socket.IO/…", "K8s" when
+the fact says "Kubernetes", "5µs", "p<200ms", and a capital R before an accented letter
+("Réduit …" is read as the R language). Reword the fact or the bullet when that happens.
 
 ## Review run (optional)
 
 **Review with Claude** starts a Résumé Reviewer run (no tools, at most three turns). Its task
-(`prospectai.resume_review_task.v1`) has only the bullets (`B1`, ...) and the text of the facts
-each one cites: no summary, posting, skills or personal details. Claude gives one verdict per
-bullet, `supported`, `overstated` or `unsupported`, with a reason of at most 300 characters
-(`prospectai.resume_review_result.v1`). Verdicts appear beside the bullets. While any bullet
-is `unsupported`, the résumé cannot be approved. Any change to the bullets clears the review.
+(`prospectai.resume_review_task.v1`) has only the summary (`S1`), the bullets (`B1`, ...) and
+the text of the facts each one cites: no posting, skills or personal details. A cited fact
+that contains an email address or phone number stops the run. Claude gives one verdict per
+item, `supported`, `overstated` or `unsupported`, with a reason of at most 300 characters
+(`prospectai.resume_review_result.v1`). Verdicts appear beside the summary and the bullets.
+While anything is `unsupported`, the résumé cannot be approved or built; a review that
+arrives after you approved (for example after a timeout) and finds an unsupported claim
+returns the résumé to `draft`. Any change to the content clears the review.
 
 ## The editor and lifecycle
 
-* The editor shows the requirements with their coverage, each section with its bullets and
-  the facts behind each bullet. You can edit text, reorder, remove bullets and add bullets
-  from the selected facts. Bullets you change are marked "Edited by you".
-* A number or technology in an edited bullet that its facts do not contain is flagged, with
-  **Add as a fact** (this creates an approved manual statement).
+* The editor shows the requirements with their coverage, the summary and each section with
+  its bullets, and the facts behind the summary and each bullet. You can edit, reorder and
+  remove bullets, add bullets from the selected facts, edit or remove the summary and remove
+  a whole entry. Text you change is marked "Edited by you".
+* A number or technology in edited text that its facts do not contain is flagged; a bullet
+  flag offers **Add as a fact** (this creates an approved manual statement). An edited
+  summary must still cite at least one approved fact.
+* When a fact the résumé cites is rejected or deleted, the bullet, summary or entry is
+  flagged: "This fact was removed or rejected. Remove the bullet or cite another fact."
+  A saved selection drops facts that are no longer approved.
 * Status: `draft` → `approved` → `prepared`, or `discarded`. Editing an approved or prepared
   résumé returns it to `draft`.
+* **Approve** waits until no writer or reviewer run of the résumé is open. Approve and Build
+  both check the content against your facts as they are now and refuse with the list of
+  problems ("Fix these before you approve: …"): a cited fact that was removed or rejected,
+  Claude's text that its facts no longer back (for example after you edited a number), an
+  entry that is no longer approved, or an entry whose kind has no block in the template.
+  Numbers and technologies in your own text stay flags.
 * **Build** re-runs the template check, renders the `.tex`, compiles when an engine is
   available and checks the page count.
 * A résumé that is prepared for the first time adds a "Résumé prepared" entry to the
   prospect's timeline. Logging "Application sent" lets you pick which résumé version you
-  sent; only a résumé of that prospect that was not discarded is accepted.
+  sent; only a résumé of that prospect that was not discarded is accepted, and the timeline
+  entry names it ("Résumé version 2").
 
 ## Never done
 
 * Applications are never submitted, and nothing is emailed or uploaded.
-* The whole fact bank, your CV file and your contact details are never sent to Claude.
+* The whole fact bank, your CV file and your contact details are never sent to Claude: only
+  the approved facts selected for that résumé, without contact details, and never demo facts
+  for a real résumé.
 * Claude never writes LaTeX, and its output is never executed.
 * Unapproved facts are never used, and a bullet without a cited fact is never kept.
 * Nothing in the résumé is invented: employers, titles, dates, places, numbers and
