@@ -200,6 +200,20 @@ def add_suggestions(
     return ImportReport(entries_added, statements_added, skipped)
 
 
+def get_entry(session: Session, profile_id: int, entry_id: int) -> FactEntry:
+    entry = session.get(FactEntry, entry_id)
+    if entry is None or entry.profile_id != profile_id:
+        raise FactNotFoundError("Entry not found.")
+    return entry
+
+
+def get_statement(session: Session, profile_id: int, statement_id: int) -> FactStatement:
+    statement = session.get(FactStatement, statement_id)
+    if statement is None or statement.entry.profile_id != profile_id:
+        raise FactNotFoundError("Statement not found.")
+    return statement
+
+
 def add_entry(session: Session, profile: UserProfile, data: EntryIn) -> FactEntry:
     organization = _blank_to_none(data.organization)
     key = entry_key(data.kind, data.title, organization)

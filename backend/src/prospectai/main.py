@@ -18,6 +18,7 @@ from prospectai.api import (
     drafts,
     evidence,
     exports,
+    facts,
     meta,
     outreach,
     profile,
@@ -158,6 +159,7 @@ def create_app(
     app.include_router(exports.router)
     app.include_router(outreach.router)
     app.include_router(drafts.router)
+    app.include_router(facts.router)
     app.include_router(tracking.router)
     app.include_router(sources.router)
 

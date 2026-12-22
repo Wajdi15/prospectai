@@ -12,7 +12,14 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import WorkAuthorization
-from prospectai.db.models import ResearchRun, UserProfile
+from prospectai.db.models import (
+    FactEntry,
+    FactStatement,
+    PostingSnapshot,
+    ResearchRun,
+    Resume,
+    UserProfile,
+)
 from prospectai.db.session import compact_database
 from prospectai.paths import AppPaths
 from prospectai.schemas.profile import CvInfo, DailyTargets, ProfileOut, ProfileUpdate
@@ -134,6 +141,12 @@ class ProfileService:
         # Research runs keep a copy of the profile context in their task payload, and the
         # exchange folder holds their task and result files: they go with the profile.
         task_ids = self.session.scalars(sa.select(ResearchRun.task_uuid)).all()
+        # Résumés, the posting texts they were written from, and the fact bank hold personal
+        # data too. Statements are deleted explicitly: the entry cascade is database-side only.
+        self.session.execute(sa.delete(Resume))
+        self.session.execute(sa.delete(PostingSnapshot))
+        self.session.execute(sa.delete(FactStatement))
+        self.session.execute(sa.delete(FactEntry))
         self.session.execute(sa.delete(ResearchRun))
         self.session.delete(profile)
         self.session.commit()
