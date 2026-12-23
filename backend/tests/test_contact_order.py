@@ -189,7 +189,8 @@ MORE_STARTUP = {
         " / Works with the founder / Executive Assistant to CEO & CTO / CEO Communications Manager"
         " / Ehem. Gesch\u00e4ftsf\u00fchrer / ehem. CTO / Fr\u00fcherer Gesch\u00e4ftsf\u00fchrer"
         " / Vormals CTO / Previous CTO / Past CEO / CTO (former) / CEO (ex) / CTO a.D."
-        " / PA, CTO / Product Owner / Process Owner / VP Engineering Sales / Technischer Leiter Vertrieb"
+        " / PA, CTO / Product Owner / Process Owner / VP Engineering Sales"
+        " / Technischer Leiter Vertrieb"
         " / Sales Team Lead / Team Lead Customer Support / Head of Data Protection"
         " / Head of Product Marketing / HR Manager Assistant / Human Resources student"
     ),
