@@ -8,6 +8,7 @@ from prospectai.services.contact_order import (
     ORDERED_KINDS,
     OTHER,
     channel_rank,
+    is_application_address,
     person_rank,
     person_to_greet,
     rank_label,
@@ -515,7 +516,13 @@ def test_associate_offices_and_named_groups(title, rank):
     "local", ["jobs-de", "jobs.berlin", "hr-team", "jobs+dev", "hiring", "stellen", "carrieres"]
 )
 def test_application_addresses_with_a_suffix(local):
+    assert is_application_address(f"{local}@example.com")
     assert rank_of(ProspectKind.STARTUP, f"{local}@example.com") == 4
+
+
+@pytest.mark.parametrize("local", ["info", "sam.sample", "jobsen", "sam-jobs", ""])
+def test_other_addresses_are_not_for_applications(local):
+    assert not is_application_address(f"{local}@jobs.example.com")
 
 
 @pytest.mark.parametrize(

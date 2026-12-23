@@ -487,6 +487,11 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
     return 3 if any(map(_influences_hiring, parts)) else OTHER
 
 
+def is_application_address(value: str) -> bool:
+    """Whether an address is for applications. "jobs-de@", "jobs.berlin@" and "hr-team@" are."""
+    return re.split(r"[._+-]", value.partition("@")[0].casefold())[0] in APPLICATION_LOCAL_PARTS
+
+
 def channel_rank(
     kind: ProspectKind,
     channel_type: ChannelType,
@@ -509,9 +514,7 @@ def channel_rank(
         return person_rank(kind, role_title)
     if professor:
         return 3
-    # "jobs-de@", "jobs.berlin@" and "hr-team@" are application addresses too.
-    local = re.split(r"[._+-]", value.partition("@")[0].casefold())[0]
-    return 4 if local in APPLICATION_LOCAL_PARTS else 5
+    return 4 if is_application_address(value) else 5
 
 
 def rank_label(kind: ProspectKind, rank: int) -> str:

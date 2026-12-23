@@ -128,6 +128,7 @@ def ensure_no_open_draft(
     session: Session, prospect: Prospect, channel_id: int, *, exclude_run_id: int | None = None
 ) -> None:
     """`exclude_run_id` is the run whose result is stored now: it does not wait any more."""
+    # The change by store() is flushed first and takes the write lock: two starts never both pass.
     reason = direct.open_message_reason(session, prospect, exclude_run_id=exclude_run_id)
     if reason is not None:
         raise DraftError(reason)

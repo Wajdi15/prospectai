@@ -41,6 +41,7 @@ from prospectai.services.contact_order import (
     EMAIL_TYPES,
     ORDERED_KINDS,
     channel_rank,
+    is_application_address,
     person_rank,
 )
 from prospectai.services.normalize import domain_of
@@ -51,6 +52,8 @@ POLICY_TEXTS = {
     ApplicationPolicy.PAGE_ONLY: "They ask for applications through their page only",
     ApplicationPolicy.NO_UNSOLICITED: "They do not accept unsolicited messages",
 }
+# Email addresses that say nothing about whose they are when no person is stored with them.
+OWNER_UNKNOWN = EMAIL_TYPES - {ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL}
 # What several groups of a university can share. An address of one person is never among them.
 SHARED_CHANNELS = (
     ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL,
@@ -88,14 +91,14 @@ def own_domain(organization: Organization) -> str | None:
 
 
 def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None) -> int:
-    # The website scan stores personal addresses without a name. They may be anybody's, so
-    # they must not pass for the organization's general address.
-    personal = channel.channel_type == ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+    # An address without a known owner may be anybody's, so it must not pass for the general
+    # address. The website scan also stores hiring@ and similar as personal: those are not.
+    anybodys = channel.channel_type in OWNER_UNKNOWN and not is_application_address(channel.value)
     return channel_rank(
         kind,
         channel.channel_type,
         channel.value,
-        named=personal or contact is not None,
+        named=anybodys or contact is not None,
         role_title=contact.role_title if contact else None,
     )
 
@@ -152,22 +155,18 @@ def listed_people(
     people: Sequence[Contact],
     channels: Iterable[tuple[ContactChannel, Contact | None]],
 ) -> dict[int, SuppressionEntry]:
-    """Who is on the do-not-contact list, by name or by any address of theirs.
+    """Who is on the do-not-contact list, by name or by any exact address of theirs.
 
     An address that never gets a draft counts too: the user may have listed just that one.
     """
     if kind not in ORDERED_KINDS:
         return {}
-    keys: list[tuple[Contact, str | None]] = [(person, None) for person in people]
+    addresses: dict[int, list[str]] = {person.id: [] for person in people}
     for channel, contact in channels:
         if contact is not None and channel.channel_type in EMAIL_TYPES:
-            keys.append((contact, channel.value))
-    listed: dict[int, SuppressionEntry] = {}
-    for person, address in keys:
-        entry = suppression.match(email=address, contact_id=person.id)
-        if entry is not None:
-            listed.setdefault(person.id, entry)
-    return listed
+            addresses[contact.id].append(channel.value)
+    entries = ((id_, suppression.match_person(id_, own)) for id_, own in addresses.items())
+    return {id_: entry for id_, entry in entries if entry is not None}
 
 
 def group_entry(

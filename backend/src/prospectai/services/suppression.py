@@ -7,6 +7,7 @@ a person. Nothing is ever removed automatically except entries whose end date ha
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -113,6 +114,15 @@ class SuppressionIndex:
             if entry is not None:
                 return entry
         return None
+
+    def match_person(self, contact_id: int, addresses: Iterable[str]) -> SuppressionEntry | None:
+        """An entry on the person or on one of their exact addresses.
+
+        A blocked domain covers the addresses there, but it says nothing about the person.
+        """
+        keys = [(SuppressionKind.CONTACT, str(contact_id))]
+        keys.extend((SuppressionKind.EMAIL, normalize_email(address)) for address in addresses)
+        return next((self.entries[key] for key in keys if key in self.entries), None)
 
     def match(
         self,

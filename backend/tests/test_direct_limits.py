@@ -21,6 +21,7 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.services import direct
+from prospectai.services.contact_order import APPLICATION_LOCAL_PARTS, OTHER
 from prospectai.services.eligibility import EligibilityChecker, recheck
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
@@ -162,7 +163,7 @@ def test_address_of_an_unknown_person_is_never_suggested(
     found = eligibility(onboarded, prospect.id)
     assert values(found)[-1] == unknown and found["channels"][-1]["rank_label"] == "Other"
 
-    known = {CTO, JOBS, INFO, PAGE}
+    known = {CTO, JOBS, INFO, PAGE}  # all but the unknown person
     channels = session.scalars(sa.select(ContactChannel).where(ContactChannel.value.in_(known)))
     for channel in channels:
         session.delete(channel)
@@ -170,6 +171,50 @@ def test_address_of_an_unknown_person_is_never_suggested(
     found = eligibility(onboarded, prospect.id)
     assert values(found) == [unknown] and found["channels"][0]["status"] == "eligible"
     assert found["suggested_channel_id"] is None
+
+
+def test_application_address_from_the_website_scan_is_suggested(
+    onboarded: TestClient, session: Session
+) -> None:
+    """The scan knows fewer words than the contact order and stores hiring@ as a person's."""
+    prospect = make_startup(session)
+    for channel in session.scalars(
+        sa.select(ContactChannel).where(ContactChannel.value.in_((CTO, JOBS)))
+    ):
+        session.delete(channel)
+    personal = ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+    hiring, unknown = "hiring@acme.example.com", "kim.example@acme.example.com"
+    add_channel(session, prospect.organization, personal, unknown)
+    add_channel(session, prospect.organization, personal, hiring)
+    found = eligibility(onboarded, prospect.id)
+    assert values(found) == [hiring, INFO, PAGE, unknown]
+    assert [c["rank_label"] for c in found["channels"]] == [
+        "Address for applications",
+        "General address",
+        "Application page",
+        "Other",
+    ]
+    assert suggested(found) == hiring and found["greets"] == "Sam Sample"
+
+
+@pytest.mark.parametrize(
+    "channel_type",
+    [
+        ChannelType.PUBLISHED_PROFESSIONAL_EMAIL,
+        ChannelType.UNVERIFIED_EMAIL,
+        ChannelType.VERIFIED_EMAIL,
+    ],
+)
+def test_rank_of_addresses_without_an_owner(channel_type: ChannelType) -> None:
+    def rank(kind: ProspectKind, local: str) -> int:
+        channel = ContactChannel(channel_type=channel_type, value=f"{local}@example.com")
+        return direct.rank_of(kind, channel, None)
+
+    for local in (*APPLICATION_LOCAL_PARTS, "hr-team"):
+        assert rank(ProspectKind.STARTUP, local) == rank(ProspectKind.CLIENT, local) == 4
+        assert rank(ProspectKind.PROFESSOR, local) == 3
+    for kind in (ProspectKind.STARTUP, ProspectKind.CLIENT, ProspectKind.PROFESSOR):
+        assert rank(kind, "kim.example") == OTHER
 
 
 def test_job_prospects_keep_their_order(onboarded: TestClient) -> None:
@@ -700,6 +745,39 @@ def test_listed_address_leaves_job_prospects_as_before(
     found = statuses(onboarded, job)
     assert found.pop(second) == "ineligible"
     assert set(found.values()) == {"eligible"}
+
+
+def test_blocked_domain_does_not_list_the_person(onboarded: TestClient, session: Session) -> None:
+    """Only an entry on the person or on their exact address says something about them."""
+    prospect = make_startup(session)
+    cto = session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+    second = "sam@lab.example.org"
+    add_channel(session, cto, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, second)
+    onboarded.post(
+        "/api/outreach/suppression",
+        json={"kind": "domain", "value": "lab.example.org", "reason": "They asked"},
+    )
+    found = eligibility(onboarded, prospect.id)
+    assert by_value(found)[second]["reasons"] == [LISTED]
+    assert by_value(found)[CTO]["status"] == "eligible"
+    assert suggested(found) == CTO and found["greets"] == "Sam Sample"
+
+    # The exact address says more than its domain.
+    do_not_contact(onboarded, session, "Sam Sample", second)
+    found = eligibility(onboarded, prospect.id)
+    assert by_value(found)[CTO]["reasons"] == [LISTED]
+    assert suggested(found) == JOBS and found["greets"] == "Robin Sample"
+
+
+def test_blocked_domain_of_a_professor_leaves_the_office(
+    onboarded: TestClient, session: Session
+) -> None:
+    prospect = professor_with_office(session)
+    domain = PROFESSOR.partition("@")[2]
+    onboarded.post("/api/outreach/suppression", json={"kind": "domain", "value": domain})
+    found = eligibility(onboarded, prospect.id)
+    assert [c["value"] for c in found["channels"] if c["status"] != "eligible"] == [PROFESSOR]
+    assert suggested(found) == OFFICE and found["greets"] == "Sam Sample"
 
 
 PROFESSOR = f"sam.sample@data-systems-group.{UNIVERSITY_DOMAIN}"
