@@ -171,7 +171,9 @@ A contact or channel whose source is on the denied list (LinkedIn and the others
 
 The existing website scan and register lookups stay available and are started by the user. Their
 results join the same ordered list. The scan also records a contact page that contains a form as
-`contact_form`.
+`contact_form`, which is used only for the two new types. A research group has no website scan,
+because it would collect addresses from the whole university; its register lookup uses the
+university.
 
 ## 3. Who to write to
 
@@ -293,8 +295,9 @@ stored as a `PostingSnapshot` with method `organization_pages`:
   the reason. There is no "still open" confirmation, because there is no posting.
 
 Requirements become **topics**: up to 15 clauses that contain a known technology or, for
-professors, a chosen field or a word of the research title. They have kind `other` and go through
-the existing fact selection. With fewer than 3 topics the page says that the résumé is less
+professors, a term of a chosen field or a word of the research title. They get a new kind `topic`
+with weight 2 in the existing fact selection (kind `other` has weight 0 and would preselect
+nothing). With fewer than 3 topics the page says that the résumé is less
 specific because the site says little.
 
 `ResumeTask.posting` gains `subject` (`posting` by default, `startup` or `research_group`) and the
@@ -312,7 +315,7 @@ review, editor, approval, template and build do not change.
 * **Freshness** uses the date of the growth sign. For professors, work from this or last year
   gets full points and older work half.
 * Prospects gets the filters "Startups" and "Professors". A group is shown as "Group,
-  University".
+  University", and the text search also finds it by the university's name.
 * Campaigns, daily targets (5 each by default), Tracker, Analytics, the dashboard and CSV export
   include both types. Default campaigns are "Startups" and "Professors".
 * The demo data gets one fictional startup and one fictional professor.
