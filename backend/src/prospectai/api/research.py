@@ -257,7 +257,11 @@ def cancel_run(run_id: int, request: Request, session: SessionDep) -> RunOut:
     run = _get_run(session, run_id)
     if _runner(request).cancel(run_id):
         return _run_out(run)
-    if run.status in (ResearchRunStatus.IMPORTED, ResearchRunStatus.RUNNING):
+    session.refresh(run)  # it may have finished since it was read
+    # A Claude run that is "running" without a process was interrupted, so it can be cancelled.
+    # A public source import runs inside its own request and ends by itself.
+    importing = run.status == ResearchRunStatus.RUNNING and run.mode == ResearchMode.ADAPTER
+    if importing or run.status == ResearchRunStatus.IMPORTED:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"A {run.status.value} run cannot be cancelled."
         )

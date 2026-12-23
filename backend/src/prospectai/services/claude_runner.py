@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import platformdirs
+import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -55,6 +56,7 @@ from prospectai.services.sources.quota import QuotaGuard
 logger = logging.getLogger(__name__)
 
 ALLOWED_TOOLS = "WebSearch,WebFetch"
+INTERRUPTED_MESSAGE = "ProspectAI was closed before this run finished. Start it again."
 # Local and cloud-metadata hosts. Permission rules match host names, not address ranges,
 # so private IP ranges cannot be listed here; see SECURITY.md.
 DENIED_HOSTS = (
@@ -286,8 +288,25 @@ class ClaudeRunner:
         timeout = preferences.claude_timeout_minutes * 60
         self.spawn(lambda: self._execute(run_id, task_id, command, prompt, timeout))
 
+    def fail_interrupted_runs(self) -> int:
+        """Fail the runs that were still running when the app closed. Call it at startup.
+
+        Nothing else ends them, and an open run blocks other work, such as approving a résumé.
+        A failed run can be started again, and a result that still arrives can be imported.
+        """
+        with self.session_factory() as session:
+            runs = session.scalars(
+                sa.select(ResearchRun).where(ResearchRun.status == ResearchRunStatus.RUNNING)
+            ).all()
+            for run in runs:
+                logger.warning("Run %s was interrupted when the app closed", run.id)
+                mark_failed(session, run, INTERRUPTED_MESSAGE)
+            return len(runs)
+
     def cancel(self, run_id: int) -> bool:
-        active = self._active
+        """Stop the active run. False when this runner is not running it."""
+        with self._lock:  # start() holds it until the run it marked running is active
+            active = self._active
         if active is None or active.run_id != run_id:
             return False
         active.cancelled = True

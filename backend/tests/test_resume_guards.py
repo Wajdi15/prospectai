@@ -276,6 +276,18 @@ def test_approve_waits_for_open_runs(resume_ready, session: Session, app_paths, 
     assert approve_resume(session, resume_ready).status == ResumeStatus.APPROVED
 
 
+def test_run_interrupted_by_a_restart_stops_blocking_approval(
+    resume_ready, session: Session, app_paths, client
+) -> None:
+    _approvable(session, app_paths, resume_ready)
+    run = create_review_run(session, app_paths, resume_ready, ResearchMode.CLAUDE_CODE)
+    run.status = ResearchRunStatus.RUNNING
+    session.commit()
+    client.app.state.claude_runner.fail_interrupted_runs()  # what the app does when it starts
+    session.expire_all()
+    assert approve_resume(session, resume_ready).status == ResumeStatus.APPROVED
+
+
 def test_unsupported_review_returns_a_prepared_resume_to_draft(
     resume_ready, session: Session, app_paths, monkeypatch
 ) -> None:

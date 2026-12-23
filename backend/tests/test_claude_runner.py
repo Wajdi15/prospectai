@@ -10,6 +10,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from prospectai.config import Settings
+from prospectai.db.enums import ResearchMode, ResearchRunStatus
+from prospectai.db.models import ResearchRun
+from prospectai.main import create_app
 from prospectai.paths import AppPaths
 from prospectai.services import claude_cli, claude_runner
 from prospectai.services.claude_cli import ClaudeCliStatus
@@ -20,6 +24,7 @@ from prospectai.services.claude_runner import (
     structured_output_schema,
 )
 from prospectai.services.preferences import ResearchPreferences, save_preferences
+from tests.conftest import API_HEADERS, BASE_URL
 from tests.research_data import make_item, make_result, new_run
 
 HELP = "--print --output-format --tools --permission-mode --restricted --json-schema"
@@ -240,3 +245,89 @@ def test_linux_runs_never_use_the_shared_tmp_folder(
     assert claude_runner.private_temp_root() == tmp_path
     monkeypatch.setattr(claude_runner.sys, "platform", "win32")
     assert claude_runner.private_temp_root() is None
+
+
+# --- runs left "running" when the app closed ------------------------------------------------
+
+
+def _leave_running(client: TestClient, run_id: int, mode: ResearchMode) -> None:
+    """The state a closed or crashed app leaves behind: running, with no process."""
+    with client.app.state.session_factory() as session:  # type: ignore[attr-defined]
+        run = session.get(ResearchRun, run_id)
+        run.status = ResearchRunStatus.RUNNING
+        run.mode = mode
+        session.commit()
+
+
+@pytest.mark.parametrize("mode", [ResearchMode.CLAUDE_CODE, ResearchMode.ADAPTER])
+def test_interrupted_run_is_failed_at_the_next_start(
+    onboarded: TestClient, settings: Settings, app_paths: AppPaths, mode: ResearchMode
+) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    waiting = new_run(onboarded, mode="manual")
+    _leave_running(onboarded, run["id"], mode)
+
+    with TestClient(create_app(settings, paths=app_paths), base_url=BASE_URL, headers=API_HEADERS):
+        pass  # the app starts again on the same data
+
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert final["status"] == "failed" and final["finished_at"]
+    assert "ProspectAI was closed before this run finished" in final["error_message"]
+    untouched = onboarded.get(f"/api/research/runs/{waiting['id']}").json()
+    assert untouched["status"] == "exported" and untouched["error_message"] is None
+
+
+def test_interrupted_run_can_be_started_again(onboarded: TestClient, app_paths: AppPaths) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    _leave_running(onboarded, run["id"], ResearchMode.CLAUDE_CODE)
+    process = FakeProcess(cli_output(make_result(run["task_id"], [make_item()])))
+    runner = make_runner(onboarded, app_paths, process, [])
+    assert runner.fail_interrupted_runs() == 1
+    assert onboarded.post(f"/api/research/runs/{run['id']}/claude").status_code == 202
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["status"] == "imported"
+
+
+def test_running_run_without_a_process_can_be_cancelled(onboarded: TestClient) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    _leave_running(onboarded, run["id"], ResearchMode.CLAUDE_CODE)
+    response = onboarded.post(f"/api/research/runs/{run['id']}/cancel")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+
+
+def test_public_source_import_in_progress_cannot_be_cancelled(onboarded: TestClient) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    _leave_running(onboarded, run["id"], ResearchMode.ADAPTER)
+    assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").status_code == 409
+
+
+def test_cancel_never_overwrites_a_run_that_just_finished(
+    onboarded: TestClient, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    _leave_running(onboarded, run["id"], ResearchMode.CLAUDE_CODE)
+    runner = make_runner(onboarded, app_paths, FakeProcess(""), [])
+
+    def finished_meanwhile(run_id: int) -> bool:
+        with runner.session_factory() as session:
+            session.get(ResearchRun, run_id).status = ResearchRunStatus.IMPORTED
+            session.commit()
+        return False
+
+    monkeypatch.setattr(runner, "cancel", finished_meanwhile)
+    assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").status_code == 409
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["status"] == "imported"
+
+
+def test_cancelling_a_live_run_is_left_to_its_process(
+    onboarded: TestClient, app_paths: AppPaths
+) -> None:
+    run = new_run(onboarded, mode="claude_code")
+    runner = make_runner(onboarded, app_paths, FakeProcess("{}"), [])
+    pending: list = []
+    runner.spawn = pending.append
+    onboarded.post(f"/api/research/runs/{run['id']}/claude")
+    assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").json()["status"] == "running"
+    pending[0]()  # the process ends after the kill
+    final = onboarded.get(f"/api/research/runs/{run['id']}").json()
+    assert final["status"] == "cancelled" and runner.active_run_id is None

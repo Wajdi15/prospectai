@@ -101,6 +101,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info("ProspectAI %s started", __version__)
+        _app.state.claude_runner.fail_interrupted_runs()
         if load_preferences(paths).watch_results:
             _app.state.result_watcher.start()
         yield

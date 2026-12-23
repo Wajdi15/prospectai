@@ -42,7 +42,7 @@ a command, and the evidence is listed. Phases 7 and 8 are described in
 | 2.5 | Transactional JSON import | File-level errors import nothing and keep the run open. Invalid items are rejected with a reason; valid ones are kept. An unexpected error rolls back the whole file. A chat reply with a code block is accepted. | `tests/test_research_import.py` | [x] |
 | 2.6 | Source evidence and deduplication | Every imported opportunity, organization, contact and contact channel has evidence with a source URL. Re-importing the same posting, under another URL format or another URL with the same fingerprint, creates no new records and counts a duplicate. A channel recorded for another owner is not re-linked. | `tests/test_research_import.py` | [x] |
 | 2.7 | Results folder import and watcher | Valid files are imported and moved to `archive/imported`; broken or unknown files to `archive/failed`. The watcher is off by default and waits until a file stops changing. | `tests/test_results_folder.py` | [x] |
-| 2.8 | Claude Code runner | WebSearch and WebFetch only, `dontAsk`, turn limit, timeout, one run at a time, daily cap, empty temporary folder, prompt on stdin, billing variables removed, refuses non-subscription logins, never runs a `.cmd` wrapper. | `tests/test_claude_runner.py` (fake process); real run, see below | [x] |
+| 2.8 | Claude Code runner | WebSearch and WebFetch only, `dontAsk`, turn limit, timeout, one run at a time, daily cap, empty temporary folder, prompt on stdin, billing variables removed, refuses non-subscription logins, never runs a `.cmd` wrapper. A run left running when the app closed is failed at the next start, so it can be started again. | `tests/test_claude_runner.py` (fake process); real run, see below | [x] |
 | 2.9 | Research and prospect API | Runs, prompts, paste import, folder import, Claude Code start and cancel, settings, summary, prospect list and details with evidence. | `tests/test_research_*.py`, `tests/test_demo_and_prospects.py` | [x] |
 | 2.10 | Frontend | Research, run, Prospects and Prospect detail pages; research settings; dashboard counts. External links only for http(s). | `npm test` (13 tests), `npm run build`, manual browser run | [x] |
 | 2.11 | Synthetic demo | One run per hunter with fictional data on reserved domains, including items that are rejected or deduplicated on purpose. Everything is labeled demo and removable. Nothing is written inside the repository. | `tests/test_demo_and_prospects.py`, `tests/test_private_files.py`, manual browser run | [x] |
@@ -245,6 +245,7 @@ A whole-branch review found the problems below. Each was fixed with a regression
 | A failed build hid its log and the `.tex` | Build log shown; `.tex` and ZIP offered whenever written | `test_resume_guards.py`, `Phase6.test.tsx` |
 | Approved facts could not be edited or deleted; rejected facts were lost | Edit, reject, delete and restore on the Facts page | `test_facts_api.py`, `Phase6.test.tsx` |
 | Résumés were written for postings that are gone | HTTP 404 or 410 refuses the résumé | `test_resume_postings.py`, `test_resume_api.py` |
+| A run left running when the app closed blocked approval for good | Such runs are failed at the next start, and one without a process can be cancelled | `test_claude_runner.py`, `test_resume_guards.py` |
 
 ## Security review before the first public release (2026-12-16)
 
