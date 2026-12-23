@@ -207,6 +207,29 @@ def test_data_folder_with_spaces(tmp_path, monkeypatch):
     assert " " in str(kwargs["cwd"])
 
 
+def test_failed_write_keeps_the_old_pdf(app_paths, monkeypatch):
+    old = make_pdf("old")
+    folder = write_output(app_paths, 7, BuildResult(True, "old", old, 1, "Built.", ""))
+    write = Path.write_bytes
+
+    def disk_full(path: Path, data: bytes) -> int:
+        if path.name.startswith("resume.pdf"):
+            write(path, data[: len(data) // 2])
+            raise OSError("No space left on device")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        write_output(app_paths, 7, BuildResult(True, "new", make_pdf("new"), 1, "Built.", ""))
+
+    assert (folder / "resume.pdf").read_bytes() == old
+    assert sorted(item.name for item in folder.iterdir()) == [
+        "build.log",
+        "resume.pdf",
+        "resume.tex",
+    ]
+
+
 def test_write_output_and_zip(app_paths):
     put_template(
         app_paths, {"cv.tex": b"unfilled", "my.cls": b"c", "logo.png": b"p", "notes.txt": b"n"}

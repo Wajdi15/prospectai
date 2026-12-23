@@ -28,6 +28,7 @@ from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.writer import back_to_draft
 from tests.conftest import make_pdf
 from tests.direct_data import add_prospect, make_professor, make_startup
+from tests.test_claude_drafts import paste, result
 
 PDF = make_pdf("Alex Example")
 ONLY_EMAILS = "Résumés can be attached only to emails to startups and professors."
@@ -247,8 +248,33 @@ def test_missing_and_large_pdf_stop_the_export(
     assert status_of(client, url) == "approved"
     assert client.get(url).json()["exported_at"] is None
 
-    pdf.write_bytes(b"x" * MAX_ATTACHMENT_BYTES)
+    pdf.write_bytes(PDF + b" " * (MAX_ATTACHMENT_BYTES - len(PDF)))
     assert client.post(f"{url}/export").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", PDF[: len(PDF) // 2], make_pdf("Alex Example", pages=4)],
+    ids=["empty", "cut", "other page count"],
+)
+def test_damaged_or_outdated_pdf_stops_the_export(
+    client: TestClient,
+    session: Session,
+    app_paths: AppPaths,
+    startup: Prospect,
+    content: bytes,
+) -> None:
+    add_resume(session, app_paths, startup, version=2, pdf=content)
+    url = approve(client, new_draft(client, startup))
+
+    for path in ("export", "export.eml"):
+        response = client.post(f"{url}/{path}")
+        assert response.status_code == 409
+        assert response.json()["detail"] == (
+            "The PDF of résumé version 2 is damaged or out of date. "
+            "Build it again, or choose another or none."
+        )
+    assert status_of(client, url) == "approved"
 
 
 def test_changing_the_resume_needs_a_new_review(
@@ -317,6 +343,33 @@ def test_application_page_drafts_carry_no_file(
     response = client.patch(f"/api/drafts/{draft['id']}", json={"resume_id": resume.id})
     assert response.status_code == 409
     assert response.json()["detail"] == ONLY_EMAILS
+
+
+@pytest.mark.parametrize(
+    ("language", "line"), [("fr", "Pièce jointe : CV (PDF)"), ("de", "Anlage: Lebenslauf (PDF)")]
+)
+def test_email_writer_draft_gets_the_resume_and_its_language(
+    client: TestClient,
+    session: Session,
+    app_paths: AppPaths,
+    startup: Prospect,
+    language: str,
+    line: str,
+) -> None:
+    resume = add_resume(session, app_paths, startup)
+    channel = channel_of(client, startup.id, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL.value)
+    body = {"prospect_id": startup.id, "channel_id": channel, "mode": "manual"}
+    started = client.post("/api/drafts/claude", json=body)
+    assert started.status_code == 201, started.text
+    run = client.get(f"/api/research/runs/{started.json()['run_id']}").json()
+
+    imported = paste(client, run, result(run["task_id"], language=language))
+
+    assert imported.status_code == 200, imported.text
+    draft = client.get(f"/api/drafts/{imported.json()['run']['draft_id']}").json()
+    assert (draft["origin"], draft["language"]) == ("claude", language)
+    assert draft["resume_id"] == resume.id
+    assert draft["closing"].endswith(line)
 
 
 def test_no_resume_and_no_tex_engine_still_export(

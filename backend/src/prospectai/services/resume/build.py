@@ -175,17 +175,27 @@ def compile_tex(
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _replace_file(path: Path, data: bytes) -> None:
+    """All or nothing: the old file stays until the new one is complete."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write_output(paths: AppPaths, resume_id: int, result: BuildResult) -> Path:
     folder = paths.resume_output_dir / str(resume_id)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / TEX_NAME).write_bytes(result.tex.encode("utf-8"))
+    _replace_file(folder / TEX_NAME, result.tex.encode("utf-8"))
     pdf_path = folder / PDF_NAME
     if result.pdf is not None:
-        pdf_path.write_bytes(result.pdf)
+        _replace_file(pdf_path, result.pdf)
     else:
         pdf_path.unlink(missing_ok=True)
     log = redact(f"{result.message}\n\n{result.log_excerpt}".rstrip() + "\n")
-    (folder / BUILD_LOG_NAME).write_text(log, encoding="utf-8")
+    _replace_file(folder / BUILD_LOG_NAME, log.encode("utf-8"))
     return folder
 
 

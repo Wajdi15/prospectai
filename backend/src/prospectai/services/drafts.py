@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
-    DIRECT_KINDS,
     ActivityKind,
     DraftOrigin,
     DraftStatus,
@@ -320,7 +319,7 @@ def new_draft(
 ) -> Draft:
     channel = target.channel
     choices = []
-    if target.prospect.kind in DIRECT_KINDS and channel.form == "email":
+    if can_attach(target.prospect, channel.channel.value):
         choices = resume_choices(session, target.prospect.id)
     draft = Draft(
         prospect_id=target.prospect.id,

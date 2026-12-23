@@ -19,7 +19,7 @@ from prospectai.db.models import Draft, Prospect, Resume
 from prospectai.paths import AppPaths
 from prospectai.services.normalize import is_valid_email
 from prospectai.services.profile_service import ProfileService
-from prospectai.services.resume.build import PDF_NAME
+from prospectai.services.resume.build import PDF_NAME, count_pages
 
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 ATTACHMENT_LINES = {
@@ -106,5 +106,15 @@ def load_attachment(session: Session, paths: AppPaths, draft: Draft) -> Attachme
         ) from exc
     if len(content) > MAX_ATTACHMENT_BYTES:
         raise AttachmentError(f"The PDF of résumé version {number} is larger than 5 MB.")
+    # A rebuild that failed late can leave another file behind while the row says "prepared".
+    try:
+        pages = count_pages(content)
+    except Exception:  # pypdf raises many kinds of errors for a damaged file
+        pages = None
+    if pages is None or pages != resume.pdf_pages:
+        raise AttachmentError(
+            f"The PDF of résumé version {number} is damaged or out of date. "
+            "Build it again, or choose another or none."
+        )
     profile = ProfileService(session).get()
     return Attachment(resume_filename(profile.display_name if profile else None), content)
