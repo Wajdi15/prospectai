@@ -7,7 +7,7 @@ from typing import Annotated
 import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
-from prospectai.api.deps import PathsDep, SessionDep
+from prospectai.api.deps import HttpDep, PathsDep, RobotsDep, SessionDep
 from prospectai.db.enums import DraftStatus, ResearchMode
 from prospectai.db.models import Campaign, ContactChannel, Draft, Prospect
 from prospectai.schemas.drafts import (
@@ -115,9 +115,12 @@ def create_draft(body: DraftCreate, session: SessionDep, paths: PathsDep) -> Dra
 
 @router.post("/claude", status_code=status.HTTP_201_CREATED)
 def create_claude_draft(
-    body: DraftRunCreate, session: SessionDep, paths: PathsDep
+    body: DraftRunCreate, session: SessionDep, paths: PathsDep, http: HttpDep, robots: RobotsDep
 ) -> dict[str, int]:
-    """Create an Email Writer run. The draft appears when its result is imported."""
+    """Create an Email Writer run. The draft appears when its result is imported.
+
+    The first one for a startup or professor reads a few pages of theirs.
+    """
     try:
         run = create_draft_run(
             session,
@@ -126,6 +129,8 @@ def create_claude_draft(
             body.prospect_id,
             body.channel_id,
             ResearchMode(body.mode),
+            http=http,
+            robots=robots,
         )
     except service.DraftError as exc:
         session.rollback()

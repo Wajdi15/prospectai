@@ -4,14 +4,26 @@ The task carries only what one message needs: the opportunity, its evidence, who
 message is for (name and role, never the address) and the professional profile without the
 user's name, contact details or location. The result is untrusted model output and is
 checked locally before a draft is stored (services/draft_tasks.py).
+
+Tasks for startups and professors, where no job is advertised, say so in `approach` and carry a
+few more fields.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from prospectai.db.enums import (
     ChannelType,
@@ -21,6 +33,7 @@ from prospectai.db.enums import (
     OutreachPurpose,
     ProspectKind,
     ResumeLanguage,
+    SignalType,
     SuppressionKind,
 )
 from prospectai.schemas.research import TASK_ID_PATTERN
@@ -35,7 +48,8 @@ MAX_RESULT_BODY = 4000
 
 
 class DraftTaskRecipient(BaseModel):
-    kind: Literal["organization_address", "person_address", "application_page"]
+    kind: Literal["organization_address", "person_address", "application_page", "contact_form"]
+    # With an `approach`: the person to greet, who need not be the owner of the address.
     name: str | None = None
     role: str | None = None
 
@@ -51,9 +65,21 @@ class DraftTaskOpportunity(BaseModel):
     url: str | None = None
 
 
+class DraftTaskSignal(BaseModel):
+    """The published growth sign of a startup, or the research work of a professor."""
+
+    type: SignalType
+    title: str
+    # None when the link contains an address: half a link would lead nowhere.
+    url: str | None = None
+    date: dt.date | None = None
+    year: int | None = None
+
+
 class DraftTaskEvidence(BaseModel):
     id: int
-    url: str
+    # None as for a signal.
+    url: str | None = None
     title: str | None = None
     excerpt: str | None = None
 
@@ -74,6 +100,9 @@ class DraftTaskOutput(BaseModel):
     schema_file: str = DRAFT_RESULT_SCHEMA_FILE
 
 
+DIRECT_FIELDS = ("approach", "position", "signal", "language")
+
+
 class DraftTask(BaseModel):
     format: Literal["prospectai.draft_task.v1"] = DRAFT_TASK_FORMAT
     task_id: Annotated[str, StringConstraints(pattern=TASK_ID_PATTERN)]
@@ -88,8 +117,22 @@ class DraftTask(BaseModel):
     opportunity: DraftTaskOpportunity
     evidence: list[DraftTaskEvidence]
     profile: DraftTaskProfile
+    # Set when no job is advertised, and then the next three belong to it.
+    approach: Literal["startup", "professor"] | None = None
+    position: str | None = None
+    signal: DraftTaskSignal | None = None
+    language: str | None = None
     rules: list[str]
     output: DraftTaskOutput
+
+    @model_serializer(mode="wrap")
+    def _without_unused_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Written out, a task for any other prospect looks the same as before these fields."""
+        data = handler(self)
+        if self.approach is None:
+            for name in DIRECT_FIELDS:
+                data.pop(name, None)
+        return data
 
 
 # --- result (returned by Claude) ------------------------------------------------------------

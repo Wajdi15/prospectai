@@ -43,6 +43,8 @@ from prospectai.schemas.drafts import DraftResult
 from prospectai.schemas.research import ResearchResultDocument
 from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
+from prospectai.services.draft_tasks import DraftTaskError, ensure_startable
+from prospectai.services.drafts import DraftError
 from prospectai.services.preferences import ResearchPreferences, load_preferences
 from prospectai.services.research_import import (
     ResultFileError,
@@ -343,6 +345,11 @@ class ClaudeRunner:
             raise ClaudeRunnerError("This run came from a public source, not from Claude.")
         if run.status not in (ResearchRunStatus.EXPORTED, ResearchRunStatus.FAILED):
             raise ClaudeRunnerError(f"A run with status '{run.status.value}' cannot be started.")
+        if run.agent == ResearchAgent.EMAIL_WRITER:
+            try:
+                ensure_startable(session, preferences.outreach, run)
+            except (DraftTaskError, DraftError) as exc:
+                raise ClaudeRunnerError(str(exc)) from exc
         usage = QuotaGuard(session, USAGE_ID, QuotaPeriod.DAY).usage()
         if usage.request_count >= preferences.claude_max_runs_per_day:
             raise ClaudeRunnerError(

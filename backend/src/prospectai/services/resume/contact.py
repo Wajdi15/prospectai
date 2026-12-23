@@ -116,6 +116,20 @@ def _in_any_spelling(address: str) -> re.Pattern[str] | None:
     return re.compile(rf"{names}(?:{_AT}|{_UNCLEAR_AT}){host}(?!\w)", re.IGNORECASE)
 
 
+def _without_emails(text: str, known: Iterable[str]) -> str:
+    stored = [pattern for address in known if (pattern := _in_any_spelling(address))]
+    for pattern in (*stored, *_DISGUISED_EMAILS, WRITTEN_EMAIL, EMAIL_PATTERN):
+        text = pattern.sub(ADDRESS_REMOVED, text)
+    return text
+
+
+def has_email(text: str, known: Iterable[str] = ()) -> bool:
+    """Whether `without_contact_details` finds an email address. Unlike it, this is also right
+    for a link, where a long number is an identifier and not somebody's phone."""
+    text = unicodedata.normalize("NFKC", text)
+    return _without_emails(text, known) != text
+
+
 def without_contact_details(text: str, known: Iterable[str] = ()) -> str:
     """The text with a mark in place of every email address and phone number.
 
@@ -123,10 +137,7 @@ def without_contact_details(text: str, known: Iterable[str] = ()) -> str:
     DOI goes too: losing one costs nothing, showing somebody's number would. The `known`
     addresses are also found where the words alone could mean something else: "office at …".
     """
-    text = unicodedata.normalize("NFKC", text)
-    stored = [pattern for address in known if (pattern := _in_any_spelling(address))]
-    for pattern in (*stored, *_DISGUISED_EMAILS, WRITTEN_EMAIL, EMAIL_PATTERN):
-        text = pattern.sub(ADDRESS_REMOVED, text)
+    text = _without_emails(unicodedata.normalize("NFKC", text), known)
     for pattern in (_PHONE_ON_PAGE, PHONE_PATTERN, _AREA_CODE_PHONE):
         text = pattern.sub(NUMBER_REMOVED, text)
     return _DIGIT_RUN.sub(lambda run: NUMBER_REMOVED if _is_phone(run[0]) else run[0], text)

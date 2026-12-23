@@ -5,7 +5,8 @@
   quoted, and a link is never copied.
 * Warnings about sentences that do claim it, whoever wrote them. The user may know better, so a
   sentence is only marked and must be confirmed (services/drafts.py).
-* The check for people who are on the do-not-contact list by the time a text is used.
+* The do-not-contact list: the check for people who are on it by the time a text is used, and
+  the removal of their names from what Claude gets to see.
 """
 
 from __future__ import annotations
@@ -634,16 +635,93 @@ def _name_words(name: str) -> str:
     return " ".join(words)
 
 
+def _people(eligibility: ProspectEligibility) -> list[Contact]:
+    owners = (channel.contact for channel in eligibility.channels if channel.contact)
+    return [*owners, *eligibility.people]
+
+
 def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> str | None:
     """A person on the do-not-contact list whose full name is in the text, if any.
 
     A greeting is stored with the draft, so it can outlive the moment the person was listed.
     """
-    people = [*(channel.contact for channel in eligibility.channels), *eligibility.people]
     text = f" {normalize_name(_INVISIBLE.sub('', f'{subject} {body}'))} "
-    for person in people:
-        if person is not None and person.id in eligibility.do_not_contact:
+    for person in _people(eligibility):
+        if person.id in eligibility.do_not_contact:
             name = _name_words(person.full_name)
             if name and f" {name} " in text:
                 return person.full_name
     return None
+
+
+NAME_REMOVED = "(name removed)"
+
+
+def _folded(text: str) -> tuple[str, list[int]]:
+    """The text as `normalize_name` writes it, and where each of its characters stands."""
+    folded: list[str] = []
+    places: list[int] = []
+    for index, char in enumerate(text):
+        if unicodedata.combining(char):
+            continue
+        for part in normalize_name(char) or " ":
+            if part != " " or (folded and folded[-1] != " "):
+                folded.append(part)
+                places.append(index)
+    return "".join(folded), places
+
+
+class ListedNames:
+    """Takes the people on the do-not-contact list out of texts from web pages.
+
+    What `listed_name` finds goes, and more: "@samsample", and a first or last name alone, as in
+    "Meet Sam, our CTO" or "Prof. Sample". A name alone stays inside the name of the organization
+    or of somebody else, who may well be the one to greet.
+    """
+
+    def __init__(self, eligibility: ProspectEligibility, organizations: Iterable[str]) -> None:
+        listed, others = set(), {normalize_name(name) for name in organizations}
+        for person in _people(eligibility):
+            if person.id in eligibility.do_not_contact:
+                listed.add(_name_words(person.full_name))
+            else:
+                others.add(normalize_name(person.full_name))
+        names = sorted(listed - {""}, key=len, reverse=True)
+        whole = [f"{name}s?" for name in names]
+        whole += [rf"\S*{name.replace(' ', '')}\S*" for name in names if " " in name]
+        kept = sorted(
+            (
+                other
+                for other in others
+                if other and not any(f" {n} " in f" {other} " for n in names)
+            ),
+            key=len,
+            reverse=True,
+        )
+        single = {word for name in names for word in (name.split()[0], name.split()[-1])}
+        groups = (
+            f"(?P<{group}>{'|'.join(words)})"
+            for group, words in (
+                ("whole", whole),
+                ("kept", kept),
+                ("single", [f"{word}s?" for word in sorted(single)]),
+            )
+            if words
+        )
+        # Names in this form have only letters and digits, so nothing needs to be escaped.
+        self._pattern = re.compile(rf"(?<!\S)(?:{'|'.join(groups)})(?!\S)") if names else None
+
+    def removed_from(self, text: str, *, in_path: bool = False) -> str:
+        """`in_path`: a name alone counts in lower case too, which in a sentence is a word."""
+        if self._pattern is None:
+            return text
+        text = _INVISIBLE.sub("", text)
+        folded, places = _folded(text)
+        parts, end = [], 0
+        for match in self._pattern.finditer(folded):
+            start, found = places[match.start()], match.lastgroup
+            if found == "kept" or (found == "single" and not in_path and not text[start].isupper()):
+                continue
+            parts += [text[end:start], NAME_REMOVED]
+            end = places[match.end() - 1] + 1
+        return "".join((*parts, text[end:]))
