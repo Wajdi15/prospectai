@@ -30,7 +30,13 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ChannelType, ResearchAgent, ResearchMode, ResearchRunStatus
+from prospectai.db.enums import (
+    ChannelType,
+    OrganizationType,
+    ResearchAgent,
+    ResearchMode,
+    ResearchRunStatus,
+)
 from prospectai.db.models import (
     Contact,
     ContactChannel,
@@ -347,7 +353,7 @@ class ResearchImporter:
             organization = Organization(
                 name=data.name,
                 normalized_name=normalized,
-                org_type=data.org_type,
+                org_type=OrganizationType(data.org_type),
                 country=data.country,
                 domain=domain,
                 website_url=data.website,

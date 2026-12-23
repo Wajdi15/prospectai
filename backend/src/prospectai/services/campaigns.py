@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.base import utcnow
 from prospectai.db.enums import CampaignKind, CampaignStatus, ProspectKind
 from prospectai.db.models import Campaign, Prospect, ResearchRun, UserProfile
+from prospectai.schemas.profile import DailyTargets
 from prospectai.services import scoring
 
 DEFAULT_CAMPAIGN_NAMES = {
@@ -68,11 +69,13 @@ def default_campaign(session: Session, profile: UserProfile, kind: ProspectKind)
         ).first()
         if campaign is not None:
             return campaign
+    # Profiles saved before a kind existed have no target for it. An explicit 0 stays 0.
+    targets = {**DailyTargets().model_dump(), **(profile.daily_targets or {})}
     campaign = Campaign(
         profile_id=profile.id,
         name=_unique_name(session, profile.id, DEFAULT_CAMPAIGN_NAMES[kind]),
         kind=exact,
-        daily_target=int((profile.daily_targets or {}).get(kind.value, 0)),
+        daily_target=int(targets[kind.value]),
         target_countries=list(profile.target_countries or []),
     )
     session.add(campaign)

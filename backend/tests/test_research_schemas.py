@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -109,3 +110,12 @@ def test_envelope_checks_format_and_task_id() -> None:
         ResultEnvelope.model_validate({**good, "task_id": "../../etc/passwd"})
     with pytest.raises(ValidationError):
         ResultEnvelope.model_validate({**good, "items": [JOB_ITEM] * 101})
+
+
+def test_hunters_cannot_report_research_groups() -> None:
+    # A group needs a parent university and no domain, which these results cannot express.
+    item = make_item()
+    item["organization"]["org_type"] = "research_group"
+    with pytest.raises(ValidationError, match="org_type"):
+        ResultItem.model_validate(item)
+    assert "research_group" not in json.dumps(ResultItem.model_json_schema())

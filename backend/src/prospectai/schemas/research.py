@@ -24,7 +24,7 @@ from pydantic import (
 )
 
 from prospectai.countries import COUNTRIES
-from prospectai.db.enums import OrganizationType, ProspectKind, RemotePolicy, ResearchAgent
+from prospectai.db.enums import ProspectKind, RemotePolicy, ResearchAgent
 from prospectai.services.normalize import (
     InvalidUrlError,
     clean_text,
@@ -150,6 +150,15 @@ ResultChannelType = Literal[
     "application_url",
     "business_phone",
 ]
+# `research_group` is not offered: a group needs a parent university and no domain.
+ResultOrganizationType = Literal[
+    "company",
+    "university",
+    "research_institute",
+    "public_body",
+    "nonprofit",
+    "other",
+]
 EMAIL_CHANNEL_TYPES = frozenset(
     {"published_professional_email", "published_organizational_email", "unverified_email"}
 )
@@ -231,7 +240,7 @@ class ResultOrganization(_ResultModel):
     name: Name
     website: PublicUrl | None = None
     country: Country = None
-    org_type: OrganizationType = OrganizationType.COMPANY
+    org_type: ResultOrganizationType = "company"
     description: Annotated[str, BeforeValidator(_truncate(1000))] | None = None
 
     @property
