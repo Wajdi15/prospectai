@@ -21,6 +21,7 @@ from prospectai.services.eligibility import EligibilityChecker
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_fields import FIELDS, field_terms
+from prospectai.services.scoring import Terms
 from tests.direct_data import (
     UNIVERSITY_DOMAIN,
     add_channel,
@@ -241,6 +242,24 @@ def test_quoted_title_is_cleaned(onboarded: TestClient, session: Session) -> Non
         ("Write to kim@example.com, Acme grows", "the news “Write to Acme grows”."),
         ("Booking.example raises 3.5/4 of its goal", "“Booking.example raises 3.5/4 of its goal”"),
         ("Acme\u202e gr\u00adows\u200b", "the news “Acme grows”."),
+        ("Acme grows Evil.example.net/login", "the news “Acme grows”."),
+        ("Acme grows EXAMPLE.NET/apply", "the news “Acme grows”."),
+        ("Acme grows WWW.evil.example.net", "the news “Acme grows”."),
+        ("Acme grows example.net:8080/x", "the news “Acme grows”."),
+        ("Acme grows example.net:8080", "the news “Acme grows”."),
+        ("Acme grows example.net?x=1", "the news “Acme grows”."),
+        ("Acme grows example.net#x", "the news “Acme grows”."),
+        ("Acme grows example.net/", "the news “Acme grows”."),
+        ("Acme grows bücher.example/x", "the news “Acme grows”."),
+        ("Acme grows bu\u0308cher.example/x", "the news “Acme grows”."),
+        ("Acme grows example.net\\x", "the news “Acme grows”."),
+        ("Acme grows //example.net/x", "the news “Acme grows”."),
+        ("Acme (evil.example.net/x) grows", "the news “Acme grows”."),
+        ("Acme buys Booking.com", "the news “Acme buys Booking.com”."),
+        ("Who owns Booking.com? Acme", "the news “Who owns Booking.com? Acme”."),
+        ("Acme moves to Node.js/React", "the news “Acme moves to Node.js/React”."),
+        ("Acme raises a seed round.", "the news “Acme raises a seed round”."),
+        ("And then...", "the news “And then...”."),
         ("x" * 160, f"“{'x' * 160}”"),
         ("x" * 161, f"“{'x' * 159}…”"),
     ]
@@ -271,8 +290,9 @@ def test_unusable_signal_url_names_no_domain(onboarded: TestClient, session: Ses
 def test_title_with_a_risky_phrase_is_a_quote(onboarded: TestClient, session: Session) -> None:
     """The user says neither: the words are the title of somebody else's text."""
     prospect = make_startup(session)
-    set_signal(session, prospect, title="Is your job posting dead? What I read this year")
-    assert text_warnings(*direct_template(look_up(session, prospect))) == []
+    for title in ("Is your job posting dead? What I read this year", "As advertised", "I read"):
+        set_signal(session, prospect, title=title)
+        assert text_warnings(*direct_template(look_up(session, prospect))) == []
 
 
 def test_missing_profile_facts_are_left_out(onboarded: TestClient, session: Session) -> None:
@@ -301,14 +321,48 @@ def test_missing_profile_facts_are_left_out(onboarded: TestClient, session: Sess
 def test_skills_that_are_ordinary_words_are_not_claimed(
     onboarded: TestClient, session: Session
 ) -> None:
-    """ "You work with Go" would be made up when the site only has a go-to-market team."""
-    set_profile(session, skills=["Go", "R", "C", "Swift", "Rust"])
-    prospect = make_startup(session)
-    prospect.opportunity.description = (
-        "After its Series C, Acme Example grows its R&D and go-to-market teams at a swift pace."
-    )
+    """ "You work with React" would be made up when the site only helps hospitals to react."""
+    prospect = make_startup(session, description=None)
+    ordinary = [
+        (
+            ["Go", "R", "C", "Swift", "Rust"],
+            "After its Series C, Acme Example grows its R&D and go-to-market teams swiftly.",
+        ),
+        (["React", "react"], "Helps hospitals react faster to emergencies."),
+        (["Excel", "excel"], "The teams excel at planning."),
+        (["Access"], "Access to care for everyone. Patients get access within a day."),
+        (["Vue"], "Une vue d'ensemble de tous les patients."),
+        (["Make", "Less", "Word", "Unity", "Helm"], "Make more of less, spread the word in unity."),
+        (["Julia"], "It was founded by Julia Example."),
+    ]
+    for skills, description in ordinary:
+        set_profile(session, skills=skills)
+        prospect.opportunity.description = description
+        session.commit()
+        assert "You work with" not in direct_template(look_up(session, prospect))[1], skills
+    # A headline may write every word with a capital.
+    set_profile(session, skills=["React"])
+    prospect.opportunity.title = "Acme Example Helps Hospitals React Faster"
     session.commit()
     assert "You work with" not in direct_template(look_up(session, prospect))[1]
+
+
+def test_skills_in_their_own_spelling_are_named(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session, description=None)
+    named = [
+        (["React"], "React to changes quickly. The web app is built with React.", "React"),
+        (["Access"], "Access to care. The old data is in Access.", "Access"),
+        (["react", "python"], "Stack: React, Python.", "react and python"),
+        (["FastAPI", "SQL"], "FastAPI serves the data. SQL is everywhere.", "FastAPI and SQL"),
+        (["Machine Learning", "Node.js"], "Uses machine learning and node.js.", None),
+        (["pandas"], "The reports are made with pandas.", "pandas"),
+    ]
+    for skills, description, shown in named:
+        set_profile(session, skills=skills)
+        prospect.opportunity.description = description
+        session.commit()
+        sentence = f"You work with {shown or ' and '.join(skills)}, which I also use."
+        assert sentence in direct_template(look_up(session, prospect))[1]
 
 
 def test_experience_is_not_a_qualification(onboarded: TestClient, session: Session) -> None:
@@ -427,6 +481,22 @@ ADVERTISED = [
     "I saw that you are advertising a position in Berlin.",
     "I bring the skills as advertised.",
     "YOUR JOB POSTING mentions Python.",
+    "I like the role of Backend Engineer you posted.",
+    "I like the role of Backend Engineer that you have published.",
+    "I like the position of Backend Engineer advertised on your website.",
+    "I like the position for a Backend Engineer in Berlin posted on your website.",
+    "I like the position of Backend Engineer published on your website.",
+    "Your company's vacancy fits me.",
+    "Your group's latest ad fits me.",
+    "Your opening for a Backend Engineer fits me.",
+    "I saw your opening.",
+    "Your current openings fit me.",
+    "I like the position (Backend Engineer) you advertised.",
+    "I like the vacant position in your lab.",
+    "Your call for applications fits me.",
+    "I like the role of Data Engineer that your team listed in May.",
+    "I like the role of Product Manager you posted.",
+    "Acme Example's vacancy fits me.",
     "I saw your job\nposting.",
     "I saw your\u00a0job \r\n  posting.",
     "I saw your job\u2011posting.",
@@ -443,6 +513,19 @@ ADVERTISED = [
     "Le poste que vous avez publié m'intéresse.",
     "Le poste que vous avez publie\u0301 m'intéresse.",  # accent as a character of its own
     "L'offre d'emploi que vous avez publiée m'intéresse.",
+    "Je postule au poste de développeur publié sur votre site.",
+    "Je postule au poste de développeur que vous avez publié.",
+    "Le poste de développeur est publié sur votre site.",
+    "J'ai vu l'annonce publiée sur votre site.",
+    "J'ai vu l'annonce sur votre site.",
+    "Suite à la publication de votre offre, je vous écris.",
+    "Les offres d'emploi que vous avez mises en ligne m'intéressent.",
+    "Le poste de développeur mis en ligne sur votre site me plaît.",
+    "Le stage de fin d'études proposé sur votre site m'intéresse.",
+    "Votre appel à candidatures m'intéresse.",
+    "Je postule au stage de recherche que votre équipe propose.",
+    "Vous avez récemment publié un poste de développeur.",
+    "Votre offre pour le poste de développeur m'intéresse.",
     # German
     "Ich habe Ihre Stellenanzeige gesehen.",
     "In Ihrer Stellenanzeige steht Python.",
@@ -456,6 +539,13 @@ ADVERTISED = [
     "Ich interessiere mich für die ausgeschriebene Promotionsstelle.",
     "Die Stelle, die Sie auf Ihrer Website ausgeschrieben haben, passt zu mir.",
     "Ich habe gesehen, dass Sie eine Stelle ausgeschrieben haben.",
+    "Die Stelle ist auf Ihrer Website ausgeschrieben.",
+    "Die Stelle als Entwickler, die Sie ausgeschrieben haben, passt zu mir.",
+    "Stellen, die Sie ausgeschrieben haben, passen zu mir.",
+    "Wie auf Ihrer Website ausgeschrieben, suchen Sie Entwickler.",
+    "Ihre offene Stelle als Entwickler passt zu mir.",
+    "Die Stelle wurde letzte Woche veröffentlicht.",
+    "Sie haben eine Promotionsstelle im Bereich Datenbanken ausgeschrieben.",
     "Ich habe gesehen, dass Sie eine Stelle für Entwickler ausgeschrieben haben.",
 ]
 READ = [
@@ -478,6 +568,12 @@ READ = [
     "Reading your recent paper made me curious.",
     "Having read your work, I am curious.",
     "I had the chance to read your thesis.",
+    "I very much enjoyed reading your thesis.",
+    "I re-read your thesis.",
+    "I just finished your book.",
+    "I studied your article closely.",
+    "I went through your paper last week.",
+    "Having carefully read your work, I am curious.",
     # French
     "J'ai lu votre article.",
     "J\u2019ai lu votre article.",
@@ -489,6 +585,12 @@ READ = [
     "À la lecture de votre article, une question se pose.",
     "A la lecture de votre article, une question se pose.",
     "En lisant votre article, une question se pose.",
+    "J'ai étudié votre article.",
+    "J'ai parcouru vos travaux.",
+    "Je relis souvent vos articles.",
+    "La lecture de votre article m'a convaincu.",
+    "Ayant lu votre article, j'ai une question.",
+    "Après avoir lu votre article, j'ai une question.",
     # German
     "Ich habe Ihren Artikel gelesen.",
     "Ihren Artikel habe ich mit Interesse gelesen.",
@@ -496,6 +598,18 @@ READ = [
     "Ihr Artikel, den ich gelesen habe, ist klar.",
     "Ich habe „Is SQL dead? A study“ gelesen.",
     "Ich habe den Artikel von Prof. Sample gelesen.",
+    "Ich habe den Artikel von Example et al. (2026) gelesen.",
+    "Ich habe Ihren Artikel vom 3. Mai 2026 gelesen.",
+    "Ich habe Ihren Artikel vom 13. März gelesen.",
+    "Ich habe Ihren Beitrag zur 12. Konferenz gelesen.",
+    "Ich habe Ihre Arbeit inkl. Anhang gelesen.",
+    "Ich habe Kap. 3 und Abschn. 4 gelesen.",
+    "Ich habe Bericht Nr. 5 gelesen.",
+    "Ich habe die Arbeit von Dr. Example gelesen.",
+    "Ich habe Ihren Artikel (Example Conf. 2026) gelesen.",
+    "Durch das Lesen Ihres Artikels kam ich auf die Idee.",
+    "Ich lese gerade Ihr Buch.",
+    "Die Lektüre Ihres Artikels hat mich überzeugt.",
     "Beim Lesen Ihres Artikels kam eine Frage auf.",
     "Beim Lesen Ihrer Arbeit kam eine Frage auf.",
 ]
@@ -528,19 +642,85 @@ def test_warnings(text: str, expected: Any) -> None:
         "I can read and write German.",
         "I build tools for reading groups and for thread pools.",
         "Your approach spread quickly. We read a lot.",
+        "I hope you enjoyed reading this.",
+        "I hope that after reading this you want to talk.",
+        "Thank you for reading my message.",
+        "I am looking for a position that is not advertised.",
+        "I am interested in the role of indexes in the work you published.",
+        "I am looking for a role, and your team announced a seed round.",
+        "I built a job queue posted on a code site.",
+        "Please write to me if you have an opening for an intern.",
+        "Please write to me if there is an opening.",
+        "Please keep my resume until you have an opening.",
+        "I did not find the right position on your careers page, so I am writing directly.",
+        "During my last internship, posted in Lisbon, I built an API.",
+        "I parse the logs and read them into PostgreSQL.",
+        "Your work on access roles and the tools you published help me.",
+        "The project plays a key role in the system your group published.",
+        "There is a role for databases in the tools you listed.",
+        "Your ads platform is impressive.",
+        "I led the job listing feature of a web shop.",
+        "I saw your opening speech.",
         "J'ai vu votre annonce de levée de fonds.",
         "J'ai vu l'annonce concernant votre produit.",
         "Votre offre logicielle m'intéresse.",
+        "Je cherche un poste et j'ai vu que vous avez annoncé un nouveau produit.",
+        "Je vous écris même si aucun poste de développeur n'est publié.",
+        "J'ai fait un stage dans une équipe qui a publié des articles.",
+        "Après lecture de mon CV, vous en saurez plus.",
         "J'ai plus de deux ans d'expérience et je lis l'allemand.",
         "Ich habe viel gelernt.",
         "Ich habe viel gelernt. Ihre Artikel werden gern gelesen.",
         "Ich schreibe, obwohl Sie keine Stelle ausgeschrieben haben.",
+        "Ich schreibe, obwohl derzeit keine Stelle ausgeschrieben ist.",
+        "Ich weiß, dass keine Stelle als Entwickler auf Ihrer Website ausgeschrieben ist.",
+        "In Ihrer Position haben Sie viel veröffentlicht.",
+        "In Ihrer letzten Stelle haben Sie drei Artikel veröffentlicht.",
+        "Sie haben das auch an anderer Stelle veröffentlicht.",
+        "Ich habe während der Promotion einen Artikel veröffentlicht.",
+        "Ich habe ein Praktikum gemacht und den Code veröffentlicht.",
+        "Ich weiß nicht, ob eine Stelle ausgeschrieben ist.",
+        "Die Stelle ist noch nicht ausgeschrieben.",
+        "Die Rolle von Indizes in der Arbeit, die Sie veröffentlicht haben, ist klar.",
+        "Ich habe seit 2026. Ihr Buch wird gelesen.",
         "Ihre Stelle im Markt und Ihre Anzeigetafel gefallen mir.",
         "I saw the publication “After reading your job posting” on example.org.",
     ],
 )
 def test_harmless_sentences(text: str) -> None:
     assert text_warnings("Hello", text) == []
+
+
+def test_claim_between_two_quotations() -> None:
+    first, second = "Planning for shared data", "Fair queries for all"
+    for left, right in ("“”", "„“", "«»", "»«", '""'):
+        sentence = f"{left}{first}{right} and your vacancy and {left}{second}{right} are great."
+        assert text_warnings("", sentence) == [advertised(sentence)], left
+        # A quotation alone is not a claim, and it does not end the sentence.
+        assert text_warnings("", f"I saw {left}Is your job posting dead? A study{right}.") == []
+    spaced = (
+        "«\u00a0Des données partagées\u00a0» et votre annonce et "
+        "«\u00a0Des requêtes pour tous\u00a0»"
+    )
+    assert text_warnings("", spaced) == [advertised(spaced.replace("\u00a0", " "))]
+    long = f"»{'x ' * 200}y« and your vacancy and »{second}« are great."
+    assert len(text_warnings("", long)) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I refer to your “vacancy”.",
+        "I saw your “job posting” online.",
+        'I saw your "job posting" online.',
+        "Je réponds à votre « annonce ».",
+        "Ich antworte auf Ihre »Stellenanzeige«.",
+        "I saw the “Backend Engineer” position you posted.",
+        "I saw your “Junior Backend Engineer in Berlin” job posting.",
+    ],
+)
+def test_short_quotation_does_not_hide_a_claim(text: str) -> None:
+    assert text_warnings("", text) == [advertised(text)]
 
 
 def test_each_sentence_once_per_kind_in_text_order() -> None:
@@ -570,7 +750,25 @@ def test_long_sentence_is_cut_around_the_phrase() -> None:
 
 @pytest.mark.parametrize(
     "unit",
-    ["habe ", "your ", "I ", "a. ", "“", '"a ', "die Stelle, die ", "ausgeschriebene ", "x", " \n"],
+    [
+        "habe ",
+        "your ",
+        "I ",
+        "a. ",
+        "“",
+        '"a ',
+        "die Stelle, die ",
+        "ausgeschriebene ",
+        "x",
+        " \n",
+        "the role of ",
+        "le poste de ",
+        "die Stelle ",
+        "«a ",
+        "»a ",
+        "(a. A ",
+        "zur 3. A ",
+    ],
 )
 def test_long_text_stays_fast(unit: str) -> None:
     body = "I " + (unit * 8000)[:7990] + " x"
@@ -735,10 +933,66 @@ def test_field_terms() -> None:
     for label, terms in FIELDS.items():
         assert len(terms) >= 6 and len({term.casefold() for term in terms}) == len(terms), label
         assert field_terms([label]) == list(terms)
-    # Too common to say anything about any other field.
-    for word, own in (("software", 1), ("ai", 0), ("data", 2), ("cloud", 3)):
-        holders = [i for i, terms in enumerate(FIELDS.values()) if word in map(str.casefold, terms)]
-        assert holders in ([], [own])
+
+
+ABOUT_FIELDS = {
+    "AI and machine learning": (
+        "We study neural networks and AI systems.",
+        "Wir forschen zu maschinellem Lernen.",
+        "Nous étudions l'apprentissage automatique.",
+    ),
+    "Software engineering": (
+        "We work on software testing.",
+        "Unser Thema ist die Softwarearchitektur.",
+        "Notre équipe travaille en génie logiciel.",
+    ),
+    "Data and databases": (
+        "We build databases.",
+        "Wir bauen Datenbanksysteme.",
+        "Nous construisons des bases de données.",
+    ),
+    "Security, cloud and networks": (
+        "We work on network security.",
+        "Wir forschen zu verteilten Systemen.",
+        "Nous étudions la sécurité informatique.",
+    ),
+    "Health tech": (
+        "We work on medical imaging.",
+        "Unser Thema ist die Medizintechnik.",
+        "Nous travaillons sur l'imagerie médicale.",
+    ),
+    "Quantum computing": (
+        "We design quantum algorithms.",
+        "Wir programmieren Quantencomputer.",
+        "Nous programmons des ordinateurs quantiques.",
+    ),
+    "Fintech": (
+        "We work on fraud detection.",
+        "Wir verbessern den Zahlungsverkehr.",
+        "Nous améliorons les moyens de paiement.",
+    ),
+}
+ABOUT_NO_FIELD = (
+    "J'ai commencé mes études à Lisbonne et j'ai enseigné pendant deux ans.",
+    "Our software is in the cloud, and we protect your personal data.",
+    "Le logiciel est gratuit. Vos données personnelles sont protégées.",
+    "Unsere Software ist sicher. Ihre Daten sind geschützt.",
+)
+
+
+def fields_of(text: str) -> set[str]:
+    return {label for label, terms in FIELDS.items() if Terms(terms).found_in(text)}
+
+
+@pytest.mark.parametrize("label", list(FIELDS))
+def test_each_field_has_terms_in_three_languages(label: str) -> None:
+    for text in ABOUT_FIELDS[label]:
+        assert fields_of(text) == {label}, text
+
+
+@pytest.mark.parametrize("text", ABOUT_NO_FIELD)
+def test_common_words_belong_to_no_field(text: str) -> None:
+    assert fields_of(text) == set()
 
 
 def test_own_fields_give_themselves() -> None:

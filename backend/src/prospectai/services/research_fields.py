@@ -1,8 +1,8 @@
 """The research fields a user can choose, and the words that show a page is about one.
 
 The terms are compared as whole words, ignoring case (services/scoring.py, Terms), so forms with
-other endings are listed. A word that is on most pages ("security", "data") is not a term: it
-would match every university page.
+other endings are listed. A word that is on most pages ("software", "cloud", "data") is not a term
+by itself: it would match every page. Nor is "AI", which is also in the French "j'ai".
 """
 
 from __future__ import annotations
@@ -11,9 +11,12 @@ from collections.abc import Iterable
 
 FIELDS: dict[str, tuple[str, ...]] = {
     "AI and machine learning": (
-        "AI", "artificial intelligence", "machine learning", "deep learning",
-        "reinforcement learning", "neural network", "neural networks", "computer vision",
-        "natural language processing", "NLP", "language model", "language models",
+        "artificial intelligence", "AI models", "AI systems", "AI methods", "AI algorithms",
+        "AI research", "AI applications", "AI agents", "AI safety", "AI-based", "AI-powered",
+        "generative AI", "explainable AI", "trustworthy AI", "applied AI", "machine learning",
+        "deep learning", "reinforcement learning", "neural network", "neural networks",
+        "computer vision", "natural language processing", "NLP", "language model",
+        "language models", "LLM", "LLMs",
         "KI", "künstliche Intelligenz", "künstlicher Intelligenz", "künstlichen Intelligenz",
         "maschinelles Lernen", "maschinellen Lernens", "maschinellem Lernen",
         "neuronale Netze", "neuronaler Netze", "neuronalen Netzen", "Sprachmodelle",
@@ -23,13 +26,16 @@ FIELDS: dict[str, tuple[str, ...]] = {
         "vision par ordinateur", "traitement du langage naturel", "modèles de langage",
     ),
     "Software engineering": (
-        "software", "software engineering", "software architecture", "software testing",
+        "software engineering", "software development", "software architecture",
+        "software testing", "software quality", "software systems", "software verification",
         "programming language", "programming languages", "compiler", "compilers",
         "static analysis", "program analysis", "formal verification", "DevOps",
         "Softwaretechnik", "Softwareentwicklung", "Softwarearchitektur", "Softwarequalität",
         "Softwaretests", "Programmiersprache", "Programmiersprachen", "Programmanalyse",
         "formale Verifikation", "Compilerbau",
-        "logiciel", "logiciels", "génie logiciel", "langage de programmation",
+        "génie logiciel", "ingénierie logicielle", "développement logiciel",
+        "développement de logiciels", "architecture logicielle", "qualité logicielle",
+        "langage de programmation",
         "langages de programmation", "compilateur", "compilateurs", "analyse statique",
         "vérification formelle",
     ),
@@ -47,14 +53,17 @@ FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "Security, cloud and networks": (
         "cybersecurity", "cyber security", "IT security", "information security",
-        "network security", "computer security", "cryptography", "malware", "cloud",
-        "cloud computing", "distributed systems", "computer networks", "network protocols",
-        "edge computing",
+        "network security", "computer security", "cryptography", "malware",
+        "cloud computing", "cloud infrastructure", "cloud security", "cloud services",
+        "cloud platform", "cloud platforms", "cloud-native", "distributed systems",
+        "computer networks", "network protocols", "edge computing",
         "Cybersicherheit", "IT-Sicherheit", "Informationssicherheit", "Netzwerksicherheit",
         "Kryptographie", "Kryptografie", "verteilte Systeme", "verteilter Systeme",
-        "verteilten Systemen", "Rechnernetze", "Kommunikationsnetze",
+        "verteilten Systemen", "Cloud-Infrastruktur", "Cloud-Dienste", "Rechnernetze",
+        "Kommunikationsnetze",
         "cybersécurité", "sécurité informatique", "sécurité des réseaux", "cryptographie",
         "systèmes distribués", "réseaux informatiques", "informatique en nuage",
+        "infrastructure cloud", "services cloud",
     ),
     "Health tech": (
         "digital health", "eHealth", "e-health", "health tech", "healthtech", "medtech",

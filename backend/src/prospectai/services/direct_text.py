@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from prospectai.db.enums import ProspectKind, QualificationKind, SignalType, WantedPosition
 from prospectai.db.models import Contact, Prospect, UserProfile
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
 from prospectai.services.contact_order import is_professor
+from prospectai.services.cv_extraction import SKILLS
 from prospectai.services.normalize import clean_text, domain_of, normalize_name
 from prospectai.services.scoring import Terms
 
@@ -90,15 +91,27 @@ _PROFESSOR = {
 _ANY_STARTUP = ("Spontaneous application", "a position as {role}", "a position")
 _ANY_PROFESSOR = ("Research inquiry", "a place")
 _WORKS = {SignalType.PUBLICATION: "publication", SignalType.PROJECT: "project"}
-# In a text about a company these are mostly ordinary words or parts of others ("go-to-market",
-# "R&D", "Series C"), so "You work with Go" could be made up.
+# In a text about a company these are mostly ordinary words, first names or parts of others
+# ("go-to-market", "R&D", "Series C"), so "You work with Go" could be made up.
 _UNCLEAR_SKILLS = frozenset(
-    {"go", "r", "c", "d", "swift", "spark", "spring", "express", "rest", "node", "rust", "dash"}
-)
+    {
+        "go", "r", "c", "d", "swift", "spark", "spring", "express", "rest", "node", "rust", "dash",
+        "julia", "ada", "pascal", "ruby", "crystal",
+    }
+)  # fmt: skip
+_SPELLINGS = {name.casefold(): name for name in SKILLS}
 
 _QUOTES = re.compile('["“”„‟«»\u2039\u203a\u2033\uff02]')
-# Links and addresses, also "example.org/apply" without "https://".
-_LINKS = re.compile(r"\w+://\S+|\bwww\.\S+|\S+@\S+\.\S+|(?<![\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*")
+# Links and addresses, also "example.org/apply" without "https://". A bare domain such as
+# "Booking.com" is a name, and "Node.js/React" is no link: there is no domain ending "js".
+_REST = r"[^\s()\[\]<>]"
+_LINKS = re.compile(
+    rf"\w+://{_REST}+|\bhttps?:{_REST}*|\bwww\.{_REST}+|[^\s(\[<]+@{_REST}+\.{_REST}+|"
+    r"(?<![\w.-])(?:(?:[\w-]+\.)+(?!js\b)(?:xn--[\w-]+|[^\W\d_]{2,})|(?:\d{1,3}\.){3}\d{1,3})"
+    rf"(?:[/\\]|:\d{{2,5}}(?!\d)|[?#](?=\w)){_REST}*",
+    re.IGNORECASE,
+)
+_EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]|<\s*>")
 # Soft hyphens, zero-width characters and direction marks: not visible, but in the way.
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 _HOST = re.compile(r"[\w-]+(?:\.[\w-]+)+")
@@ -107,8 +120,11 @@ _PROF = re.compile(r"\bprof(?:\b|ess)", re.IGNORECASE)
 
 def _published_title(title: str) -> str:
     """A title from a web page, safe to put between quotation marks. It may end up empty."""
-    text = _LINKS.sub(" ", clean_text(_INVISIBLE.sub("", _QUOTES.sub("", title))))
-    text = " ".join(text.split()).strip(" ,:;-\u2013\u2014")
+    text = unicodedata.normalize("NFC", _INVISIBLE.sub("", _QUOTES.sub("", title)))
+    text = _EMPTY_BRACKETS.sub(" ", _LINKS.sub(" ", clean_text(text)))
+    text = " ".join(text.split()).strip(" ,:;/\\-\u2013\u2014")
+    if not text.endswith(".."):
+        text = text.removesuffix(".")
     return text if len(text) <= MAX_TITLE else f"{text[: MAX_TITLE - 1].rstrip()}…"
 
 
@@ -141,20 +157,41 @@ def _professor_signal(signal: DirectSignal) -> str:
     return f"I saw the {_WORKS[signal.type]} “{title}”{f' ({year})' if year else ''}{where}."
 
 
+def _starts_sentence(text: str, index: int) -> bool:
+    before = text[:index].rstrip(" \t\"'“„«»([*•-")
+    return not before or before[-1] in ".!?…\n"
+
+
+def _is_named(skill: str, title: str, about: Sequence[str]) -> bool:
+    """Whether the texts mean this skill, not an ordinary word such as "react" or "access".
+
+    A single word must have the spelling of the skill. If only its first letter is a capital,
+    the start of a sentence and a headline prove nothing, because any word is written so there.
+    """
+    if skill.casefold() in _UNCLEAR_SKILLS:
+        return False
+    if not skill.isalpha():  # "Machine Learning", "Node.js", "C++"
+        return bool(Terms([skill]).found_in(" ".join((title, *about))))
+    name = _SPELLINGS.get(skill.casefold(), skill)
+    if name not in SKILLS and name.islower():
+        name = name.capitalize()
+    spelled = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+    if not name.istitle():  # "FastAPI", "SQL", "pandas"
+        return any(spelled.search(text) for text in (title, *about))
+    return any(
+        not _starts_sentence(text, found.start())
+        for text in about
+        for found in spelled.finditer(text)
+    )
+
+
 def _skills_sentence(prospect: Prospect, profile: UserProfile | None) -> str:
     """Skills of the user that the startup or group publishes about its own work."""
     opportunity, organization = prospect.opportunity, prospect.organization
-    published = (
-        opportunity.title if opportunity else None,
-        opportunity.description if opportunity else None,
-        organization.description if organization else None,
-    )
-    skills = [
-        skill
-        for skill in (profile.skills if profile else None) or []
-        if skill.casefold() not in _UNCLEAR_SKILLS
-    ]
-    shared = Terms(skills).found_in(" ".join(filter(None, published)))[:MAX_SKILLS]
+    title = opportunity.title if opportunity else ""
+    about = [row.description for row in (opportunity, organization) if row and row.description]
+    skills = (profile.skills if profile else None) or []
+    shared = [skill for skill in skills if _is_named(skill, title, about)][:MAX_SKILLS]
     return f"You work with {join_words(shared)}, which I also use." if shared else ""
 
 
@@ -214,23 +251,43 @@ ADVERTISED = "This sentence says that a job is advertised: “{}”. Keep it onl
 WAS_READ = "This sentence says that you read something: “{}”. Keep it only if it is true."
 
 # Patterns are written without accents, in lower case and with "'": the text is brought into that
-# form first. Every repetition has an upper limit, so that long texts stay fast. "¤" stands for
-# quoted words: a title is not what the writer says, but it may be in the middle of a phrase.
+# form first. Every repetition has an upper limit, so that long texts stay fast. "¤" stands for a
+# quoted title, which is not what the writer says but may be in the middle of a phrase.
 _W = r"[\w/+#&.'¤-]+"
 
 _EN_AD = (
     r"(?:job|position|vacancy|career|recruitment)[ -]"
     r"(?:postings?|posts?|adverts?|ads?|advertisements?|listings?|offers?|openings?|"
     r"announcements?|descriptions?)"
+    r"(?! (?:platform|feature|tool|software|network|server|engine))"
 )
-_EN_SHORT_AD = r"(?:postings?|adverts?|ads?(?! hoc)|advertisements?|vacanc(?:y|ies))"
+_EN_SHORT_AD = (
+    r"(?:postings?|adverts?|ads?(?! (?:hoc|platform|network|server|engine|tool|software))|"
+    r"advertisements?|vacanc(?:y|ies)|calls? for applications)"
+)
 _EN_KIND = (
     r"(?:recent|current|latest|new|open|online|published|public|interesting|existing|job|career|"
-    r"position|junior|senior|software|phd|doctoral|postdoc|research|student|internship|graduate|¤+)"
+    r"position|junior|senior|software|phd|doctoral|postdoc|research|student|internship|graduate|"
+    r"company|[\w-]+'s|¤+)"
 )
 # Words that lead away from the thing somebody has: "your platform for job ads".
 _EN_AWAY = r"(?!(?:for|of|to|and|with|that|which|helps|about|on|in) )"
-_EN_JOB = r"(?:positions?|roles?|jobs?|vacanc(?:y|ies)|internships?|openings?)"
+_EN_JOB = (
+    r"(?:positions?|roles?|jobs?(?! (?:queue|schedul|runner|system))|vacanc(?:y|ies)|"
+    r"internships?|openings?)"
+)
+# Between the job and what was done with it: "the role of Backend Engineer you posted". The words
+# excluded here start another thought: "a role and saw that you announced a seed round".
+_EN_WORD = (
+    r"(?!(?:not|never|no|i|we|my|saw|see|seen|noticed|heard|learned|think|believe|know|hope|"
+    r"because|since|while|when|if|where|(?:and|or|but|as) your?|papers?|articles?|publications?|"
+    r"work|works|study|studies|blog|talk|news|code|"
+    # But "Data Engineer" and "Product Manager" are jobs.
+    r"(?:projects?|products?|data)(?! (?:engineer|scien|analy|architect|manage|owner|design|"
+    r"develop|lead|specialist|steward|assistant))) )"
+    rf"{_W} "
+)
+_EN_GAP = rf"(?:{_EN_WORD}){{0,6}}"
 _EN_AUX = r"(?:have|has|had|are|is|were|was|been|being|recently|currently|just|now|also|previously)"
 _EN_YOU = (
     r"(?:you(?:'ve|'re|'d)?|"
@@ -240,17 +297,21 @@ _ENGLISH_AD = (
     rf"your (?:{_EN_AWAY}{_W} ){{0,4}}{_EN_AD}",
     rf"your (?:{_EN_KIND} ){{0,3}}{_EN_SHORT_AD}",
     rf"your (?:{_EN_KIND} ){{0,2}}(?:open(?! source| data)|vacant) (?:{_W} ){{0,3}}{_EN_JOB}",
-    rf"(?:the|this) (?:{_EN_KIND} ){{0,3}}(?:{_EN_AD}|vacancy)",
+    rf"your (?:{_EN_KIND} ){{0,3}}(?:openings|opening(?= for | as |[.,;:!?]|$))",
+    rf"(?:the|this) (?:{_EN_KIND} ){{0,3}}(?:{_EN_AD}|vacancy|vacant {_EN_JOB})",
     # Not "advertised opening": the Email Writer is asked to say that there is none.
     rf"advertised (?:{_W} ){{0,3}}(?:positions?|roles?|jobs?|posts?|vacanc(?:y|ies)|internships?)",
     r"the posted (?:position|role|job)",
-    rf"{_EN_JOB},? (?:(?:that|which) )?{_EN_YOU} (?:{_EN_AUX} ){{0,3}}"
-    r"(?:advertis(?:e|es|ed|ing)|post(?:s|ed|ing)?|publish(?:es|ed|ing)?|list(?:s|ed|ing)?|"
-    r"announc(?:e|es|ed|ing))",
-    rf"{_EN_JOB} (?:{_W} ){{1,5}}(?:(?:that|which) )?{_EN_YOU} (?:{_EN_AUX} ){{0,3}}"
-    r"advertis(?:e|es|ed|ing)",
-    rf"(?:the|this|your|an?) (?:{_W} ){{0,3}}{_EN_JOB} (?:(?:that|which) )?(?:{_EN_AUX} ){{0,3}}"
-    r"(?:advertised|posted)",
+    rf"{_EN_JOB} {_EN_GAP}(?:(?:that|which) )?{_EN_YOU} (?:{_EN_AUX} ){{0,3}}"
+    r"(?:advertis(?:e|es|ed|ing)|post(?:s|ed|ing)?)",
+    # "Publish" and "list" are also said of papers and tools: "roles and the tools you published".
+    rf"{_EN_JOB} (?:(?!(?:and|or|the|its|their) ){_EN_WORD}){{0,6}}(?:(?:that|which) )?{_EN_YOU} "
+    rf"(?:{_EN_AUX} ){{0,3}}(?:publish(?:es|ed|ing)?|list(?:s|ed|ing)?|announc(?:e|es|ed|ing))",
+    rf"{_EN_JOB}(?: {_EN_GAP}{_W})?, (?:that|which) {_EN_YOU} (?:{_EN_AUX} ){{0,3}}"
+    r"(?:advertised|posted|published|listed|announced)",
+    rf"[\w-]+'s (?:{_EN_KIND} ){{0,3}}(?:{_EN_AD}|vacanc(?:y|ies))",
+    rf"(?:the|this|your|an?) (?:{_W} ){{0,3}}{_EN_JOB} {_EN_GAP}(?:(?:that|which) )?"
+    rf"(?:{_EN_AUX} ){{0,3}}(?:advertised|posted|(?:published|listed|announced) (?:on|at|via))",
     rf"{_EN_YOU} (?:{_EN_AUX} ){{0,3}}(?:advertis(?:e|es|ed|ing)|post(?:ed|ing)) "
     rf"(?:an?|the|this|several|new|open) (?:{_W} ){{0,3}}{_EN_JOB}",
     r"as advertised",
@@ -264,33 +325,66 @@ _FR_NEWS = (
     r"(?:d'une |d')?(?:levee|financement|lancement|tour|partenariat|investissement))"
 )
 _FR_ADVERB = r"(?:recemment|actuellement|deja|bien|aussi)"
+_FR_OFFER = (
+    r"offres? (?:d'(?:emploi|embauche|alternance)|"
+    r"(?:de|pour (?:le|un|ce)) (?:stage|poste|these|doctorat|travail|recrutement|job))s?"
+)
+_FR_JOB = rf"(?:postes?|stages?|{_FR_OFFER})"
+_FR_GAP = (
+    r"(?:(?!(?:n'\w+|ne|pas|jamais|aucun|et|je|vu|j'\w+|qui (?!est|sont|a ete|ont ete)\w+|"
+    r"articles?|publications?|etudes?|travaux|projets?|levee|financement|lancement|"
+    r"resultats?|produits?) )"
+    rf"{_W} ){{0,6}}"
+)
+_FR_DONE = r"(?:(?:publi|post|diffus|annonc|propos)(?:e|ee|es|ees|ez|er)|mis(?:es?)? en ligne)"
 _FRENCH_AD = (
     rf"{_FR_YOUR} (?:{_FR_KIND} ){{0,2}}annonces?{_FR_NEWS}",
-    rf"(?:(?:{_FR_YOUR}|cette|ces) (?:{_FR_KIND} ){{0,2}}|l')offres? "
-    r"(?:d'(?:emploi|embauche|alternance)|de (?:stage|poste|these|doctorat|travail|recrutement))s?",
-    rf"(?:postes?|offres?) (?:{_FR_ADVERB} )?(?:publie|annonce|diffuse)e?s?",
-    rf"(?:postes?|offres?|annonces?|stages?|theses?) que (?:vous|{_FR_YOUR} \w+) "
-    rf"(?:(?:avez|aviez|a|ont|venez de) )?(?:{_FR_ADVERB} )?"
-    r"(?:publi|post|diffus|annonc|propos)(?:e|ee|es|ees|ez|er)",
+    rf"(?:(?:{_FR_YOUR}|cette|ces) (?:{_FR_KIND} ){{0,2}}|l'){_FR_OFFER}",
+    rf"(?<!aucun )(?<!sans )(?:{_FR_JOB}|offres?) {_FR_GAP}"
+    r"(?:(?:publie|annonce|diffuse|affiche)e?s?|mis(?:es?)? en ligne|propose?e?s? sur votre)",
+    rf"l'annonce{_FR_NEWS} (?:{_W} ){{0,3}}(?:publiee|parue|sur votre (?:site|page))",
+    rf"(?:publication|parution) de {_FR_YOUR} offres?",
+    r"(?:votre|vos|l') ?appels? a candidatures?",
+    rf"(?:{_FR_JOB}|offres?|annonces?|theses?) {_FR_GAP}que (?:vous|{_FR_YOUR} \w+) "
+    rf"(?:(?:avez|aviez|a|ont|venez de) )?(?:{_FR_ADVERB} )?{_FR_DONE}",
+    rf"vous (?:avez|aviez|venez de) (?:{_FR_ADVERB} )?{_FR_DONE} "
+    rf"(?:une?|le|la|les|des|plusieurs|l') ?(?:{_W} )?(?:{_FR_JOB}|annonces?{_FR_NEWS})",
     rf"(?:{_FR_YOUR}|les?|ces?) postes? (?:vacants?|ouverts?|a pourvoir)",
 )
 
 _DE_YOUR = r"(?:(?:ihr|dein|eur)(?:e[rnms]?)?|euer)"
+_DE_NOT = r"(?!(?:nicht|nie|kein\w{0,2}) )"
 _DE_AWAY = r"(?!(?:fur|fuer|von|zu|zur|zum|mit|und|uber|ueber|nicht|kein\w{0,2}) )"
 _DE_AD = (
     r"(?:stellen|job|praktikums|promotions|doktoranden)[\w-]{0,20}?"
     r"(?:anzeige|ausschreibung|angebot|inserat|annonce|beschreibung)(?:e?[ns]|e)?"
 )
 _DE_SHORT_AD = r"(?:[\w-]{0,20}-)?(?:ausschreibung(?:en)?|anzeigen?|annoncen?|inserat(?:e?[ns]|e)?)"
-_DE_JOB = r"(?:[\w-]{0,30}stellen?|position(?:en)?|rollen?|jobs?|praktikum|praktika|promotion)"
+_DE_JOB = (
+    r"(?:(?<!anderer )(?<!erster )[\w-]{0,30}stellen?|position(?:en)?|jobs?|praktikum|praktika|"
+    r"promotion)"
+)
+_DE_THE = r"(?:die|der|den|dem|das|diese[rnms]?|eine?[rnms]?|mehrere|zwei|ihre?[rnms]?)"
+_DE_DONE = r"(?:ausgeschrieben|inseriert|annonciert|gepostet)"
+# "Veröffentlicht" is mostly said of papers: "In Ihrer Position haben Sie viel veröffentlicht".
+_DE_PUBLISHED = (
+    r"(?:(?<!anderer )(?<!erster )[\w-]{0,30}stellen?|jobs?|praktikum|praktika)"
+    r"(?:,? (?!(?:nicht|nie|kein\w{0,2}|viele?|haben|und|code|artikel|arbeit(?:en)?|papers?|"
+    rf"bucher|buch|beitrage?|studien?|daten|ergebnisse) ){_W}){{0,8}} veroe?ffentlicht"
+)
 _GERMAN_AD = (
     rf"{_DE_YOUR} (?:{_DE_AWAY}{_W} ){{0,4}}(?:{_DE_AD}|{_DE_SHORT_AD})",
     rf"(?:die|der|den|dem|das|diese[rnms]?) (?:{_DE_AWAY}{_W} ){{0,2}}{_DE_AD}",
-    rf"ausgeschriebene[rnms]? (?:{_W} ){{0,3}}{_DE_JOB}",
-    rf"{_DE_JOB},? (?:die|das|den|welche[rns]?) (?:{_DE_AWAY}{_W} ){{0,7}}"
-    r"(?:ausgeschrieben|veroe?ffentlicht|inseriert)",
-    rf"(?:sie|ihr|du) (?:{_DE_AWAY}{_W} ){{1,7}}{_DE_JOB} (?:(?!nicht ){_W} ){{0,4}}ausgeschrieben",
-    r"wie ausgeschrieben",
+    rf"ausgeschriebene[rnms]? (?:{_W} ){{0,3}}(?:{_DE_JOB}|rollen?)",
+    # "Die Stelle ist … ausgeschrieben", also with "die Sie" after a comma.
+    rf"(?<!ob )(?<!falls )(?<!wenn )(?<!ohne dass ){_DE_THE} (?:{_DE_NOT}{_W} ){{0,3}}{_DE_JOB}"
+    rf"(?: {_DE_NOT}{_W}){{0,6}}(?:, (?:die|das|den|welche[rns]?))?"
+    rf"(?: {_DE_NOT}{_W}){{0,6}} {_DE_DONE}",
+    rf"{_DE_JOB}, (?:die|das|den|welche[rns]?) (?:sie|ihr|du) (?:{_DE_NOT}{_W} ){{0,6}}{_DE_DONE}",
+    rf"(?<!ob ){_DE_THE} (?:{_DE_NOT}{_W} ){{0,3}}{_DE_PUBLISHED}",
+    rf"{_DE_YOUR} (?:offene|freie|vakante)[rnms]? (?:{_W} ){{0,2}}{_DE_JOB}",
+    rf"(?:sie|ihr|du) (?:{_DE_AWAY}{_W} ){{1,7}}{_DE_JOB} (?:{_DE_NOT}{_W} ){{0,6}}{_DE_DONE}",
+    rf"wie (?:(?:auf|bei|in) (?:{_W} ){{1,3}})?ausgeschrieben",
 )
 
 _EN_ADVERB = (
@@ -301,31 +395,41 @@ _EN_WORK = (
     r"(?:papers?|articles?|publications?|preprints?|thesis|theses|dissertation|books?|chapters?|"
     r"blog|posts?|work|research|stud(?:y|ies)|website|pages?|abstract|reports?)"
 )
+# "After reading this, you may have questions" is about the message itself.
+_EN_THEIRS = r"(?! (?:this|my|these)\b)"
 _ENGLISH_READ = (
-    rf"i(?:'ve|'d)?(?: (?:have|had|did))?(?: {_EN_ADVERB}){{0,3}} read",
+    rf"i(?:'ve|'d)?(?: (?:have|had|did))?(?: {_EN_ADVERB}){{0,3}} (?:re-?)?read",
+    rf"i(?:'ve| have)?(?: {_EN_ADVERB}){{0,2}} (?:finished|studied|(?:went|gone|looked) through) "
+    rf"your (?:{_W} ){{0,4}}{_EN_WORK}",
     rf"i(?:'ve|'m| am| was| have)(?: been)?(?: {_EN_ADVERB}){{0,2}} reading",
-    rf"(?:enjoyed|loved|liked|appreciated|finished|after|while|when|upon)(?: {_EN_ADVERB})? "
-    r"(?:reading|having read)",
-    rf"having (?:{_EN_ADVERB} )?read",
-    rf"reading (?:through )?(?:your|this) (?:{_W} ){{0,4}}{_EN_WORK}",
+    rf"i(?:'ve| have)?(?: very much)?(?: {_EN_ADVERB}){{0,2}} "
+    rf"(?:enjoyed|loved|liked|appreciated|finished)(?: {_EN_ADVERB})? reading",
+    rf"(?:after|while|when|upon)(?: {_EN_ADVERB})? (?:reading|having read){_EN_THEIRS}",
+    rf"having (?:{_EN_ADVERB} )?read{_EN_THEIRS}",
+    rf"reading (?:through )?your (?:{_W} ){{0,4}}{_EN_WORK}",
     rf"i(?:'ve| have)?(?: {_EN_ADVERB})? (?:had|got|took|found|managed)"
     r"(?: (?:the|a|some))?(?: (?:chance|opportunity|pleasure|time|occasion))? "
     rf"(?:to (?:{_EN_ADVERB} )?read|of reading)",
-    r"pleasure (?:to read|reading|of reading)",
+    rf"pleasure (?:to read|reading|of reading){_EN_THEIRS}",
 )
 _FR_HOW = (
     r"(?:\w{1,20}ment|bien|aussi|deja|juste|beaucoup|tout|hier|"
     r"avec (?:(?:grand|beaucoup) )?(?:d')?(?:interet|plaisir|attention))"
 )
+_FR_THEIRS = r"(?!(?: de)? (?:mon|ma|mes|ce (?:message|mail|courriel)|cet e-?mail)\b)"
 _FRENCH_READ = (
     rf"j'(?:ai|avais) (?:{_FR_HOW} ){{0,3}}(?:re)?lue?s?",
     rf"j'(?:ai|avais) (?:{_W} ){{0,3}}"
     r"(?:plaisir|l'occasion|l'opportunite|chance|temps|pu|aime|adore|apprecie|fini) "
     r"(?:a |de |d'avoir )?(?:re)?(?:lire|lu)",
     r"je viens (?:juste )?de (?:re)?lire",
-    r"je lis (?:votre|vos)",
-    r"a la (?:re)?lecture (?:de|du|des|d'\w+)",
-    r"apres (?:avoir (?:\w+ ){0,2}(?:re)?lue?s?|(?:la )?lecture)",
+    r"je (?:re)?lis (?:\w+ )?(?:votre|vos)",
+    rf"j'(?:ai|avais) (?:{_FR_HOW} ){{0,2}}(?:etudie|parcouru|devore) (?:votre|vos) "
+    rf"(?:{_W} ){{0,2}}(?:articles?|publications?|travaux|theses?|livres?|memoires?|blog)",
+    r"la (?:re)?lecture (?:\w+ )?(?:de|du) (?:votre|vos)",
+    rf"a la (?:re)?lecture{_FR_THEIRS} (?:de|du|des|d'\w+)",
+    rf"apres (?:avoir (?:{_FR_HOW} ){{0,2}}(?:re)?lue?s?|(?:la )?lecture){_FR_THEIRS}",
+    rf"ayant (?:{_FR_HOW} ){{0,2}}(?:re)?lue?s?{_FR_THEIRS}",
     r"en (?:re)?lisant (?:votre|vos|ton|tes|cet|cette|les?|la|l'\w+)",
 )
 _DE_READ = r"(?:durch|nach)?gelesen"
@@ -334,9 +438,10 @@ _GERMAN_READ = (
     rf"(?:habe?|hatte) (?:.{{0,300}}? )?{_DE_READ}",
     rf"{_DE_READ} (?:habe?|hatte)",
     r"ich (?:\w+ )?las|las ich",
-    r"beim (?:\w+ )?(?:durch)?lesen (?:ihr|dein|eur|des|der|von)\w{0,3}",
-    r"nach dem (?:\w+ )?(?:durch)?lesen (?:ihr|dein|eur|des|der|von)\w{0,3}",
-    r"(?:bei|nach|wahrend|waehrend) der (?:\w+ )?lektue?re",
+    r"ich lese (?:gerade|derzeit|momentan|oft|regelma(?:ss|ß)ig) (?:ihr|dein|eur)\w{0,3}",
+    r"(?:beim|nach dem|durch das) (?:\w+ )?(?:durch)?lesen (?:ihr|dein|eur|des|der|von)\w{0,3}",
+    r"(?:bei|nach|wahrend|waehrend) der (?:\w+ )?lektue?re(?! (?:mein|dieser))",
+    r"lektue?re (?:ihr|dein|eur)\w{0,3}",
 )
 
 
@@ -352,12 +457,34 @@ _CHECKS = (
 )
 _APOSTROPHES = "\u2019\u2018\u02bc`\u00b4\u2032\uff07"
 _SAME = str.maketrans(dict.fromkeys(_APOSTROPHES, "'") | dict.fromkeys("\u2010\u2011", "-"))
+# A quotation opens at the start of a word, so the space between two of them is never taken for
+# one. Guillemets point outwards in French and mostly inwards in German.
 _QUOTED = re.compile(
-    r"“[^“”\n]{1,300}”|„[^„“”\n]{1,300}[“”]|«[^«»\n]{1,300}»|"
-    r"(?<![^\s(])\"(?=\S)[^\"\n]{1,300}(?<=\S)\"(?!\w)"
+    r"(?<![^\s(\['])(?:[“„][^“”„\n]{1,300}[“”]|«[^«»\n]{1,300}»|»[^«»\n]{1,300}«|"
+    r"\"(?=\S)[^\"\n]{1,300}(?<=\S)\")(?!\w)"
 )
+MIN_TITLE_WORDS = 3
+# What the template writes in front of a title, which can also be short.
+_TITLE_FOLLOWS = ("the news ", "the publication ", "the project ")
+_SKIPPED = frozenset('“”„«»"*()[]')
+
 _SENTENCE_END = re.compile(r"([.!?…]['\")\]]{0,3}) (?=[^a-z ])|\n")
-_ABBREVIATION = re.compile(r"\b(?:prof|dr|mr|mrs|ms|st|nr|vol|proc|univ|vgl|bzw|ca|[a-z])\.$", re.I)
+_ABBREVIATION = re.compile(
+    r"\b(?:prof|dr|mr|mrs|ms|st|al|nr|kap|abschn|abb|tab|bd|hrsg|aufl|vol|proc|conf|trans|symp|"
+    r"int|syst|univ|fig|sec|chap|inkl|incl|vgl|bzw|ca|vs|[a-z])\.$",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\b\d{1,2}\.$")
+# "zur 12. Konferenz": the full stop makes it an ordinal number.
+_ORDINAL = re.compile(
+    r"\b(?:de[rmns]|die|das|zu[rm]|[iv]om|[ai]m|beim|(?:ihr|dein|eur)\w{0,2}) \d{1,2}\.$", re.I
+)
+_MONTH = re.compile(
+    r" (?:jan(?:uary?|uar|ner)?|feb(?:ruary?|ruar)?|marz|maerz|mrz|march|apr(?:il)?|ma[iy]|"
+    r"jun[ie]?|jul[iy]?|aug(?:ust)?|sept?(?:ember)?|o[ck]t(?:ober)?|nov(?:ember)?|"
+    r"de[cz](?:ember)?)\b",
+    re.IGNORECASE,
+)
 
 
 def _space(match: re.Match[str]) -> str:
@@ -366,10 +493,26 @@ def _space(match: re.Match[str]) -> str:
     return "\n" if match[0].count("\n") > 1 and not before.isalnum() else " "
 
 
+def _hide_title(match: re.Match[str]) -> str:
+    """Quoted titles say nothing about the writer. Shorter quotations do: your “vacancy”."""
+    is_title = len(re.findall(r"\w+", match[0])) >= MIN_TITLE_WORDS
+    if is_title or match.string.endswith(_TITLE_FOLLOWS, 0, match.start()):
+        return "¤" * len(match[0])
+    return match[0]
+
+
 def _comparable(text: str) -> str:
     """The form the patterns expect. Each character keeps its place."""
     plain = "".join(unicodedata.normalize("NFD", char)[0] for char in text).translate(_SAME)
-    return _QUOTED.sub(lambda match: "¤" * len(match[0]), plain)
+    return _QUOTED.sub(_hide_title, plain)
+
+
+def _ends_here(plain: str, start: int, stop: int) -> bool:
+    """Whether the full stop before `stop` ends the sentence that began at `start`."""
+    start = max(start, stop - 24)
+    if _NUMBER.search(plain, start, stop) and _MONTH.match(plain, stop):
+        return False
+    return not (_ABBREVIATION.search(plain, start, stop) or _ORDINAL.search(plain, start, stop))
 
 
 def _sentences(text: str) -> Iterator[tuple[str, str]]:
@@ -380,17 +523,28 @@ def _sentences(text: str) -> Iterator[tuple[str, str]]:
     start = 0
     for end in _SENTENCE_END.finditer(plain):
         stop = end.end(1) if end[1] else end.start()
-        if end[1] and _ABBREVIATION.search(plain, max(start, stop - 6), stop):
+        if end[1] and not _ends_here(plain, start, stop):
             continue
         yield text[start:stop], plain[start:stop]
         start = end.end()
     yield text[start:], plain[start:]
 
 
-def _shown(sentence: str, phrase: re.Match[str]) -> str:
-    """At most MAX_SENTENCE characters, with the phrase among them."""
-    if len(sentence) > MAX_SENTENCE and phrase.end() >= MAX_SENTENCE:
-        sentence = f"…{sentence[phrase.start() :]}"
+def _find(pattern: re.Pattern[str], plain: str) -> tuple[int, int] | None:
+    """Where the phrase is, also when a quotation mark or bracket is in the middle."""
+    kept: list[int] = []
+    for index, char in enumerate(plain):
+        doubled = char == " " and (not kept or plain[kept[-1]] == " ")
+        if char not in _SKIPPED and not doubled:
+            kept.append(index)
+    phrase = pattern.search("".join(plain[index] for index in kept))
+    return (kept[phrase.start()], kept[phrase.end() - 1] + 1) if phrase else None
+
+
+def _shown(sentence: str, start: int, end: int) -> str:
+    """At most MAX_SENTENCE characters, with the phrase from `start` to `end` among them."""
+    if len(sentence) > MAX_SENTENCE and end >= MAX_SENTENCE:
+        sentence = f"…{sentence[start:]}"
     if len(sentence) <= MAX_SENTENCE:
         return sentence
     return f"{sentence[: MAX_SENTENCE - 1].rstrip()}…"
@@ -402,8 +556,8 @@ def text_warnings(subject: str, body: str) -> list[str]:
     for text in (subject, body):
         for sentence, plain in _sentences(text):
             for pattern, message in _CHECKS:
-                if phrase := pattern.search(plain):
-                    found.append(message.format(_shown(sentence, phrase)))
+                if place := _find(pattern, plain):
+                    found.append(message.format(_shown(sentence, *place)))
     return list(dict.fromkeys(found))
 
 
