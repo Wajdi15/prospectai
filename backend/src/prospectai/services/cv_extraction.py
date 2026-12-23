@@ -205,6 +205,15 @@ def find_skills(text: str) -> list[str]:
     return result
 
 
+def skill_spans(text: str) -> list[tuple[int, int, str]]:
+    """Where the text names a skill: start, end and canonical name of every match."""
+    return [
+        (match.start(), match.end(), canonical)
+        for canonical, pattern in _SKILL_PATTERNS
+        for match in pattern.finditer(text)
+    ]
+
+
 def extract_suggestions(text: str) -> list[Suggestion]:
     suggestions: list[Suggestion] = []
     seen: set[tuple[str, str]] = set()

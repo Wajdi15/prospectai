@@ -654,9 +654,8 @@ def build_resume(
         session.rollback()
         session.refresh(resume)
         raise ResumeError(BUILD_CHANGED_MESSAGE)
-    try:
-        # The row stays locked until the commit, so the files match what is stored.
-        build.write_output(paths, seen[0], result)
+
+    def store() -> None:
         if not problems and seen[2] != ResumeStatus.PREPARED:
             prospect = session.get(Prospect, resume.prospect_id)
             session.add(
@@ -669,6 +668,10 @@ def build_resume(
                 )
             )
         session.commit()
+
+    try:
+        # The row stays locked until the commit, so the files match what is stored.
+        build.write_output(paths, seen[0], result, store)
     except OSError as exc:
         # On Windows a PDF that is open in a viewer cannot be replaced.
         session.rollback()

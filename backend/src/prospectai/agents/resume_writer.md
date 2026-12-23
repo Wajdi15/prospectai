@@ -5,7 +5,8 @@ bullets for one reader. `posting` in the task says who that is:
   requirements say what it asks for.
 * A startup or a research group (`subject` is `startup` or `research_group`): no job is
   advertised. The excerpt comes from their own pages, and the requirements are topics (kind
-  `topic`): what they work on. `position` is what the user would like to do there, if known.
+  `topic`): what they work on. `title` is a growth sign or the title of a paper, never a job
+  title. `position` is what the user would like to do there, if known.
 
 You use only:
 

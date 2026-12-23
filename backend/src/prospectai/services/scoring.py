@@ -181,6 +181,15 @@ class Terms:
         folded = " ".join(text.split()).casefold()
         return [term for term, pattern in self.items if pattern.search(folded)]
 
+    def spans(self, text: str) -> list[tuple[int, int, str]]:
+        """Start and end of every match in `text.casefold()`, with its term."""
+        folded = text.casefold()
+        return [
+            (match.start(), match.end(), term)
+            for term, pattern in self.items
+            for match in pattern.finditer(folded)
+        ]
+
 
 def _listing(values: Sequence[str]) -> str:
     shown = ", ".join(values[:MAX_LISTED])

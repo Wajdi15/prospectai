@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from prospectai.db.enums import ResumeLanguage
-from prospectai.services.cv_extraction import find_skills
+from prospectai.services.cv_extraction import skill_spans
 from prospectai.services.normalize import _ascii_fold
 from prospectai.services.resume.contact import (
     ADDRESS_REMOVED,
@@ -97,7 +97,7 @@ SECTION_CUES: dict[str, Kind] = {
 _REQUIRED_CUES = re.compile(r"\b(?:must|required|exigé[es]*|zwingend)\b", re.IGNORECASE)
 _PREFERRED_CUES = re.compile(r"\b(?:nice to have|un plus|wünschenswert)\b", re.IGNORECASE)
 # The lines ProspectAI itself adds to a copy.
-_HEADER_LINE = re.compile(r"^\s*(?:title|organization|url|position\s+wanted)\s*:", re.IGNORECASE)
+_HEADER_LINE = re.compile(r"^\s*(?:title|organization|url)\s*:", re.IGNORECASE)
 _BULLET_PREFIX = re.compile(r"^\s*(?:[-*\u2022\u2013\u2014]+\s+|\d{1,2}[.)]\s+)")
 
 
@@ -126,10 +126,10 @@ def _truncate(text: str) -> str:
     return cut.rstrip()
 
 
-def _segments(text: str) -> list[str]:
+def _segments(text: str, header: re.Pattern[str] = _HEADER_LINE) -> list[str]:
     segments: list[str] = []
     for line in text.splitlines():
-        if _HEADER_LINE.match(line):
+        if header.match(line):
             continue
         for part in line.split("•"):
             segments.append(_BULLET_PREFIX.sub("", part, count=1).strip())
@@ -219,14 +219,37 @@ _NOT_WORDS = re.compile(
     re.IGNORECASE,
 )
 _ONLY_A_HOST = re.compile(_HOST, re.IGNORECASE)
+# The copy of a group also says which position the user wants. In a posting such a line may be
+# a requirement.
+_COPY_HEADER_LINE = re.compile(rf"{_HEADER_LINE.pattern}|^\s*position\s+wanted\s*:", re.IGNORECASE)
+_PAGE_START = re.compile(r"^URL: .*$", re.MULTILINE)
+# What a website says about itself, not about the organization.
+_NOTICE = re.compile(
+    r"\bcookies?(?!less|los)"
+    r"|\b(?:enabl|disabl|activat|(?:de)?aktivier|(?:dés)?activ(?:er|ez)\b)\w*"
+    r"[^.!?]{0,30}\bjavascript\b"
+    r"|\bjavascript\b[^.!?]{0,30}"
+    r"\b(?:enabled|disabled|turned o(?:n|ff)|(?:de)?aktiviert|(?:dés)?activé)\b"
+    r"|\b(?:browser|navigateur)\b[^.!?]{0,30}\bsupport[^.!?]{0,30}\bjavascript\b",
+    re.IGNORECASE,
+)
+# "…, 2024.", "In: Proc. of …": an entry of a publication list, although it ends like a sentence.
+_CITATION = re.compile(
+    r"[,(] ?(?:19|20)\d\d[.)\]]*$|\bin: |\b(?:et al|proc|doi|pp)\b", re.IGNORECASE
+)
+MIN_SENTENCE_WORDS = 4
+# Places kept for sentences, so that a list of tools or papers cannot take all of them.
+SENTENCE_PLACES = 8
 
 
 def _clauses(text: str) -> Iterator[str]:
     """Lines as for a posting. A page also has long paragraphs: those are split, not cut off."""
-    for segment in _segments(text):
+    for segment in _segments(text, _COPY_HEADER_LINE):
         line = " ".join(segment.split())
-        for part in _SENTENCE_END.split(line) if len(line) > MAX_CLAUSE_CHARS else [line]:
-            yield from textwrap.wrap(part, MAX_CLAUSE_CHARS, break_on_hyphens=False)
+        split = len(line) > MAX_CLAUSE_CHARS or _NOTICE.search(line)
+        for part in _SENTENCE_END.split(line) if split else [line]:
+            if not _NOTICE.search(part):
+                yield from textwrap.wrap(part, MAX_CLAUSE_CHARS, break_on_hyphens=False)
 
 
 def _own_words(clause: str) -> str:
@@ -235,29 +258,61 @@ def _own_words(clause: str) -> str:
     return "" if _ONLY_A_HOST.fullmatch(words) else words
 
 
+def _count_hits(words: str, wanted: Terms) -> int:
+    """How many different things are named. "learning" inside "machine learning" is no second."""
+    spans = [
+        # The terms are matched in folded text, where "ß" takes two places.
+        (len(words[:start].casefold()), len(words[:end].casefold()), name.casefold())
+        for start, end, name in skill_spans(words)
+    ]
+    spans += [(start, end, name.casefold()) for start, end, name in wanted.spans(words)]
+    spans.sort(key=lambda span: span[0] - span[1])  # the longest first
+    taken: list[tuple[int, int, str]] = []
+    for start, end, name in spans:
+        if all(end <= other[0] or start >= other[1] for other in taken):
+            taken.append((start, end, name))
+    return len({name for _, _, name in taken})
+
+
+def _is_sentence(clause: str) -> bool:
+    ends = clause.rstrip("\"'”»)").endswith((".", "!", "?"))
+    return ends and len(clause.split()) >= MIN_SENTENCE_WORDS and not _CITATION.search(clause)
+
+
 def organization_topics(text: str, terms: Sequence[str] = ()) -> list[Requirement]:
     """What an organization works on: clauses with a known technology or one of the terms.
 
-    The 15 that name the most different ones are kept, in document order. A menu or footer is
-    on every page and counts once.
+    The 15 that name the most different ones are kept, in document order. Of equal ones, those
+    on several pages go first: menus and footers. Then what is no sentence goes. Sentences that
+    stand on one page only have 8 places to themselves, because menus and publication lists can
+    be long and full of terms.
     """
     wanted = Terms(terms)
-    seen: set[str] = set()
-    found: list[tuple[int, str]] = []
+    pages: dict[str, set[int]] = {}
+    found: list[tuple[str, int]] = []
     # Taken out of the whole text, so that no address is split between two clauses.
-    for clause in _clauses(without_contact_details(text)):
-        key = clause.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        words = _own_words(clause)
-        if len(words) < MIN_CLAUSE_CHARS:
-            continue
-        hits = {name.casefold() for name in (*find_skills(words), *wanted.found_in(words))}
-        if hits:
-            found.append((len(hits), clause))
-    best = sorted(range(len(found)), key=lambda index: -found[index][0])[:MAX_TOPICS]
-    return [Requirement("topic", found[index][1]) for index in sorted(best)]
+    for page, block in enumerate(_PAGE_START.split(without_contact_details(text))):
+        for clause in _clauses(block):
+            key = clause.casefold()
+            known = key in pages
+            pages.setdefault(key, set()).add(page)
+            words = "" if known else _own_words(clause)
+            if len(words) >= MIN_CLAUSE_CHARS and (hits := _count_hits(words, wanted)):
+                found.append((clause, hits))
+
+    def on_several_pages(index: int) -> bool:
+        return len(pages[found[index][0].casefold()]) > 1
+
+    def rank(index: int) -> tuple[int, bool, bool]:
+        clause, hits = found[index]
+        return -hits, on_several_pages(index), not _is_sentence(clause)
+
+    ranked = sorted(range(len(found)), key=rank)
+    own = [
+        index for index in ranked if _is_sentence(found[index][0]) and not on_several_pages(index)
+    ]
+    best = dict.fromkeys([*own[:SENTENCE_PLACES], *ranked])
+    return [Requirement("topic", found[index][0]) for index in sorted(list(best)[:MAX_TOPICS])]
 
 
 # Words of 5 letters or more that titles share whatever they are about. "System" and "model" are

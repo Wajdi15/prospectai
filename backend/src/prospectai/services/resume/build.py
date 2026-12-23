@@ -7,6 +7,7 @@ no shell is involved.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import shutil
@@ -29,6 +30,9 @@ TEX_NAME = "resume.tex"
 PDF_NAME = "resume.pdf"
 LOG_NAME = "resume.log"
 BUILD_LOG_NAME = "build.log"
+# The files of the last build while new ones take their place. It exists only that long.
+KEPT_NAME = "previous.zip"
+OUTPUT_NAMES = (PDF_NAME, TEX_NAME, BUILD_LOG_NAME)
 COMPILE_TIMEOUT_SECONDS = 60
 MAX_ENGINE_RUNS = 2
 LOG_EXCERPT_LINES = 40
@@ -175,28 +179,83 @@ def compile_tex(
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _replace_file(path: Path, data: bytes) -> None:
-    """All or nothing: the old file stays until the new one is complete."""
-    temporary = path.with_name(f"{path.name}.tmp")
-    try:
-        temporary.write_bytes(data)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+def _temporary(path: Path) -> Path:
+    return path.with_name(f"{path.name}.tmp")
 
 
-def write_output(paths: AppPaths, resume_id: int, result: BuildResult) -> Path:
+def _keep_aside(folder: Path) -> None:
+    """All old files in one file, so that it is complete or not there at any moment."""
+    kept = folder / KEPT_NAME
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name in OUTPUT_NAMES:
+            if (folder / name).is_file():
+                archive.writestr(name, (folder / name).read_bytes())
+    _temporary(kept).write_bytes(buffer.getvalue())
+    os.replace(_temporary(kept), kept)
+
+
+def _put_back(folder: Path) -> None:
+    """Undo a save that did not finish, whether it failed just now or the program ended in it."""
+    kept = folder / KEPT_NAME
+    if kept.is_file():
+        try:
+            with zipfile.ZipFile(kept) as archive:
+                old = {name: archive.read(name) for name in archive.namelist()}
+        except zipfile.BadZipFile:  # after a power cut: nothing can be put back
+            old = None
+        for name in OUTPUT_NAMES if old is not None else ():
+            path = folder / name
+            now = path.read_bytes() if path.is_file() else None
+            if now == old.get(name):
+                continue  # also the file that could not be replaced because it is open
+            if name in old:
+                _temporary(path).write_bytes(old[name])
+                os.replace(_temporary(path), path)
+            else:
+                path.unlink()
+        kept.unlink()
+    for name in (*OUTPUT_NAMES, KEPT_NAME):
+        if _temporary(folder / name).is_file():
+            _temporary(folder / name).unlink()
+
+
+def write_output(
+    paths: AppPaths,
+    resume_id: int,
+    result: BuildResult,
+    store: Callable[[], None] | None = None,
+) -> Path:
+    """Save all files of a build or none: after an error the last build is as it was.
+
+    `store` saves what belongs to the files, the row in the database. When it fails, the old
+    files come back too.
+    """
     folder = paths.resume_output_dir / str(resume_id)
     folder.mkdir(parents=True, exist_ok=True)
-    # The PDF first: when another program holds it open, nothing has been changed yet.
-    pdf_path = folder / PDF_NAME
-    if result.pdf is not None:
-        _replace_file(pdf_path, result.pdf)
-    else:
-        pdf_path.unlink(missing_ok=True)
-    _replace_file(folder / TEX_NAME, result.tex.encode("utf-8"))
+    _put_back(folder)
     log = redact(f"{result.message}\n\n{result.log_excerpt}".rstrip() + "\n")
-    _replace_file(folder / BUILD_LOG_NAME, log.encode("utf-8"))
+    new = {TEX_NAME: result.tex.encode("utf-8"), BUILD_LOG_NAME: log.encode("utf-8")}
+    if result.pdf is not None:
+        new[PDF_NAME] = result.pdf
+    try:
+        for name, data in new.items():
+            _temporary(folder / name).write_bytes(data)
+        _keep_aside(folder)
+        for name in new:
+            os.replace(_temporary(folder / name), folder / name)
+        if PDF_NAME not in new and (folder / PDF_NAME).is_file():
+            (folder / PDF_NAME).unlink()
+        if store is not None:
+            store()
+    except BaseException:
+        # What cannot be put back now is put back by the next build.
+        with contextlib.suppress(OSError):
+            _put_back(folder)
+        raise
+    # The new build counts from here on, so a problem with the kept files is no failure.
+    with contextlib.suppress(OSError):
+        (folder / KEPT_NAME).unlink()
     return folder
 
 

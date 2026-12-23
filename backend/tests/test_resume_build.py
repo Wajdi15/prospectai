@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -49,6 +50,27 @@ class FakeRunner:
 def prefs(monkeypatch, tmp_path):
     monkeypatch.setattr(build, "find_engine", lambda p: ENGINE)
     return ResumePreferences()
+
+
+def lock(patch: pytest.MonkeyPatch, path: Path) -> None:
+    """As on Windows while another program has the file open: it can be read, but not replaced,
+    renamed or deleted."""
+    replace, unlink = os.replace, Path.unlink
+
+    def check(*paths) -> None:
+        if path in [Path(item) for item in paths]:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+
+    def locked_replace(source, target) -> None:
+        check(source, target)
+        replace(source, target)
+
+    def locked_unlink(self: Path, missing_ok: bool = False) -> None:
+        check(self)
+        unlink(self, missing_ok=missing_ok)
+
+    patch.setattr(build.os, "replace", locked_replace)
+    patch.setattr(Path, "unlink", locked_unlink)
 
 
 def put_template(paths: AppPaths, files: dict[str, bytes]) -> None:
@@ -228,6 +250,113 @@ def test_failed_write_keeps_the_old_pdf(app_paths, monkeypatch):
         "resume.pdf",
         "resume.tex",
     ]
+
+
+NAMES = ["build.log", "resume.pdf", "resume.tex"]
+
+
+def content(folder: Path) -> dict[str, bytes]:
+    return {item.name: item.read_bytes() for item in folder.iterdir()}
+
+
+def result(name: str, *, pdf: bool = True) -> BuildResult:
+    return BuildResult(pdf, name, make_pdf(name) if pdf else None, 1, f"Built {name}.", "")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses to replace an open file.")
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("pdf", [True, False])
+def test_file_that_is_really_open(app_paths, name, pdf):
+    folder = write_output(app_paths, 7, result("old"))
+    old = content(folder)
+    with (folder / name).open("rb"), pytest.raises(PermissionError):
+        write_output(app_paths, 7, result("new", pdf=pdf))
+    assert content(folder) == old
+    write_output(app_paths, 7, result("new", pdf=pdf))
+    assert sorted(content(folder)) == (NAMES if pdf else ["build.log", "resume.tex"])
+
+
+class Crash(BaseException):
+    """The computer goes off: nothing is cleaned up."""
+
+
+@pytest.mark.parametrize("step", range(10))
+@pytest.mark.parametrize("pdf", [True, False])
+def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, step, pdf):
+    folder = write_output(app_paths, 7, result("old"))
+    old = content(folder)
+    replace, unlink, write, done = os.replace, Path.unlink, Path.write_bytes, []
+
+    def alive() -> None:
+        if len(done) >= step:
+            raise Crash
+        done.append(1)
+
+    def dying_replace(source, target) -> None:
+        alive()
+        replace(source, target)
+
+    def dying_unlink(self: Path, missing_ok: bool = False) -> None:
+        alive()
+        unlink(self, missing_ok=missing_ok)
+
+    def dying_write(self: Path, data: bytes) -> int:
+        try:
+            alive()
+        except Crash:
+            write(self, data[: len(data) // 2])
+            raise
+        return write(self, data)
+
+    crashed = False
+    with monkeypatch.context() as patch:
+        patch.setattr(build.os, "replace", dying_replace)
+        patch.setattr(Path, "unlink", dying_unlink)
+        patch.setattr(Path, "write_bytes", dying_write)
+        try:
+            write_output(app_paths, 7, result("crashed", pdf=pdf))
+        except Crash:
+            crashed = True
+    # Writes: the new files and the kept ones. Then the kept ones and three changes take effect,
+    # and the kept ones go.
+    assert crashed == (step < (9 if pdf else 8))
+    complete = content(folder)
+
+    # The next build cannot be stored. What is left is one whole build, never parts of two.
+    def fail() -> None:
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("failed"), store=fail)
+    assert content(folder) == (old if crashed else complete)
+
+    write_output(app_paths, 7, result("new"))
+    assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"
+
+
+def test_damaged_kept_files_do_not_stop_the_next_build(app_paths):
+    """After a power cut the file with the old ones can be empty."""
+    folder = write_output(app_paths, 7, result("old"))
+    (folder / build.KEPT_NAME).write_bytes(b"")
+    write_output(app_paths, 7, result("new"))
+    assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"
+
+
+def test_files_come_back_when_the_result_cannot_be_stored(app_paths):
+    folder = app_paths.resume_output_dir / "7"
+
+    def fail() -> None:
+        assert content(folder)["resume.tex"] == b"new"
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("new"), store=fail)
+    assert content(folder) == {}
+    write_output(app_paths, 7, result("old", pdf=False))
+    old = content(folder)
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("new"), store=fail)
+    assert content(folder) == old
 
 
 def test_write_output_and_zip(app_paths):

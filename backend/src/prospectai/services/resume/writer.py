@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
+from functools import partial
 
+import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -27,8 +30,11 @@ from prospectai.db.enums import (
     ResumeStatus,
 )
 from prospectai.db.models import (
+    Contact,
+    ContactChannel,
     FactEntry,
     FactStatement,
+    Organization,
     PostingSnapshot,
     Prospect,
     ResearchRun,
@@ -46,6 +52,8 @@ from prospectai.schemas.resume import (
     TaskPosting,
     TaskRequirement,
 )
+from prospectai.services.contact_order import EMAIL_TYPES
+from prospectai.services.direct import shared_channels
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.contact import has_email_or_phone, without_contact_details
@@ -135,9 +143,38 @@ def _blocks(paths: AppPaths) -> list[str]:
     return [block for block in TEMPLATE_BLOCKS if block in found] or list(TEMPLATE_BLOCKS)
 
 
-def _task_posting(prospect: Prospect, snapshot: PostingSnapshot) -> TaskPosting:
+def _organization(prospect: Prospect) -> Organization | None:
     opportunity = prospect.opportunity
-    organization = prospect.organization or (opportunity.organization if opportunity else None)
+    return prospect.organization or (opportunity.organization if opportunity else None)
+
+
+def _known_addresses(session: Session, prospect: Prospect) -> set[str]:
+    """Every address stored for the organization, its people and, for a group, its university."""
+    organization = _organization(prospect)
+    if organization is None:
+        return set()
+    channels = session.scalars(
+        sa.select(ContactChannel)
+        .outerjoin(Contact, ContactChannel.contact_id == Contact.id)
+        .where(
+            sa.or_(
+                ContactChannel.organization_id == organization.id,
+                Contact.organization_id == organization.id,
+            )
+        )
+    )
+    return {
+        channel.value
+        for channel in (*channels, *shared_channels(session, prospect))
+        if channel.channel_type in EMAIL_TYPES
+    }
+
+
+def _task_posting(
+    prospect: Prospect, snapshot: PostingSnapshot, clean: Callable[[str], str]
+) -> TaskPosting:
+    opportunity = prospect.opportunity
+    organization = _organization(prospect)
     title = opportunity.title if opportunity else (organization.name if organization else "")
     name = organization.name if organization else None
     if prospect.kind not in DIRECT_KINDS:
@@ -146,10 +183,10 @@ def _task_posting(prospect: Prospect, snapshot: PostingSnapshot) -> TaskPosting:
         )
     request = read_request(prospect)
     return TaskPosting(
-        title=without_contact_details(title),
-        organization=name,
+        title=clean(title),
+        organization=clean(name) if name else None,
         # Cut last: half an address would not be recognized.
-        excerpt=_cut(without_contact_details(snapshot.text), EXCERPT_LIMIT),
+        excerpt=_cut(clean(snapshot.text), EXCERPT_LIMIT),
         subject="startup" if prospect.kind == ProspectKind.STARTUP else "research_group",
         position=POSITION_LABELS[request.position] if request else None,
     )
@@ -164,6 +201,8 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     if prospect is None or snapshot is None:
         raise ResumeError("The résumé's prospect or posting copy is missing.")
     is_direct = prospect.kind in DIRECT_KINDS
+    known = _known_addresses(session, prospect) if is_direct else set()
+    clean = partial(without_contact_details, known=known)
     selection = resume.selection or {}
 
     id_map: dict[str, int] = {}
@@ -230,7 +269,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     for index, item in enumerate(resume.requirements or []):
         local = f"R{index + 1}"
         id_map[local] = index
-        text = without_contact_details(item["text"]) if is_direct else item["text"]
+        text = clean(item["text"]) if is_direct else item["text"]
         requirements.append(
             TaskRequirement(id=local, kind=str(item.get("kind", "other")), text=text)
         )
@@ -254,7 +293,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         language=resume.language.value,
         blocks=_blocks(paths),
         limits=TaskLimits(),
-        posting=_task_posting(prospect, snapshot),
+        posting=_task_posting(prospect, snapshot, clean),
         requirements=requirements,
         entries=entries,
         facts=facts,
