@@ -73,9 +73,12 @@ _PRODUCT = re.compile(rf"\b(?:{_STARTUP_KINDS[0]})\b")
 # Compared with a whole path segment or a whole link text. A page about "privacy-preserving
 # learning" or a "newsletter builder" is about somebody's work.
 _LOGIN = re.compile(
-    r"log ?(?:in|on)(?: to .+)?|sign ?(?:in|up)(?: (?:to|for|with) .+)?|auth|sso|(?:my )?accounts?|"
-    r"register|registration|se connecter|connexion|mon compte|anmelden|anmeldung|einloggen|"
-    r"registrieren|mein konto"
+    # With one more word on either side, as in "wp-login.php" or "login page".
+    r"(?:\w+ )?(?:log ?(?:in|on)|sign ?(?:in|up)|se connecter|anmelden|einloggen)(?: \w+)?|"
+    r"(?:log ?(?:in|on)|sign ?(?:in|up)) (?:to|for|with) .+|"
+    # Only alone: "image registration" is research and "accounts payable" a product.
+    r"auth|sso|(?:my )?accounts?|register|registration|registrieren|connexion|anmeldung|"
+    r"mon compte|mein konto"
 )
 _ASIDE = re.compile(
     r"(?:\w+ )?blogs?|"
@@ -241,11 +244,12 @@ def _is_shared_host(host: str, university: Organization | None) -> bool:
 
 
 def _group_area(url: str, page: _Address, university: Organization | None) -> _GroupArea:
-    if not page.segments:
-        return _GroupArea(page, None if _is_shared_host(page.host, university) else ())
-    # "/people?id=12" and "/people#sam-sample" are one person in a directory of many.
+    # "/people?id=12", "/index.php?id=12" and "/#sam-sample" are one person among many, and
+    # nothing in the path tells which other pages are theirs.
     if page.query or urlsplit(url).fragment.lower() not in _PLAIN_FRAGMENTS:
         return _GroupArea(page, None)
+    if not page.segments:
+        return _GroupArea(page, None if _is_shared_host(page.host, university) else ())
     # A page such as "/people/sam-sample.html" lies among those of colleagues, so only
     # "/people/sam-sample/" is its own.
     *above, name = page.segments

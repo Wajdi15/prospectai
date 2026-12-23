@@ -188,6 +188,7 @@ def test_start_page_that_leads_to_a_login_is_not_used(session: Session, fake_web
         ("/product/newsletter-builder", "Newsletter builder"),
         ("/solutions/legal", "Legal"),
         ("/solutions/legal.html", "Legal"),
+        ("/solutions/accounts-payable", "Accounts payable"),
         ("/product/privacy", "Privacy"),
         ("/platform", "News and blogs on one platform"),
         ("/about", "About our press and legal teams"),
@@ -206,9 +207,10 @@ def test_startup_pages_that_only_mention_a_skipped_word(
     "path",
     [
         "/auth", "/account", "/register", "/sso", "/signin", "/sign-in", "/signup", "/se-connecter",
-        "/anmelden", "/platform/login.php", "/magazine", "/tech-blog", "/company/news",
-        "/company/press-releases", "/privacy-policy", "/product/privacy-policy", "/legal",
-        "/legal-notice.html", "/mentions-legales", "/datenschutzerklaerung",
+        "/anmelden", "/platform/login.php", "/wp-login.php", "/customer-login", "/login-page",
+        "/product/customer-login.html", "/member-sign-in", "/magazine", "/tech-blog",
+        "/company/news", "/company/press-releases", "/privacy-policy", "/product/privacy-policy",
+        "/legal", "/legal-notice.html", "/mentions-legales", "/datenschutzerklaerung",
         "/Datenschutzerkl%C3%A4rung", "/cookie-policy", "/terms-of-service", "/about/impressum",
     ],
 )  # fmt: skip
@@ -219,7 +221,15 @@ def test_startup_pages_that_are_skipped(session: Session, fake_web: FakeWeb, pat
 
 
 @pytest.mark.parametrize(
-    "text", ["Privacy policy", "Legal notice", "Sign in to the platform", "Product blog", "Cookies"]
+    "text",
+    [
+        "Privacy policy",
+        "Legal notice",
+        "Sign in to the platform",
+        "Customer login",
+        "Product blog",
+        "Cookies",
+    ],
 )
 def test_startup_links_that_are_skipped_by_their_text(
     session: Session, fake_web: FakeWeb, text: str
@@ -417,6 +427,28 @@ HOST = "https://cs.example.edu"
             id="index file chosen by its query",
         ),
         pytest.param(
+            f"{HOST}/?id=12",
+            [],
+            ["/?id=13", "/", "/robin-sample/projects", "/view.php?id=13"],
+            id="root page chosen by its query",
+        ),
+        pytest.param(
+            f"{HOST}/index.php?id=12",
+            [],
+            ["/index.php?id=13", "/view.php?id=13", "/robin-sample/projects"],
+            id="root index file chosen by its query",
+        ),
+        pytest.param(
+            f"{HOST}/#sam-sample",
+            [],
+            ["/#robin-sample", "/robin-sample/projects"],
+            id="part of a root page",
+        ),
+        *(
+            pytest.param(f"{HOST}/{end}", ["/projects"], [], id=f"root page with {end}")
+            for end in ("?lang=en", "?utm_source=x", "index.php?L=1", "#content")
+        ),
+        pytest.param(
             f"{HOST}/people?lang=en;id=12",
             [],
             ["/people?lang=en;id=13", "/people/projects"],
@@ -571,6 +603,24 @@ def test_groups_skip_only_files_and_login_pages(session: Session, fake_web: Fake
     serve(fake_web, *(url for url, _ in links))
     copy(session, fake_web, make_professor(session, website_url=GROUP, url=GROUP))
     assert visited(fake_web) == [GROUP, *(f"{GROUP}/{path}" for path, _ in allowed)]
+
+
+@pytest.mark.parametrize("name", ["wp-login.php", "group-login", "login-page"])
+def test_groups_skip_login_pages_with_longer_names(
+    session: Session, fake_web: FakeWeb, name: str
+) -> None:
+    fake_web.add(GROUP, text=page("group", (f"{GROUP}/{name}", "Research projects")))
+    copy(session, fake_web, make_professor(session, website_url=GROUP, url=GROUP))
+    assert visited(fake_web) == [GROUP]
+
+
+@pytest.mark.parametrize("name", ["image-registration", "register-allocation"])
+def test_research_that_sounds_like_a_login(session: Session, fake_web: FakeWeb, name: str) -> None:
+    url = f"{GROUP}/projects/{name}"
+    fake_web.add(GROUP, text=page("group", (url, name.replace("-", " "))))
+    serve(fake_web, url)
+    copy(session, fake_web, make_professor(session, website_url=GROUP, url=GROUP))
+    assert visited(fake_web) == [GROUP, url]
 
 
 def test_the_english_word_these_is_no_thesis(session: Session, fake_web: FakeWeb) -> None:
