@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -48,11 +50,22 @@ def redirect(fake_web: FakeWeb, url: str, target: str) -> None:
     fake_web.add(url, text="", status=301, headers={"location": target})
 
 
+def changing(text: Callable[[int], str]) -> Callable[[httpx.Request], httpx.Response]:
+    """A page that says something else on every visit."""
+    visits: list[int] = []
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        visits.append(1)
+        return httpx.Response(200, html=text(len(visits)))
+
+    return respond
+
+
 def copy(
-    session: Session, fake_web: FakeWeb, prospect: Prospect, now: datetime = NOW
+    session: Session, fake_web: FakeWeb, prospect: Prospect, now: datetime = NOW, **options: Any
 ) -> PostingSnapshot:
     http = fake_web.client()
-    return organization_copy(session, http, RobotsCache(http), prospect, now=now)
+    return organization_copy(session, http, RobotsCache(http), prospect, now=now, **options)
 
 
 def visited(fake_web: FakeWeb) -> list[str]:
@@ -157,6 +170,120 @@ def test_startup_page_that_leads_elsewhere_is_not_used(session: Session, fake_we
     snapshot = copy(session, fake_web, make_startup(session))
     assert blocks(snapshot) == [SITE]
     assert "https://shop.example.org/product" not in fake_web.urls()
+
+
+def test_start_page_that_leads_to_a_login_is_not_used(session: Session, fake_web: FakeWeb) -> None:
+    redirect(fake_web, SITE, "/login?next=/")
+    fake_web.add(f"{SITE}/login", text=page("login", ("/product", "Product")))
+    description = "Builds an ordering API with Python and FastAPI. " * 5
+    snapshot = copy(session, fake_web, make_startup(session, description=description))
+    assert snapshot.method == SnapshotMethod.STORED
+    assert "ordering API" in snapshot.text and "login" not in snapshot.text
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("/product/privacy-platform", "Privacy platform"),
+        ("/product/newsletter-builder", "Newsletter builder"),
+        ("/solutions/legal", "Legal"),
+        ("/solutions/legal.html", "Legal"),
+        ("/product/privacy", "Privacy"),
+        ("/platform", "News and blogs on one platform"),
+        ("/about", "About our press and legal teams"),
+    ],
+)
+def test_startup_pages_that_only_mention_a_skipped_word(
+    session: Session, fake_web: FakeWeb, path: str, text: str
+) -> None:
+    fake_web.add(SITE, text=page("start", (path, text)))
+    serve(fake_web, f"{SITE}{path}")
+    copy(session, fake_web, make_startup(session))
+    assert visited(fake_web) == [SITE, f"{SITE}{path}"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/auth", "/account", "/register", "/sso", "/signin", "/sign-in", "/signup", "/se-connecter",
+        "/anmelden", "/platform/login.php", "/magazine", "/tech-blog", "/company/news",
+        "/company/press-releases", "/privacy-policy", "/product/privacy-policy", "/legal",
+        "/legal-notice.html", "/mentions-legales", "/datenschutzerklaerung",
+        "/Datenschutzerkl%C3%A4rung", "/cookie-policy", "/terms-of-service", "/about/impressum",
+    ],
+)  # fmt: skip
+def test_startup_pages_that_are_skipped(session: Session, fake_web: FakeWeb, path: str) -> None:
+    fake_web.add(SITE, text=page("start", (path, "About our product")))
+    copy(session, fake_web, make_startup(session))
+    assert visited(fake_web) == [SITE]
+
+
+@pytest.mark.parametrize(
+    "text", ["Privacy policy", "Legal notice", "Sign in to the platform", "Product blog", "Cookies"]
+)
+def test_startup_links_that_are_skipped_by_their_text(
+    session: Session, fake_web: FakeWeb, text: str
+) -> None:
+    fake_web.add(SITE, text=page("start", ("/about/1", text)))
+    copy(session, fake_web, make_startup(session))
+    assert visited(fake_web) == [SITE]
+
+
+def test_links_with_a_user_or_a_port_are_refused(session: Session, fake_web: FakeWeb) -> None:
+    """They must not stand in for the plain link to the same page either."""
+    links = [
+        ("https://sam@acme.example.com/product", "Product"),
+        ("https://@acme.example.com/product", "Product"),
+        ("https://acme.example.com:8443/product", "Product"),
+        ("http://acme.example.com:443/product", "Product"),
+        ("/product", "Product"),
+        ("https://acme.example.com:443/about", "About us"),
+    ]
+    fake_web.add(SITE, text=page("start", *links))
+    serve(fake_web, f"{SITE}/product", f"{SITE}/about")
+    copy(session, fake_web, make_startup(session))
+    assert visited(fake_web) == [SITE, f"{SITE}/product", f"{SITE}/about"]
+
+
+def test_no_page_is_read_or_stored_twice(session: Session, fake_web: FakeWeb) -> None:
+    links = [("/product", "Product"), ("/technology", "Technology"), ("/platform", "Platform")]
+    fake_web.add(SITE, text=page("start", *links))
+    redirect(fake_web, f"{SITE}/product", "/platform")
+    redirect(fake_web, f"{SITE}/technology", "https://www.acme.example.com/platform")
+    respond = changing(lambda visit: page(f"platform {visit}"))
+    fake_web.routes[f"{SITE}/platform"] = respond
+    fake_web.routes["https://www.acme.example.com/platform"] = respond
+    snapshot = copy(session, fake_web, make_startup(session))
+    assert blocks(snapshot) == [SITE, f"{SITE}/platform"]
+    assert "platform 1" in snapshot.text and "platform 2" not in snapshot.text
+    assert visited(fake_web).count(f"{SITE}/platform") == 1
+
+
+def test_no_new_page_after_a_minute(session: Session, fake_web: FakeWeb) -> None:
+    seconds = [1000.0]
+
+    def slow(name: str, *links: tuple[str, str]) -> Callable[[httpx.Request], httpx.Response]:
+        def respond(_request: httpx.Request) -> httpx.Response:
+            seconds[0] += 31
+            return httpx.Response(200, html=page(name, *links))
+
+        return respond
+
+    links = [("/product", "Product"), ("/technology", "Technology"), ("/about", "About")]
+    fake_web.routes[SITE] = slow("start", *links)
+    for path, _ in links:
+        fake_web.routes[f"{SITE}{path}"] = slow(path)
+    snapshot = copy(session, fake_web, make_startup(session), clock=lambda: seconds[0])
+    assert visited(fake_web) == [SITE, f"{SITE}/product"]
+    assert blocks(snapshot) == [SITE, f"{SITE}/product"]
+
+
+def test_invalid_website_of_a_startup(session: Session, fake_web: FakeWeb) -> None:
+    serve(fake_web, SITE)
+    prospect = make_startup(session, website_url="http://[bad")
+    snapshot = copy(session, fake_web, prospect)
+    assert blocks(snapshot) == [SITE]
+    assert snapshot.text.split("\n")[1] == f"URL: {SITE}"
 
 
 # --- professors -----------------------------------------------------------------------------
@@ -269,14 +396,58 @@ HOST = "https://cs.example.edu"
         pytest.param(
             f"{HOST}/people/view.php?id=12",
             [],
-            ["/people/view.php?id=13", "/people/projects", "/people/view.php"],
+            [
+                "/people/view.php?id=13",
+                "/people/projects",
+                "/people/view.php",
+                "/people/view/projects",
+            ],
             id="page chosen by its query",
         ),
         pytest.param(
             f"{HOST}/people?id=12",
             [],
-            ["/people?id=13", "/people/?id=14"],
+            ["/people?id=13", "/people/?id=14", "/people/robin-sample/projects", "/projects"],
             id="directory chosen by its query",
+        ),
+        pytest.param(
+            f"{HOST}/people/index.php?id=12&lang=en",
+            [],
+            ["/people/view.php?id=13", "/people/index.php?id=13&lang=en", "/people/projects"],
+            id="index file chosen by its query",
+        ),
+        pytest.param(
+            f"{HOST}/people?lang=en;id=12",
+            [],
+            ["/people?lang=en;id=13", "/people/projects"],
+            id="query behind a language",
+        ),
+        pytest.param(
+            f"{HOST}/cs/data/index.php?L=1",
+            ["/cs/data/projects?L=1"],
+            ["/cs/projects?L=1", "/cs/data/index.php?L=0"],
+            id="query that is only a language",
+        ),
+        pytest.param(
+            f"{HOST}/cs/data?lang=en-GB",
+            ["/cs/data/projects?lang=en-GB"],
+            ["/cs/projects"],
+            id="query that is only a language with a region",
+        ),
+        pytest.param(
+            f"{HOST}/people#sam-sample",
+            [],
+            ["/people/robin-sample/projects", "/people/projects", "/people#robin-sample"],
+            id="part of a page",
+        ),
+        *(
+            pytest.param(
+                f"{HOST}/cs/data{fragment}",
+                ["/cs/data/projects"],
+                ["/cs/projects"],
+                id=f"fragment {fragment} names nothing",
+            )
+            for fragment in ("#", "#top", "#content", "#main")
         ),
     ],
 )
@@ -319,6 +490,106 @@ def test_group_page_at_the_university_root_reads_one_page(
     fake_web.add(start, text=page("group", *links))
     copy(session, fake_web, make_professor(session, website_url=group_page, url=group_page))
     assert visited(fake_web) == [start]
+
+
+@pytest.mark.parametrize("path", ["/en", "/en/", "/en-gb/", "/de/index.html", "/fr.html"])
+def test_language_directory_of_the_university_is_its_root(
+    session: Session, fake_web: FakeWeb, path: str
+) -> None:
+    start = f"https://www.example.edu{path}"
+    links = [(f"/{path[1:3]}/research", "Research"), (f"{path.rstrip('/')}/projects", "Projects")]
+    fake_web.add(start, text=page("group", *links))
+    copy(session, fake_web, make_professor(session, website_url=start, url=start))
+    assert visited(fake_web) == [start]
+
+
+@pytest.mark.parametrize(
+    "start",
+    ["https://data.example.edu/en/", "https://example.edu/en/data", "https://example.edu/db/"],
+)
+def test_other_directories_are_not_a_language_root(
+    session: Session, fake_web: FakeWeb, start: str
+) -> None:
+    projects = f"{start.rstrip('/')}/projects"
+    fake_web.add(start, text=page("group", (projects, "Projects")))
+    copy(session, fake_web, make_professor(session, website_url=start, url=start))
+    assert visited(fake_web) == [start, projects]
+
+
+@pytest.mark.parametrize(
+    ("group_page", "university"),
+    [
+        ("https://www.example.edu/", {"domain": "cs.example.edu", "website_url": None}),
+        ("https://example.edu/", {"domain": None, "website_url": "https://www.cs.example.edu/en"}),
+        ("https://university.example.org/", {"website_url": "https://university.example.org"}),
+        ("https://data.example.edu/", {"domain": None, "website_url": "http://[bad"}),
+        ("https://data.example.edu/", {"domain": None, "website_url": None}),
+    ],
+)
+def test_hosts_that_are_not_the_groups_own(
+    session: Session, fake_web: FakeWeb, group_page: str, university: dict[str, str | None]
+) -> None:
+    fake_web.add(group_page, text=page("group", ("/projects", "Projects")))
+    prospect = make_professor(session, website_url=group_page, url=group_page)
+    for name, value in university.items():
+        setattr(prospect.organization.parent, name, value)
+    session.commit()
+    copy(session, fake_web, prospect)
+    assert visited(fake_web) == [group_page]
+
+
+def test_www_is_the_same_host(session: Session, fake_web: FakeWeb) -> None:
+    start, moved = "https://example.edu/cs/data", "https://www.example.edu/cs/data"
+    profile = "https://example.edu/people/sam-sample.html"
+    redirect(fake_web, start, moved)
+    redirect(fake_web, profile, PROFILE)
+    links = [(f"{start}/research", "Research"), (f"{moved}/projects", "Projects")]
+    fake_web.add(moved, text=page("group", *links, (moved, "Research")))
+    serve(fake_web, PROFILE, *(url for url, _ in links))
+    snapshot = copy(session, fake_web, make_professor(session, website_url=start, url=profile))
+    assert blocks(snapshot) == [moved, PROFILE, f"{start}/research", f"{moved}/projects"]
+
+
+def test_groups_skip_only_files_and_login_pages(session: Session, fake_web: FakeWeb) -> None:
+    refused = [
+        ("research.pdf", "Research"),
+        ("research/login", "Research"),
+        ("sso", "Projects"),
+        ("projects/internal", "Sign in"),
+        ("signin.php", "Projects"),
+        ("se-connecter", "Projets"),
+        ("anmelden", "Projekte"),
+        ("account", "Publications"),
+    ]
+    allowed = [
+        ("research/privacy", "Privacy"),
+        ("projects/1", "Privacy-preserving machine learning"),
+        ("news/publications", "News"),
+    ]
+    links = [(f"{GROUP}/{path}", text) for path, text in (*refused, *allowed)]
+    fake_web.add(GROUP, text=page("group", *links))
+    serve(fake_web, *(url for url, _ in links))
+    copy(session, fake_web, make_professor(session, website_url=GROUP, url=GROUP))
+    assert visited(fake_web) == [GROUP, *(f"{GROUP}/{path}" for path, _ in allowed)]
+
+
+def test_the_english_word_these_is_no_thesis(session: Session, fake_web: FakeWeb) -> None:
+    links = [(f"{GROUP}/slides", "See these slides"), (f"{GROUP}/a", "Sujets de thèse")]
+    fake_web.add(GROUP, text=page("group", *links))
+    serve(fake_web, *(url for url, _ in links))
+    copy(session, fake_web, make_professor(session, website_url=GROUP, url=GROUP))
+    assert visited(fake_web) == [GROUP, f"{GROUP}/a"]
+
+
+@pytest.mark.parametrize("website", ["http://[bad", "https://sam@example.org/", None])
+def test_invalid_group_page_leaves_the_profile(
+    session: Session, fake_web: FakeWeb, website: str | None
+) -> None:
+    fake_web.add(PROFILE, text=page("profile", ("sam-sample/projects", "Projects")))
+    own = "https://www.example.edu/people/sam-sample/projects"
+    serve(fake_web, own)
+    snapshot = copy(session, fake_web, make_professor(session, website_url=website, url=PROFILE))
+    assert blocks(snapshot) == [PROFILE, own]
 
 
 def test_group_on_its_own_subdomain(session: Session, fake_web: FakeWeb) -> None:
