@@ -13,10 +13,15 @@ from sqlalchemy.orm import Session
 
 from prospectai.db import models as m
 from prospectai.db.enums import (
+    ActivityKind,
     CampaignKind,
     ChannelType,
+    FactKind,
+    FactSource,
     ProspectKind,
     QuotaPeriod,
+    ResearchAgent,
+    ResearchMode,
     SourceType,
     SuppressionKind,
 )
@@ -44,10 +49,10 @@ def campaign(session: Session) -> m.Campaign:
     return campaign
 
 
-def test_all_thirteen_tables_exist(session: Session) -> None:
+def test_all_tables_exist(session: Session) -> None:
     tables = set(sa.inspect(session.get_bind()).get_table_names())
     assert {model.__tablename__ for model in m.ALL_MODELS} <= tables
-    assert len(m.ALL_MODELS) == 13
+    assert len(m.ALL_MODELS) == 17
 
 
 def test_foreign_keys_are_enforced(session: Session) -> None:
@@ -214,3 +219,32 @@ def test_full_fictional_graph_and_cascade_delete(session: Session, campaign: m.C
     # Organizations and evidence about them are independent of a campaign.
     assert session.scalar(sa.select(sa.func.count()).select_from(m.Organization)) == 1
     assert session.scalar(sa.select(sa.func.count()).select_from(m.Evidence)) == 1
+
+
+def test_enum_checks_accept_new_values(session: Session) -> None:
+    session.add(m.ResearchRun(mode=ResearchMode.MANUAL, agent=ResearchAgent.RESUME_WRITER))
+    session.add(m.ResearchRun(mode=ResearchMode.MANUAL, agent=ResearchAgent.RESUME_REVIEWER))
+    session.add(m.Activity(kind=ActivityKind.RESUME_PREPARED))
+    session.commit()
+
+
+def test_fact_entry_key_is_unique_per_profile(session: Session) -> None:
+    profile = m.UserProfile(display_name="Alex Example", is_demo=True)
+    other = m.UserProfile(display_name="Sam Sample", is_demo=True)
+    session.add_all([profile, other])
+    session.commit()
+
+    def entry(owner: m.UserProfile) -> m.FactEntry:
+        return m.FactEntry(
+            profile_id=owner.id,
+            kind=FactKind.PROJECT,
+            title="Example Tool",
+            source=FactSource.MANUAL,
+            key="project|example tool|",
+        )
+
+    session.add_all([entry(profile), entry(other)])
+    session.commit()
+    session.add(entry(profile))
+    with pytest.raises(IntegrityError):
+        session.commit()

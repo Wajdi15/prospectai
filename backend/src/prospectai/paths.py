@@ -20,6 +20,7 @@ APP_NAME = "ProspectAI"
 EXCHANGE_NAME = "ProspectAI-Exchange"
 DATA_SUBDIRS = (
     "db", "cv", "campaigns", "drafts", "reports", "backups", "logs", "config", "cache", "imports",
+    "resume",
 )  # fmt: skip
 EXCHANGE_SUBDIRS = ("tasks", "results", "archive", "agents", "schemas")
 DATABASE_FILENAME = "prospectai.sqlite3"
@@ -122,6 +123,18 @@ class AppPaths:
     def imports_dir(self) -> Path:
         """Files the user downloads in a browser for ProspectAI to read (e.g. CORDIS data)."""
         return self.data_root / "imports"
+
+    @property
+    def resume_dir(self) -> Path:
+        return self.data_root / "resume"
+
+    @property
+    def resume_template_dir(self) -> Path:
+        return self.resume_dir / "template"
+
+    @property
+    def resume_output_dir(self) -> Path:
+        return self.resume_dir / "output"
 
     @property
     def preferences_file(self) -> Path:

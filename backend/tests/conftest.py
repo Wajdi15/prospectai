@@ -188,3 +188,126 @@ def onboarded(client: TestClient) -> TestClient:
 
     onboard(client)
     return client
+
+
+@pytest.fixture
+def resume_ready(onboarded: TestClient, session: Session) -> Any:
+    """A draft résumé with a selection of approved fictional facts (Alex Example)."""
+    import sqlalchemy as sa
+
+    from prospectai.db.base import utcnow
+    from prospectai.db.enums import (
+        CampaignKind,
+        FactKind,
+        FactSource,
+        FactStatus,
+        ProspectKind,
+        ResumeLanguage,
+        ResumeStatus,
+        SnapshotMethod,
+    )
+    from prospectai.db.models import (
+        Campaign,
+        FactEntry,
+        FactStatement,
+        Opportunity,
+        Organization,
+        PostingSnapshot,
+        Prospect,
+        Resume,
+        UserProfile,
+    )
+
+    profile = session.scalars(sa.select(UserProfile)).first()
+    assert profile is not None
+    organization = Organization(
+        name="Example Labs", normalized_name="example labs", domain="example.com"
+    )
+    opportunity = Opportunity(
+        kind=ProspectKind.JOB,
+        title="Backend Engineer",
+        url="https://jobs.example.com/backend-engineer",
+        url_normalized="https://jobs.example.com/backend-engineer",
+        source_name="test",
+        fingerprint="1" * 64,
+    )
+    campaign = Campaign(profile_id=profile.id, name="Resume tests", kind=CampaignKind.JOB)
+    session.add_all([organization, opportunity, campaign])
+    session.flush()
+    opportunity.organization_id = organization.id
+    prospect = Prospect(
+        campaign_id=campaign.id,
+        kind=ProspectKind.JOB,
+        opportunity_id=opportunity.id,
+        organization_id=organization.id,
+        dedupe_key="resume-ready",
+    )
+    snapshot = PostingSnapshot(
+        opportunity_id=opportunity.id,
+        method=SnapshotMethod.STORED,
+        text="Backend Engineer at Example Labs. You build Python APIs with FastAPI. " * 3,
+        sha256="2" * 64,
+        fetched_at=utcnow(),
+    )
+    session.add_all([prospect, snapshot])
+    session.flush()
+
+    def entry(kind: FactKind, title: str, org: str, order: int, techs: list[str]) -> FactEntry:
+        row = FactEntry(
+            profile_id=profile.id,
+            kind=kind,
+            title=title,
+            organization=org,
+            dates_text="2020 - 2023",
+            location="Remote",
+            technologies=techs,
+            source=FactSource.MANUAL,
+            status=FactStatus.APPROVED,
+            sort_order=order,
+            key=f"{kind.value}|{title.lower()}|{org.lower()}",
+        )
+        session.add(row)
+        session.flush()
+        return row
+
+    def statement(row: FactEntry, text: str, order: int, techs: list[str]) -> FactStatement:
+        item = FactStatement(
+            entry_id=row.id,
+            text=text,
+            technologies=techs,
+            source=FactSource.MANUAL,
+            status=FactStatus.APPROVED,
+            sort_order=order,
+            key=text.lower(),
+        )
+        session.add(item)
+        session.flush()
+        return item
+
+    first = entry(FactKind.JOB, "Backend Engineer", "Example Labs", 0, ["Python", "FastAPI"])
+    second = entry(FactKind.JOB, "Developer", "Sample Works", 1, ["TypeScript"])
+    school = entry(FactKind.EDUCATION, "MSc Computer Science", "Example University", 2, [])
+    statements = [
+        statement(first, "Built a payments API with Python and FastAPI.", 0, ["Python", "FastAPI"]),
+        statement(first, "Cut the nightly job time from 40 to 25 minutes.", 1, []),
+        statement(second, "Wrote the React front end for an internal tool.", 0, ["TypeScript"]),
+    ]
+    resume = Resume(
+        prospect_id=prospect.id,
+        snapshot_id=snapshot.id,
+        version=1,
+        language=ResumeLanguage.EN,
+        status=ResumeStatus.DRAFT,
+        selection={
+            "entry_ids": [first.id, second.id, school.id],
+            "statement_ids": [item.id for item in statements],
+        },
+        requirements=[
+            {"kind": "required", "text": "Experience with Python and FastAPI"},
+            {"kind": "preferred", "text": "Knowledge of Kubernetes"},
+        ],
+        content_version=3,
+    )
+    session.add(resume)
+    session.commit()
+    return resume

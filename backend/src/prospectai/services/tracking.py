@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ActivityKind, DraftStatus, ProspectStatus
-from prospectai.db.models import Activity, Campaign, Draft, Opportunity, Prospect
+from prospectai.db.enums import ActivityKind, DraftStatus, ProspectStatus, ResumeStatus
+from prospectai.db.models import Activity, Campaign, Draft, Opportunity, Prospect, Resume
 from prospectai.services.prospect_service import STATUS_LABELS, set_status
 
 LOGGABLE = (
@@ -34,6 +34,7 @@ ACTIVITY_LABELS = {
     ActivityKind.REPLY_RECEIVED: "Reply received",
     ActivityKind.INTERVIEW: "Interview",
     ActivityKind.FOLLOW_UP_DUE: "Follow-up reminder",
+    ActivityKind.RESUME_PREPARED: "Résumé prepared",
 }
 PIPELINE = (
     ProspectStatus.CONTACTED,
@@ -62,6 +63,7 @@ def log_activity(
     kind: ActivityKind,
     description: str | None = None,
     occurred_at: datetime | None = None,
+    resume_id: int | None = None,
 ) -> Activity:
     if kind not in LOGGABLE:
         raise TrackingError("This kind of entry is recorded by ProspectAI itself.")
@@ -72,9 +74,18 @@ def log_activity(
     text = (description or "").strip()[:2000] or None
     if kind == ActivityKind.NOTE and not text:
         raise TrackingError("A note needs some text.")
+    if resume_id is not None:
+        if kind != ActivityKind.APPLICATION_SUBMITTED:
+            raise TrackingError("Only an application can record which résumé was sent.")
+        resume = session.get(Resume, resume_id)
+        if resume is None or resume.prospect_id != prospect.id:
+            raise TrackingError("That résumé does not belong to this prospect.")
+        if resume.status == ResumeStatus.DISCARDED:
+            raise TrackingError("That résumé was discarded.")
     activity = Activity(
         prospect_id=prospect.id,
         campaign_id=prospect.campaign_id,
+        resume_id=resume_id,
         kind=kind,
         description=text,
         occurred_at=when,

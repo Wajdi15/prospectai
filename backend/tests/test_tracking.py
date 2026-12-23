@@ -131,3 +131,41 @@ def test_demo_data_is_left_out_unless_asked(onboarded: TestClient) -> None:
     assert removed.status_code == 200
     assert onboarded.get("/api/drafts", params={"include_demo": True}).json() == []
     assert onboarded.get("/api/outreach/suppression").json() == []
+
+
+def test_application_can_record_the_resume_sent(
+    onboarded: TestClient, resume_ready, session
+) -> None:
+    from prospectai.db.enums import ResumeStatus
+    from prospectai.db.models import Activity
+
+    other = import_items(onboarded, [make_item()])[0]
+    mine = resume_ready.prospect_id
+    url = f"/api/prospects/{mine}/activities"
+    body = {"kind": "application_submitted", "resume_id": resume_ready.id}
+
+    assert onboarded.post(f"/api/prospects/{other}/activities", json=body).status_code == 422
+    assert (
+        onboarded.post(url, json={"kind": "note", "description": "x", "resume_id": 1}).status_code
+        == 422
+    )
+    assert onboarded.post(url, json={**body, "resume_id": 99999}).status_code == 422
+    resume_ready.status = ResumeStatus.DISCARDED
+    session.commit()
+    assert onboarded.post(url, json=body).status_code == 422
+    resume_ready.status = ResumeStatus.PREPARED
+    session.commit()
+    created = onboarded.post(url, json=body)
+    assert created.status_code == 201
+    assert created.json()["resume_id"] == resume_ready.id
+    assert created.json()["resume_version"] == resume_ready.version
+    timeline = onboarded.get(f"/api/prospects/{mine}").json()["activities"]
+    (sent,) = [a for a in timeline if a["kind"] == "application_submitted"]
+    assert (sent["resume_id"], sent["resume_version"]) == (resume_ready.id, resume_ready.version)
+    note = onboarded.post(url, json={"kind": "note", "description": "Called them."}).json()
+    assert (note["resume_id"], note["resume_version"]) == (None, None)
+    session.expire_all()
+    kinds = [
+        (a.kind.value, a.resume_id) for a in session.query(Activity).filter_by(prospect_id=mine)
+    ]
+    assert ("application_submitted", resume_ready.id) in kinds

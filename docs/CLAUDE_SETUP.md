@@ -82,6 +82,8 @@ Limitations:
    status. It reads only whether you are signed in, the sign-in method and the plan type.
 4. Create a research run in Claude Code mode and click **Run with Claude Code**. Runs never
    start on their own.
+5. Keep ProspectAI open until the run ends. If you close it, the run is marked as failed the
+   next time ProspectAI starts, and you can start it again.
 
 What ProspectAI starts (see `backend/src/prospectai/services/claude_runner.py`):
 

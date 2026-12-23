@@ -22,6 +22,9 @@
 | Research tasks and results | Exchange root | The only place Claude can read or write |
 | Source settings and your own limits | `<data root>/config/preferences.json` | Which sources are on; no keys |
 | CORDIS file and index | `<data root>/imports/`, `<data root>/cache/` | A public dataset you downloaded |
+| Fact bank, posting copies, résumés | SQLite in the data root | Only facts you approved are used. Imports are suggestions until you approve them |
+| Résumé template and builds | `<data root>/resume/template/`, `<data root>/resume/output/` | Your LaTeX files, and the `.tex`, `.pdf` and build log of each résumé. Temporary build folders are in `<data root>/cache/` and are deleted after each build |
+| Engine, page limit, section titles | `<data root>/config/preferences.json` | No personal data |
 
 ## What Claude sees
 
@@ -43,6 +46,20 @@ A task never contains your name, contact details, current country, work authoriz
 file, CV text or profile summary (`tests/test_research_tasks.py` checks this). You can read
 every task file before you run it.
 
+**Résumé tasks** are different, because a résumé needs your history. A Résumé Writer task
+contains only the approved facts you selected for that résumé (statements, and the title,
+employer, dates, location and technologies of their entries), the requirements and an excerpt
+of up to 4000 characters of the posting, and your approved skills. It never contains the
+whole fact bank: facts you did not select, facts that are not approved, and (for a real
+résumé) demo facts are left out, and a demo résumé uses only demo facts
+(`tests/test_resume_guards.py`). It never contains your name, contact details, country, work
+authorization, CV file or CV text (`tests/test_resume_writer.py`). Imports drop lines with an
+email address, phone number, LinkedIn address or `mailto:` link, and a selected fact that
+still contains an email address or phone number stops the run before a task is written. A
+Résumé Reviewer task contains only the summary, the bullets and the text of the facts they
+cite (`tests/test_resume_review.py`). Claude Code runs both with no tools. See
+[RESUME.md](RESUME.md).
+
 ## What public sources and providers see
 
 Every source is off until you turn it on, and runs only when you click an action. Each one
@@ -56,8 +73,11 @@ receives only what its lookup needs (details in [SOURCES.md](SOURCES.md)):
 | Hunter | The organization's domain, and addresses you ask it to check |
 | Verifalia | Addresses you ask it to check (Verifalia is asked to delete results after 5 minutes) |
 | CORDIS | Nothing: the file is read on your computer |
+| GitHub (résumé facts) | The username you enter and the repository names you tick, with no token and no account, to `api.github.com` only |
 
-None of them receives your profile, CV, name or contact details. Demo data is never sent.
+None of them receives your profile, CV, name or contact details. Demo data is never sent to
+them: demo postings are not fetched again when you tailor a résumé
+(`tests/test_resume_postings.py`).
 
 People from company registers: only the name and role of current directors are stored,
 with the register page as evidence. Dates of birth, nationality and home addresses are not
@@ -82,13 +102,17 @@ stored. French companies that object to commercial prospecting
 * Email Writer tasks for Claude contain no email addresses, and not your name, contact
   details, country, work authorization or CV. Your signature and postal address are added
   locally.
+* ProspectAI never submits an application. A résumé is built on your computer, and you
+  upload or send it yourself. The portfolio address you enter is stored as a source and is
+  never fetched.
 
 ## Your controls
 
 * **See:** Settings lists every folder. `prospectai paths` prints them.
 * **Back up:** Settings → "Back up database now", or `prospectai backup`.
 * **Delete:** Profile → "Delete profile and CV" removes your profile, CV file, campaign
-  data and research history, including the task and result files in the exchange folder.
+  data and research history, including the task and result files in the exchange folder,
+  and your facts, résumés, posting copies, template and built résumé files.
   Deleted rows are overwritten in the database file. Backups you made earlier are not
   changed: delete them from the backups folder. To remove everything, delete the folders
   listed by `prospectai paths`.

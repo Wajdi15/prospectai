@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { TagInput } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -229,6 +230,15 @@ export function ProfilePage({ profile, onChange }: { profile: Profile; onChange:
             Delete CV
           </Button>
         )}
+      </Section>
+
+      <Section
+        title="Facts for résumés"
+        description="Approved facts about your work are the only source for tailored résumés."
+      >
+        <Link to="/profile/facts" className="text-sm font-medium underline">
+          Facts for résumés
+        </Link>
       </Section>
 
       <Section title="Skills">

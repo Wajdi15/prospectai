@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from prospectai.services.cv_extraction import extract_suggestions
+import unicodedata
+
+import pytest
+
+from prospectai.services.cv_extraction import extract_suggestions, find_skills
 from tests.conftest import FICTIONAL_CV_TEXT
 
 
@@ -58,3 +62,27 @@ def test_one_huge_line_is_handled_quickly() -> None:
     assert time.perf_counter() - started < 2
     assert {s.text for s in suggestions} >= {"Python", "React"}
     assert all(len(s.source_line) <= 160 for s in suggestions)
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Réduit les coûts et réalisé un réseau",
+        "Rôle principal",
+        "Goût du travail bien fait",
+        "Livraison prévue en juin",
+        "RÉALISÉ EN ÉQUIPE",
+        "Rückmeldungen ausgewertet",
+    ],
+)
+def test_accented_words_are_not_read_as_skills(text: str, form: str) -> None:
+    text = unicodedata.normalize(form, text)
+    assert find_skills(text) == []
+    assert [s for s in extract_suggestions(text) if s.kind == "skill"] == []
+
+
+def test_skills_next_to_accented_words_are_still_found() -> None:
+    assert find_skills("Développé en R, Go et Vue.js") == ["R", "Go", "Vue.js"]
+    assert find_skills("Prévisions réalisées avec R") == ["R"]
+    assert find_skills("Java-Entwicklung für Büros") == ["Java"]

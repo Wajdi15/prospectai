@@ -12,6 +12,7 @@ report shows those rules working.
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import timedelta
 from typing import Any
 
@@ -19,22 +20,45 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ResearchAgent, ResearchMode, SuppressionKind
+from prospectai.db.enums import (
+    FactKind,
+    FactSource,
+    FactStatus,
+    ResearchAgent,
+    ResearchMode,
+    ResumeLanguage,
+    ResumeStatus,
+    SnapshotMethod,
+    SuppressionKind,
+)
 from prospectai.db.models import (
     Contact,
     ContactChannel,
     Draft,
     Evidence,
+    FactEntry,
+    FactStatement,
     Opportunity,
     Organization,
+    PostingSnapshot,
     Prospect,
     ResearchRun,
+    Resume,
     SuppressionEntry,
 )
 from prospectai.paths import AppPaths
 from prospectai.services.exchange_files import delete_run_files, write_atomic
+from prospectai.services.normalize import sha256_text
+from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_import import FolderImport, import_result_file
 from prospectai.services.research_tasks import RunRequest, create_run
+from prospectai.services.resume.template import (
+    STARTER_SNIPPET,
+    delete_template,
+    is_demo_template,
+    store_template,
+    template_info,
+)
 
 # A personal webmail address, built at runtime: the demo shows that these are rejected.
 PERSONAL_MAILBOX = "hiring.manager.demo@" + "mail.com"
@@ -347,6 +371,166 @@ DEMO_SETS = (
 )
 
 
+DEMO_TEMPLATE = (
+    "\\documentclass{article}\n"
+    + STARTER_SNIPPET
+    + "\\begin{document}\n"
+    + "".join(
+        f"% prospectai:begin {block}\n% prospectai:end {block}\n"
+        for block in ("summary", "experience", "projects", "skills", "education")
+    )
+    + "\\end{document}\n"
+)
+DEMO_POSTING = (
+    "Backend Engineer (Python, FastAPI) at Northwind Example GmbH. You will build "
+    "shipment-tracking APIs with Python, FastAPI and PostgreSQL. Requirements: experience with "
+    "Python and FastAPI services. Knowledge of PostgreSQL is a plus."
+)
+
+
+def _demo_facts(session: Session, profile_id: int) -> tuple[list[FactEntry], list[FactStatement]]:
+    specs = (
+        (
+            FactKind.JOB,
+            "Backend Developer",
+            "Sample Works Ltd",
+            "2021 - 2024",
+            ["Python", "FastAPI"],
+            ["Built a shipment-tracking API with Python and FastAPI for Sample Works."],
+        ),
+        (
+            FactKind.PROJECT,
+            "Parcel Tracker",
+            "Personal project",
+            "2024",
+            ["Python", "PostgreSQL"],
+            ["Wrote a small parcel-tracking service backed by PostgreSQL."],
+        ),
+        (
+            FactKind.EDUCATION,
+            "BSc Computer Science",
+            "Example University",
+            "2017 - 2020",
+            [],
+            ["Completed a bachelor's degree in computer science."],
+        ),
+    )
+    entries: list[FactEntry] = []
+    statements: list[FactStatement] = []
+    for order, (kind, title, org, dates, techs, texts) in enumerate(specs):
+        entry = FactEntry(
+            profile_id=profile_id,
+            kind=kind,
+            title=title,
+            organization=org,
+            dates_text=dates,
+            technologies=techs,
+            source=FactSource.MANUAL,
+            status=FactStatus.APPROVED,
+            sort_order=order,
+            key=f"{kind.value}|{title.lower()}|{org.lower()}",
+            is_demo=True,
+        )
+        session.add(entry)
+        session.flush()
+        entries.append(entry)
+        for number, text in enumerate(texts):
+            statement = FactStatement(
+                entry_id=entry.id,
+                text=text,
+                technologies=techs,
+                source=FactSource.MANUAL,
+                status=FactStatus.APPROVED,
+                sort_order=number,
+                key=text.lower(),
+                is_demo=True,
+            )
+            session.add(statement)
+            session.flush()
+            statements.append(statement)
+    return entries, statements
+
+
+def _load_demo_resume(session: Session, paths: AppPaths) -> None:
+    """A fictional template, facts for Alex Example and one draft résumé."""
+    if template_info(paths) is None:
+        store_template(paths, [("demo-resume.tex", DEMO_TEMPLATE.encode("utf-8"))], demo=True)
+    profile = ProfileService(session).get()
+    prospect = session.scalars(
+        sa.select(Prospect)
+        .join(Opportunity, Prospect.opportunity_id == Opportunity.id)
+        .where(Prospect.is_demo.is_(True), Opportunity.title.like("Backend Engineer (Python%"))
+    ).first()
+    if profile is None or prospect is None or prospect.opportunity_id is None:
+        return
+    already = session.scalar(sa.select(Resume.id).where(Resume.is_demo.is_(True)).limit(1))
+    if already is not None:
+        return
+    entries, statements = _demo_facts(session, profile.id)
+    snapshot = PostingSnapshot(
+        opportunity_id=prospect.opportunity_id,
+        method=SnapshotMethod.STORED,
+        text=DEMO_POSTING,
+        sha256=sha256_text(DEMO_POSTING),
+        fetched_at=utcnow(),
+        language=ResumeLanguage.EN,
+        is_demo=True,
+    )
+    session.add(snapshot)
+    session.flush()
+    job, project, school = entries
+    bullet_job, bullet_project, _ = statements
+    content = {
+        "summary": {
+            "text": "Backend developer building Python and FastAPI services.",
+            "statement_ids": [bullet_job.id],
+            "origin": "user",
+        },
+        "entries": [
+            {
+                "entry_id": job.id,
+                "bullets": [
+                    {"text": bullet_job.text, "statement_ids": [bullet_job.id], "origin": "user"}
+                ],
+            },
+            {
+                "entry_id": project.id,
+                "bullets": [
+                    {
+                        "text": bullet_project.text,
+                        "statement_ids": [bullet_project.id],
+                        "origin": "user",
+                    }
+                ],
+            },
+        ],
+        "skills": ["Python", "FastAPI", "PostgreSQL"],
+        "coverage": [],
+    }
+    session.add(
+        Resume(
+            prospect_id=prospect.id,
+            snapshot_id=snapshot.id,
+            version=1,
+            language=ResumeLanguage.EN,
+            status=ResumeStatus.DRAFT,
+            selection={
+                "entry_ids": [job.id, project.id, school.id],
+                "statement_ids": [s.id for s in statements],
+            },
+            requirements=[
+                {"kind": "required", "text": "Experience with Python and FastAPI services"},
+                {"kind": "preferred", "text": "Knowledge of PostgreSQL"},
+            ],
+            content=content,
+            content_version=1,
+            flags=[],
+            is_demo=True,
+        )
+    )
+    session.commit()
+
+
 def load_demo(session: Session, paths: AppPaths) -> list[FolderImport]:
     outcomes = []
     for agent, items_factory in DEMO_SETS:
@@ -363,6 +547,7 @@ def load_demo(session: Session, paths: AppPaths) -> list[FolderImport]:
         target = paths.results_dir / f"{run.task_uuid}.json"
         write_atomic(target, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
         outcomes.append(import_result_file(session, paths, target))
+    _load_demo_resume(session, paths)
     return outcomes
 
 
@@ -372,6 +557,7 @@ def remove_demo(session: Session, paths: AppPaths) -> int:
         sa.select(ResearchRun.task_uuid).where(ResearchRun.is_demo.is_(True))
     ).all()
     removed = 0
+    resume_ids = session.scalars(sa.select(Resume.id).where(Resume.is_demo.is_(True))).all()
     # Do-not-contact entries that point at demo organizations or people.
     for kind, model in (
         (SuppressionKind.ORGANIZATION, Organization),
@@ -385,9 +571,25 @@ def remove_demo(session: Session, paths: AppPaths) -> int:
                     SuppressionEntry.value_normalized.in_(demo_ids),
                 )
             ).rowcount
-    for model in (Draft, Evidence, Prospect, ContactChannel, Contact, Opportunity, Organization):
+    for model in (
+        Resume,
+        PostingSnapshot,
+        FactStatement,
+        FactEntry,
+        Draft,
+        Evidence,
+        Prospect,
+        ContactChannel,
+        Contact,
+        Opportunity,
+        Organization,
+    ):
         removed += session.execute(sa.delete(model).where(model.is_demo.is_(True))).rowcount
     removed += session.execute(sa.delete(ResearchRun).where(ResearchRun.is_demo.is_(True))).rowcount
     session.commit()
     delete_run_files(paths, filter(None, task_ids))
+    for resume_id in resume_ids:
+        shutil.rmtree(paths.resume_output_dir / str(resume_id), ignore_errors=True)
+    if is_demo_template(paths):
+        delete_template(paths)
     return removed

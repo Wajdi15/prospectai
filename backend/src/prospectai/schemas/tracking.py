@@ -16,6 +16,7 @@ class ActivityIn(BaseModel):
     kind: ActivityKind
     description: Annotated[str, StringConstraints(max_length=2000)] | None = None
     occurred_at: AwareDatetime | None = None
+    resume_id: int | None = None
 
 
 class FollowUpIn(BaseModel):

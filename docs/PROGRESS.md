@@ -1,7 +1,7 @@
 # Progress checklist
 
 A box is ticked only when its acceptance criterion has been checked by a test or
-a command, and the evidence is listed. Phases 6 and 7 are described in
+a command, and the evidence is listed. Phases 7 and 8 are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Phase 1: Foundation (complete, 2026-12-15)
@@ -26,7 +26,7 @@ a command, and the evidence is listed. Phases 6 and 7 are described in
 ### Not verified in Phase 1
 
 * `scripts/setup.sh` and `start.sh` have not been run on macOS or Linux yet. CI covers the
-  backend on all three OSes, and full install tests are Phase 6.
+  backend on all three OSes, and full install tests are Phase 7.
 * gitleaks was not run locally (not installed on the development machine). It runs in CI
   and in pre-commit.
 * Keyring storage was tested with an in-memory store, not the real OS keychain.
@@ -42,7 +42,7 @@ a command, and the evidence is listed. Phases 6 and 7 are described in
 | 2.5 | Transactional JSON import | File-level errors import nothing and keep the run open. Invalid items are rejected with a reason; valid ones are kept. An unexpected error rolls back the whole file. A chat reply with a code block is accepted. | `tests/test_research_import.py` | [x] |
 | 2.6 | Source evidence and deduplication | Every imported opportunity, organization, contact and contact channel has evidence with a source URL. Re-importing the same posting, under another URL format or another URL with the same fingerprint, creates no new records and counts a duplicate. A channel recorded for another owner is not re-linked. | `tests/test_research_import.py` | [x] |
 | 2.7 | Results folder import and watcher | Valid files are imported and moved to `archive/imported`; broken or unknown files to `archive/failed`. The watcher is off by default and waits until a file stops changing. | `tests/test_results_folder.py` | [x] |
-| 2.8 | Claude Code runner | WebSearch and WebFetch only, `dontAsk`, turn limit, timeout, one run at a time, daily cap, empty temporary folder, prompt on stdin, billing variables removed, refuses non-subscription logins, never runs a `.cmd` wrapper. | `tests/test_claude_runner.py` (fake process); real run, see below | [x] |
+| 2.8 | Claude Code runner | WebSearch and WebFetch only, `dontAsk`, turn limit, timeout, one run at a time, daily cap, empty temporary folder, prompt on stdin, billing variables removed, refuses non-subscription logins, never runs a `.cmd` wrapper. A run left running when the app closed is failed at the next start, so it can be started again. | `tests/test_claude_runner.py` (fake process); real run, see below | [x] |
 | 2.9 | Research and prospect API | Runs, prompts, paste import, folder import, Claude Code start and cancel, settings, summary, prospect list and details with evidence. | `tests/test_research_*.py`, `tests/test_demo_and_prospects.py` | [x] |
 | 2.10 | Frontend | Research, run, Prospects and Prospect detail pages; research settings; dashboard counts. External links only for http(s). | `npm test` (13 tests), `npm run build`, manual browser run | [x] |
 | 2.11 | Synthetic demo | One run per hunter with fictional data on reserved domains, including items that are rejected or deduplicated on purpose. Everything is labeled demo and removable. Nothing is written inside the repository. | `tests/test_demo_and_prospects.py`, `tests/test_private_files.py`, manual browser run | [x] |
@@ -134,7 +134,7 @@ Backend: 354 tests pass, ruff clean. Frontend: 26 tests pass, build succeeds.
 ### Not verified in Phase 4
 
 * Scores were checked against the demo data and the tests. How useful they are on real
-  results will only show in the Phase 7 benchmark.
+  results will only show in the Phase 8 benchmark.
 * Performance with many thousands of prospects was not measured. Rescoring runs in the
   request; a large database may make profile saves slow.
 * Exports were opened in a CSV reader in tests, not in Excel, LibreOffice or Numbers.
@@ -173,6 +173,78 @@ Backend: 383 tests pass, ruff clean. Frontend: 33 tests pass, build succeeds.
 * `.eml` files were checked by parsing them, not by opening them in Outlook, Thunderbird or
   Apple Mail.
 * Optional mailbox integrations (creating drafts in Gmail or Outlook) are not built.
+
+## Phase 6: Tailored résumés (complete, 2026-12-22)
+
+| # | Task | Acceptance criterion | Evidence | Status |
+|---|---|---|---|---|
+| 6.1 | Fact bank | Facts can be imported from the CV, GitHub and pasted text, approved, edited and deleted. Entries and statements keep their source, excerpt and status; only approved statements of approved entries are usable; approving one approves nothing else; statements are limited to 500 characters; duplicates are refused; a re-import never duplicates a fact, never changes an approved or edited fact and does not suggest a rejected fact again; importer data is sanitized. Manual entries are approved at once. Approved facts can be edited, rejected or deleted (with a confirmation); rejected facts are listed under "Show rejected" and can be restored, and adding a rejected fact again by hand is refused with a pointer to it. Demo facts are marked and kept apart from real ones. | `tests/test_facts.py`, `tests/test_facts_api.py`, `tests/test_fact_imports.py`, `Phase6.test.tsx` | [x] |
+| 6.2 | CV, GitHub and portfolio imports | The CV is split in English, French and German. Lines with an email address, a phone number (international or national), a LinkedIn address or a `mailto:` link are dropped from the CV, the portfolio text and GitHub descriptions and READMEs. GitHub is read only on `api.github.com`, without a token; usernames are validated, forks and archived repositories are marked, the README is capped, and the import stops at `X-RateLimit-Remaining: 0` with the reset time and keeps what was imported. The portfolio text is limited to 50 KB, its URL is recorded and never fetched. | `tests/test_fact_imports.py`, `tests/test_facts_api.py` | [x] |
+| 6.3 | Template | One `.tex` with optional `.cls`, `.sty` and images, with size, count and name limits and magic-byte checks; a refused upload keeps the old template; markers, defined commands and images are checked with line numbers; the starter snippet passes the check. | `tests/test_resume_template.py`, `tests/test_resume_api.py` | [x] |
+| 6.4 | Rendering | Special characters are escaped, `\input` and `\write18` text is inert, control characters are removed, URLs must be http(s), entry fields come from the facts, and text outside the markers and its line endings are kept. | `tests/test_resume_latex.py` | [x] |
+| 6.5 | Build | TeX Live and MiKTeX flags (no shell escape, no installer), restricted file access, no standard input, a 60-second limit, at most two runs, page counting, the temporary folder removed, the `.tex` and log kept on failure, a ZIP of the sources, and a real compile with accents (skipped when no engine is installed). | `tests/test_resume_build.py` | [x] |
+| 6.6 | Posting re-check, requirements and selection | A deadline in the past refuses the résumé, and so does an HTTP 404 or 410 for the posting (also after a redirect); a page that cannot be read for another reason falls back to the stored text and needs confirmation; demo postings are never fetched; an unchanged hash reuses the copy and a changed one makes a new copy; robots.txt is honoured. Requirements, language and fact selection are local and deterministic; only statements that match a requirement are pre-selected, plus education entries. | `tests/test_resume_postings.py`, `tests/test_resume_requirements.py`, `tests/test_resume_selection.py` | [x] |
+| 6.7 | Résumé Writer task and result checks | The task has only the selected approved facts of the résumé's kind (demo or real), task-local ids and no personal details; entries of kind `other` are left out; a selected fact with an email address or phone number stops the run. A result whose facts or entries changed after the run started fails the run, and education entries the result left out are kept without bullets. Results are rejected for another task, unknown or foreign facts, uncited text, numbers and technologies not in the cited facts, unapproved skills, contact details, links (including bare domains), national and international phone numbers, placeholders, backslashes, hidden characters, mixed-script words and broken limits. Valid results in English, French and German pass. Claude Code runs the writer with no tools and at most three turns. | `tests/test_resume_writer.py`, `tests/test_resume_checks.py` | [x] |
+| 6.8 | Résumé lifecycle and API | `draft`, `approved`, `prepared` and `discarded`; editing returns to `draft`; a stale or failed result never overwrites edits; edits are validated against approved facts and a saved selection drops facts that are no longer approved; user-edited numbers, technologies and skills (also in the summary) are flagged; facts that were removed or rejected are flagged. Approval needs content, a confirmed posting and no open writer or reviewer run; approve and build re-check the content against the facts as they are now and refuse stale citations, Claude text the facts no longer back, unapproved entries and entries the template cannot show. A build over the page limit, with a template problem or a failed compile stays `approved` and shows the redacted engine log; without an engine the `.tex` is exported; a résumé edited during a build is never marked prepared. The `.tex` and ZIP download whenever a `.tex` was written, the PDF only while prepared; downloads need the header and are not cached. French and German résumés go from result to prepared with escaped `.tex`. | `tests/test_resumes.py`, `tests/test_resume_api.py`, `tests/test_resume_guards.py`, `tests/test_resume_checks.py` | [x] |
+| 6.9 | Review run | The task has only the summary (`S1`), the bullets and their cited facts; an `unsupported` verdict blocks approval and building and `overstated` does not; an unsupported verdict that arrives after approval returns the résumé to `draft`; invalid, stale or incomplete results fail the run; any edit clears the review. | `tests/test_resume_review.py`, `tests/test_resume_guards.py` | [x] |
+| 6.10 | Tracking, demo and deletion | A first preparation adds one timeline entry. "Application sent" can record the résumé version, only for the prospect's own, non-discarded résumés, and the timeline names it ("Résumé version N"). The demo adds fictional facts, a draft résumé and a template and removes them again; a template the user stored is kept. Deleting the profile removes the résumé folder. | `tests/test_tracking.py`, `tests/test_demo_and_prospects.py`, `tests/test_resume_template.py` | [x] |
+| 6.11 | Migration | The four tables, `activities.resume_id` and the new enum values upgrade and downgrade cleanly, and every CHECK constraint matches the models. Table rebuilds run with foreign keys off and a foreign-key check afterwards, so links to research runs are kept. | `tests/test_migrations.py` | [x] |
+| 6.12 | Frontend | Facts page with imports, approval, editing, deleting and restoring, résumé settings with the check and snippet, the Résumés list and editor (coverage, summary and bullets with their facts, edit and stale-fact flags, review gating, entry removal, education entries in the selection, build log and downloads), "Tailor résumé" on the prospect page, résumé runs on the run page, and the résumé choice on "Application sent". | `npm test` (`Phase6.test.tsx`, 59 tests in total), `npm run build` | [x] |
+| 6.13 | Docs | [RESUME.md](RESUME.md); PRIVACY, ARCHITECTURE, DATABASE, SOURCES, ROADMAP and README updated. | Files present; `python scripts/privacy_audit.py` | [x] |
+
+Backend: 669 tests pass, ruff clean. Frontend: 59 tests pass, build succeeds.
+
+### Manual run (2026-12-22)
+
+A fictional profile ("Alex Example") in a scratch data folder, the demo data, a pasted CV and
+portfolio text, MiKTeX `pdflatex` as the engine and the demo template. A résumé was started
+on the demo job, written through a manual run, approved, built (1 page, within the limit of
+1) and logged on "Application sent" with the résumé chosen. A first result with an invented
+number was rejected and failed its run; a valid one was imported. Removing the demo removed
+its facts, résumés, outputs and template, and kept the facts imported from the CV and
+portfolio text. The scratch folder was deleted afterwards.
+
+### Not verified in Phase 6
+
+* No real Claude session wrote or reviewed a résumé: the writer and reviewer were tested with
+  fixed results and a fake CLI, and the manual run used a hand-made result.
+* The posting re-check read the page in tests with a fake web only. In the manual run the
+  demo posting could not be read and the stored text was used, as designed.
+* The GitHub import was tested against a fake server only. The real allowance depends on your
+  network and was not measured.
+* Builds were compiled with `pdflatex` from MiKTeX on Windows. The TeX Live flags were tested
+  with a fake engine, and `xelatex` and `lualatex` were never compiled.
+* Real templates are different from the demo template. The check catches missing commands
+  and markers, but a layout that overflows the page limit is only seen when you build.
+* Tailored résumés were not compared with hand-written ones. Their quality depends on your
+  facts and on Claude.
+
+Known limits:
+
+* CV lines in the form "Title, Organization" are not split: the whole line becomes the title.
+* The result checks reject some valid text: "ASP.NET/MVC", "Socket.IO/…", "K8s" when the fact
+  says "Kubernetes", "5µs", "p<200ms", and the French word "vue" (read as Vue.js).
+* Characters that the engine cannot typeset (for example some symbols with `pdflatex`) make
+  the build fail; the build log shows where.
+
+### Final review of Phase 6 (2026-12-22)
+
+A whole-branch review found the problems below. Each was fixed with a regression test.
+
+| Finding | Fix | Check |
+|---|---|---|
+| Migrations that rebuild a table cleared links to research runs | Rebuilds run with foreign keys off, then a foreign-key check | `test_migrations.py` |
+| Demo facts could reach a real résumé | Selection, writer and review tasks use only facts of the résumé's kind | `test_resume_guards.py` |
+| Facts changed after writing were not checked again | Writer import, approve and build re-check the facts; stale citations are flagged | `test_resume_guards.py`, `test_resume_checks.py` |
+| Approval while a run was open; a late unsupported verdict was ignored | Approve and build wait for open runs; an unsupported verdict returns the résumé to draft | `test_resume_guards.py` |
+| An edit during a build could be marked prepared | The result is stored only if the résumé is unchanged | `test_resume_guards.py` |
+| Degrees were dropped when Claude left them out | Education entries are kept and rendered | `test_resume_guards.py` |
+| Contact details in portfolio or README facts could reach Claude | Contact lines are dropped on import; tasks refuse facts with contact details | `test_fact_imports.py`, `test_resume_guards.py` |
+| The summary was not reviewed or editable | Reviewed as `S1`, editable and removable | `test_resume_review.py`, `Phase6.test.tsx` |
+| A failed build hid its log and the `.tex` | Build log shown; `.tex` and ZIP offered whenever written | `test_resume_guards.py`, `Phase6.test.tsx` |
+| Approved facts could not be edited or deleted; rejected facts were lost | Edit, reject, delete and restore on the Facts page | `test_facts_api.py`, `Phase6.test.tsx` |
+| Résumés were written for postings that are gone | HTTP 404 or 410 refuses the résumé | `test_resume_postings.py`, `test_resume_api.py` |
+| A run left running when the app closed blocked approval for good | Such runs are failed at the next start, and one without a process can be cancelled | `test_claude_runner.py`, `test_resume_guards.py` |
 
 ## Security review before the first public release (2026-12-16)
 

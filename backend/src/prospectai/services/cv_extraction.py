@@ -159,7 +159,10 @@ _EDUCATION = re.compile(
 )
 _CERTIFICATION = re.compile(r"\b(Certified|Certification|Certificate)\b", re.IGNORECASE)
 _LANGUAGE_CONTEXT = re.compile(r"\blanguages?\b|\bnative\b|\bfluent\b|\bC1\b|\bB2\b", re.I)
-_BOUNDARY = r"(?<![A-Za-z0-9+#.]){}(?![A-Za-z0-9+#])"
+# Letters and digits a name may not touch. Accented Latin letters and combining accents count,
+# so "Réduit" is not R, "Goût" is not Go and "prévue" is not Vue.js.
+_WORD = r"A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff\u0300-\u036f"
+_BOUNDARY = rf"(?<![{_WORD}+#.]){{}}(?![{_WORD}+#])"
 
 
 @dataclass(frozen=True)
@@ -185,6 +188,21 @@ _LANGUAGE_PATTERNS = [(lang, re.compile(_BOUNDARY.format(lang))) for lang in LAN
 def _snippet(line: str) -> str:
     # Cut before redacting: the redaction patterns are slow on very long lines.
     return redact(" ".join(line[:400].split()))[:160]
+
+
+def find_skills(text: str) -> list[str]:
+    """Canonical skill names found in the text, in order of first appearance."""
+    found: list[tuple[int, str]] = []
+    for canonical, pattern in _SKILL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            found.append((match.start(), canonical))
+    found.sort()
+    result: list[str] = []
+    for _, canonical in found:
+        if canonical not in result:
+            result.append(canonical)
+    return result
 
 
 def extract_suggestions(text: str) -> list[Suggestion]:

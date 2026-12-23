@@ -217,6 +217,7 @@ export interface ResearchRun {
   finished_at: string | null;
   import_report: ItemReport[] | null;
   draft_id: number | null;
+  resume_id: number | null;
 }
 
 export interface RunCreate {
@@ -360,6 +361,9 @@ export interface Activity {
   kind: string;
   description: string | null;
   occurred_at: string;
+  /** The résumé recorded with the entry, if any. */
+  resume_id: number | null;
+  resume_version: number | null;
 }
 
 export interface ProspectDetail extends ProspectRow {
@@ -513,7 +517,8 @@ export type ActivityKind =
   | "message_sent_manually"
   | "reply_received"
   | "interview"
-  | "follow_up_due";
+  | "follow_up_due"
+  | "resume_prepared";
 
 export interface ChannelEligibility {
   channel_id: number;
@@ -690,6 +695,156 @@ export async function download(path: string, method: "GET" | "POST" = "GET"): Pr
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return name;
+}
+
+export type FactKind = "job" | "project" | "education" | "certification" | "other";
+export type FactSource = "cv" | "github" | "portfolio" | "manual";
+export type FactStatus = "suggested" | "approved" | "rejected";
+
+export interface FactStatement {
+  id: number;
+  entry_id: number;
+  text: string;
+  technologies: string[];
+  source: FactSource;
+  source_ref: string | null;
+  source_excerpt: string | null;
+  status: FactStatus;
+  edited: boolean;
+  sort_order: number;
+  is_demo: boolean;
+}
+
+export interface FactEntry {
+  id: number;
+  kind: FactKind;
+  title: string;
+  organization: string | null;
+  location: string | null;
+  dates_text: string | null;
+  url: string | null;
+  technologies: string[];
+  source: FactSource;
+  source_ref: string | null;
+  status: FactStatus;
+  edited: boolean;
+  sort_order: number;
+  is_demo: boolean;
+  statements: FactStatement[];
+}
+
+export interface EntryInput {
+  kind?: FactKind;
+  title?: string;
+  organization?: string | null;
+  location?: string | null;
+  dates_text?: string | null;
+  url?: string | null;
+  technologies?: string[];
+}
+
+export interface FactImportResult {
+  entries_added: number;
+  statements_added: number;
+  skipped: number;
+  stopped_at_limit: boolean;
+  reset_at: string | null;
+}
+
+export interface GithubRepo {
+  name: string;
+  description: string | null;
+  url: string;
+  language: string | null;
+  fork: boolean;
+  archived: boolean;
+  pushed_at: string;
+}
+
+export interface ResumeTemplateInfo {
+  files: string[];
+  main: string;
+  uploaded_at: string;
+}
+
+export interface ResumeTemplateCheck {
+  ok: boolean;
+  blocks: string[];
+  problems: { line: number | null; message: string }[];
+}
+
+export type ResumeEngine = "pdflatex" | "xelatex" | "lualatex";
+
+export interface ResumeSettings {
+  engine: ResumeEngine;
+  engine_path: string | null;
+  engine_found: boolean;
+  page_limit: number;
+  section_titles: Record<string, Record<string, string>>;
+}
+
+export type ResumeSettingsInput = Omit<ResumeSettings, "engine_found">;
+
+export type ResumeLanguage = "en" | "fr" | "de";
+export type ResumeStatus = "draft" | "approved" | "prepared" | "discarded";
+export type ResumeOrigin = "claude" | "user";
+
+export interface ResumeBullet {
+  text: string;
+  statement_ids: number[];
+  origin: ResumeOrigin;
+}
+
+export interface ResumeContent {
+  summary: { text: string; statement_ids: number[]; origin: ResumeOrigin } | null;
+  entries: { entry_id: number; bullets: ResumeBullet[] }[];
+  skills: string[];
+  coverage: { requirement_id: number | string; statement_ids: number[]; status: "covered" | "partial" | "gap" }[];
+}
+
+/** entry_id and bullet_index are null for the summary; bullet_index is null for a whole entry. */
+export type ResumeFlag =
+  | { entry_id: number | null; bullet_index: number | null; kind: "number" | "technology"; value: string }
+  | { entry_id: number | null; bullet_index: number | null; kind: "stale_fact"; value: number }
+  | { kind: "skill"; value: string }
+  | { kind: "build"; message: string; log?: string };
+
+/** entry_id and bullet_index are null for the summary's verdict. */
+export interface ResumeVerdict {
+  entry_id: number | null;
+  bullet_index: number | null;
+  verdict: "supported" | "overstated" | "unsupported";
+  reason: string;
+}
+
+export interface Resume {
+  id: number;
+  prospect_id: number;
+  title: string;
+  organization: string | null;
+  version: number;
+  language: ResumeLanguage;
+  status: ResumeStatus;
+  snapshot: { method: string; fetched_at: string; needs_confirmation: boolean } | null;
+  requirements: { kind: string; text: string }[];
+  selection: { entry_ids: number[]; statement_ids: number[] };
+  content: ResumeContent | null;
+  flags: ResumeFlag[];
+  review: { content_version: number; verdicts: ResumeVerdict[] } | null;
+  writer_run_id: number | null;
+  reviewer_run_id: number | null;
+  /** Files of the last build: the .tex is kept when a build fails; the PDF only while prepared. */
+  outputs: { tex: boolean; pdf: boolean };
+  pdf_pages: number | null;
+  prepared_at: string | null;
+  is_demo: boolean;
+}
+
+export interface ResumeUpdate {
+  language?: ResumeLanguage;
+  selection?: { entry_ids: number[]; statement_ids: number[] };
+  content?: ResumeContent;
+  confirm_open?: boolean;
 }
 
 export class ApiError extends Error {
@@ -899,10 +1054,77 @@ export const api = {
     request<TrackerRow[]>(`/api/tracker${queryString(query)}`),
   addActivity: (
     prospectId: number,
-    data: { kind: ActivityKind; description?: string | null; occurred_at?: string | null },
+    data: {
+      kind: ActivityKind;
+      description?: string | null;
+      occurred_at?: string | null;
+      resume_id?: number | null;
+    },
   ) => request<Activity>(`/api/prospects/${prospectId}/activities`, json("POST", data)),
   setFollowUp: (prospectId: number, followUpAt: string | null) =>
     request<void>(`/api/prospects/${prospectId}/follow-up`, json("PUT", { follow_up_at: followUpAt })),
   analytics: (includeDemo = false) =>
     request<Analytics>(`/api/analytics${queryString({ include_demo: includeDemo || "" })}`),
+
+  facts: () => request<FactEntry[]>("/api/facts"),
+  addEntry: (data: EntryInput & { kind: FactKind; title: string }) =>
+    request<FactEntry>("/api/facts/entries", json("POST", data)),
+  updateEntry: (id: number, data: EntryInput) =>
+    request<FactEntry>(`/api/facts/entries/${id}`, json("PATCH", data)),
+  deleteEntry: (id: number) => request<void>(`/api/facts/entries/${id}`, { method: "DELETE" }),
+  addStatement: (entryId: number, text: string) =>
+    request<FactStatement>(`/api/facts/entries/${entryId}/statements`, json("POST", { text })),
+  updateStatement: (id: number, text: string, technologies?: string[]) =>
+    request<FactStatement>(
+      `/api/facts/statements/${id}`,
+      json("PATCH", technologies ? { text, technologies } : { text }),
+    ),
+  deleteStatement: (id: number) =>
+    request<void>(`/api/facts/statements/${id}`, { method: "DELETE" }),
+  setFactStatus: (kind: "entries" | "statements", id: number, status: "approved" | "rejected") =>
+    request<FactEntry | FactStatement>(
+      `/api/facts/${kind}/${id}/${status === "approved" ? "approve" : "reject"}`,
+      { method: "POST" },
+    ),
+  importCvFacts: () => request<FactImportResult>("/api/facts/import/cv", { method: "POST" }),
+  listGithubRepos: (username: string) =>
+    request<{ repos: GithubRepo[]; allowance: { remaining: number | null; reset_at: string | null } }>(
+      "/api/facts/import/github/list",
+      json("POST", { username }),
+    ),
+  importGithub: (username: string, repos: string[]) =>
+    request<FactImportResult>("/api/facts/import/github", json("POST", { username, repos })),
+  importPortfolio: (url: string, text: string) =>
+    request<FactImportResult>("/api/facts/import/portfolio", json("POST", { url, text })),
+
+  resumeTemplate: () => request<ResumeTemplateInfo | null>("/api/resume/template"),
+  uploadResumeTemplate: (files: File[]) => {
+    const form = new FormData();
+    files.forEach((file) => form.append("files", file));
+    return request<{ template: ResumeTemplateInfo; check: ResumeTemplateCheck }>(
+      "/api/resume/template",
+      { method: "PUT", body: form },
+    );
+  },
+  deleteResumeTemplate: () => request<void>("/api/resume/template", { method: "DELETE" }),
+  checkResumeTemplate: () => request<ResumeTemplateCheck>("/api/resume/template/check"),
+  resumeSnippet: () => request<{ snippet: string }>("/api/resume/template/snippet"),
+  resumeSettings: () => request<ResumeSettings>("/api/resume/settings"),
+  saveResumeSettings: (data: ResumeSettingsInput) =>
+    request<ResumeSettings>("/api/resume/settings", json("PUT", data)),
+
+  startResume: (prospectId: number) =>
+    request<Resume>(`/api/prospects/${prospectId}/resumes`, { method: "POST" }),
+  resumes: (query: { prospect_id?: number; status?: ResumeStatus | "" } = {}) =>
+    request<Resume[]>(`/api/resumes${queryString(query)}`),
+  resume: (id: number) => request<Resume>(`/api/resumes/${id}`),
+  updateResume: (id: number, data: ResumeUpdate) =>
+    request<Resume>(`/api/resumes/${id}`, json("PATCH", data)),
+  writeResume: (id: number, mode: ClaudeMode) =>
+    request<{ run_id: number }>(`/api/resumes/${id}/write`, json("POST", { mode })),
+  reviewResume: (id: number, mode: ClaudeMode) =>
+    request<{ run_id: number }>(`/api/resumes/${id}/review`, json("POST", { mode })),
+  approveResume: (id: number) => request<Resume>(`/api/resumes/${id}/approve`, { method: "POST" }),
+  buildResume: (id: number) => request<Resume>(`/api/resumes/${id}/build`, { method: "POST" }),
+  discardResume: (id: number) => request<Resume>(`/api/resumes/${id}/discard`, { method: "POST" }),
 };

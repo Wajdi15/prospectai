@@ -42,7 +42,7 @@ backend and frontend, onboarding and local profile management.
 * Evidence inspection, research history, CSV and JSON export, full profile editing.
 * Screenshots made with synthetic data.
 
-## Phase 5: Outreach ✅ (current)
+## Phase 5: Outreach ✅
 
 * A contact check for every published channel, separate from the score: channel type,
   do-not-contact list, no second message, client cooldown, and configurable country rules
@@ -54,12 +54,28 @@ backend and frontend, onboarding and local profile management.
   built: copying and `.eml` files cover the workflow without giving ProspectAI mail
   access.
 
-## Phase 6: Production readiness
+## Phase 6: Tailored résumés ✅ (current)
+
+* A fact bank of jobs, projects, degrees and achievements, imported as suggestions from your
+  CV, your public GitHub repositories (no token, allowance read from the response headers),
+  pasted portfolio text or by hand, and used only once you approve them
+  ([RESUME.md](RESUME.md)).
+* Your own LaTeX template with marked blocks, checked on upload and before every build, and
+  built with your local TeX engine (MiKTeX or TeX Live, shell escape off, page limit 1 to 3).
+  Without an engine you download the `.tex` and the template files.
+* A posting re-check, requirements, language and fact selection computed locally, then a
+  Résumé Writer run in your Claude mode (no tools) whose result is checked locally: every
+  bullet cites facts, and numbers and technologies must come from them.
+* An optional Résumé Reviewer run whose "unsupported" verdicts block approval, an editor
+  with the facts behind each bullet, a timeline entry when a résumé is prepared, and the
+  résumé version recorded on "Application sent". ProspectAI never submits an application.
+
+## Phase 7: Production readiness
 
 Unit, integration and Playwright end-to-end tests, security review (including a per-launch
 API token), documentation pass, and install tests on Windows, macOS and Linux.
 
-## Phase 7: Benchmark and release
+## Phase 8: Benchmark and release
 
 A 14-day measurement of relevance, duplicates, evidence quality and contact availability.
 Claude usage limits observed in practice. Honest results documented, then the public GitHub

@@ -12,6 +12,7 @@ import {
   type EligibilityStatus,
   type ProspectDetail,
   type Requirement,
+  type Resume,
 } from "@/lib/api";
 
 export const ELIGIBILITY_TEXT: Record<EligibilityStatus, string> = {
@@ -56,12 +57,25 @@ const ENTRY_LABELS: Partial<Record<ActivityKind, string>> = {
   interview: "Interview or call",
   note: "Note",
   follow_up_due: "Reminder",
+  resume_prepared: "Résumé prepared",
 };
 
 /** A timeline line: what kind of entry it is, then its details. */
-export function activityText(activity: { kind: string; description: string | null }): string {
+export function activityText(activity: {
+  kind: string;
+  description: string | null;
+  resume_version?: number | null;
+}): string {
   const label = ENTRY_LABELS[activity.kind as ActivityKind];
-  const text = activity.description;
+  const resume =
+    activity.kind === "application_submitted" && activity.resume_version
+      ? `Résumé version ${activity.resume_version}`
+      : null;
+  const text = resume
+    ? activity.description
+      ? `${activity.description} (${resume})`
+      : resume
+    : activity.description;
   if (!label) return text ?? activity.kind.replaceAll("_", " ");
   if (!text) return label;
   // Entries ProspectAI wrote itself already say what happened.
@@ -289,9 +303,21 @@ export function TrackingForm({
   const [text, setText] = useState("");
   const [day, setDay] = useState(todayInput());
   const [followUp, setFollowUp] = useState(isoToInput(detail.follow_up_at));
+  const [resumes, setResumes] = useState<Resume[]>([]);
+  const [resumeId, setResumeId] = useState("");
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
 
   useEffect(() => setFollowUp(isoToInput(detail.follow_up_at)), [detail.follow_up_at]);
+  useEffect(() => {
+    let current = true;
+    api
+      .resumes({ prospect_id: detail.id })
+      .then((rows) => current && setResumes(rows.filter((r) => r.status !== "discarded")))
+      .catch(() => current && setResumes([]));
+    return () => {
+      current = false;
+    };
+  }, [detail.id]);
 
   const run = async (action: () => Promise<unknown>, done: string) => {
     try {
@@ -315,9 +341,15 @@ export function TrackingForm({
                 kind,
                 description: text.trim() || null,
                 occurred_at: day && day !== todayInput() ? dateToIso(day) : null,
+                ...(kind === "application_submitted" && resumeId
+                  ? { resume_id: Number(resumeId) }
+                  : {}),
               }),
             "Added to the timeline.",
-          ).then(() => setText(""));
+          ).then(() => {
+            setText("");
+            setResumeId("");
+          });
         }}
       >
         <p className="font-medium">Record what happened</p>
@@ -344,6 +376,20 @@ export function TrackingForm({
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {kind === "application_submitted" && resumes.length > 0 && (
+          <Select
+            aria-label="Résumé sent"
+            value={resumeId}
+            onChange={(e) => setResumeId(e.target.value)}
+          >
+            <option value="">Résumé sent (optional)</option>
+            {resumes.map((r) => (
+              <option key={r.id} value={r.id}>
+                {`Version ${r.version} (${r.language}, ${r.status})`}
+              </option>
+            ))}
+          </Select>
+        )}
         <Button size="sm" variant="outline" type="submit">
           Add to timeline
         </Button>

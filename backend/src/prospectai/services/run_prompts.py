@@ -1,4 +1,4 @@
-"""The prompt for any Claude run: research tasks and Email Writer draft tasks."""
+"""The prompt for any Claude run: research, Email Writer draft and Résumé Writer tasks."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from prospectai.db.enums import ResearchAgent, ResearchMode
 from prospectai.db.models import ResearchRun
 from prospectai.services.draft_tasks import DraftTaskError, draft_task, render_draft_prompt
 from prospectai.services.research_tasks import TaskError, render_prompt, run_task
+from prospectai.services.resume.review import render_review_prompt, review_task
+from prospectai.services.resume.writer import ResumeError, render_resume_prompt, resume_task
 
 
 class RunPromptError(ValueError):
@@ -26,7 +28,19 @@ def prompt_for_run(run: ResearchRun, mode: ResearchMode) -> RunPrompt:
         if run.agent == ResearchAgent.EMAIL_WRITER:
             task = draft_task(run)
             return RunPrompt(render_draft_prompt(task, mode), task.task_id, task.output.result_file)
+        if run.agent == ResearchAgent.RESUME_WRITER:
+            writing = resume_task(run)
+            return RunPrompt(
+                render_resume_prompt(writing, mode), writing.task_id, writing.output.result_file
+            )
+        if run.agent == ResearchAgent.RESUME_REVIEWER:
+            reviewing = review_task(run)
+            return RunPrompt(
+                render_review_prompt(reviewing, mode),
+                reviewing.task_id,
+                reviewing.output.result_file,
+            )
         research = run_task(run)
-    except (TaskError, DraftTaskError) as exc:
+    except (TaskError, DraftTaskError, ResumeError) as exc:
         raise RunPromptError(str(exc)) from exc
     return RunPrompt(render_prompt(research, mode), research.task_id, research.output.result_file)

@@ -18,11 +18,13 @@ from prospectai.api import (
     drafts,
     evidence,
     exports,
+    facts,
     meta,
     outreach,
     profile,
     prospects,
     research,
+    resumes,
     sources,
     tracking,
 )
@@ -99,6 +101,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info("ProspectAI %s started", __version__)
+        _app.state.claude_runner.fail_interrupted_runs()
         if load_preferences(paths).watch_results:
             _app.state.result_watcher.start()
         yield
@@ -158,6 +161,9 @@ def create_app(
     app.include_router(exports.router)
     app.include_router(outreach.router)
     app.include_router(drafts.router)
+    app.include_router(facts.router)
+    app.include_router(resumes.router)
+    app.include_router(resumes.resumes_router)
     app.include_router(tracking.router)
     app.include_router(sources.router)
 

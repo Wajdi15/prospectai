@@ -31,6 +31,8 @@ no telemetry.
    sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
    scoring · prospect_service · evidence_queries · exports
    outreach_rules · eligibility · suppression · drafts · draft_tasks · tracking
+   resume/: facts · import_cv · import_github · import_portfolio · template · latex · build
+            postings · requirements · selection · writer · checks · resumes · review
         │
         ▼
  Persistence: SQLAlchemy 2 + SQLite + Alembic             backend/src/prospectai/db/
@@ -58,7 +60,7 @@ backend/src/prospectai/
   db/
     base.py           DeclarativeBase, naming convention, timestamp mixin, UTC type
     enums.py          All enumerations (stored as validated strings)
-    models.py         The 13 tables
+    models.py         The 17 tables
     session.py        Engine factory (SQLite pragmas), session dependency
     migrate.py        Programmatic `alembic upgrade head`
   migrations/         Alembic environment and versions
@@ -84,8 +86,10 @@ backend/src/prospectai/
   db/prospectai.sqlite3   SQLite database (WAL mode, foreign keys on)
   cv/                     Uploaded CVs, stored under random names
   campaigns/  drafts/  reports/  backups/  logs/  config/
+  resume/template/        Your LaTeX template files
+  resume/output/<id>/     resume.tex, resume.pdf and build.log of each résumé
   imports/                Files you download in a browser for ProspectAI to read (CORDIS)
-  cache/                  Rebuildable indexes (CORDIS search index)
+  cache/                  Rebuildable indexes (CORDIS search index) and temporary résumé build folders
 <exchange root>/
   tasks/     research task files (<task_id>.json and .prompt.md) written by ProspectAI
   results/   JSON results written by Claude (<task_id>.json)
@@ -118,7 +122,7 @@ and result files, never to the database or the CV.
   `keyring`. They are never written to the database, logs or API responses.
 * Logs pass through a redaction filter (emails, phone numbers, tokens, keys).
 * Known limitation: other programs running as the same OS user can reach the
-  API on localhost. A per-launch token is planned for Phase 6
+  API on localhost. A per-launch token is planned for Phase 7
   ([ROADMAP](ROADMAP.md)).
 
 ## 6. Research engine (Phase 2)
@@ -203,9 +207,10 @@ ProspectAI reads some public sources itself. Sources, limits and decisions are i
 
 ## 8. Data model
 
-See [DATABASE.md](DATABASE.md). The 13 tables are: UserProfile, Campaign,
+See [DATABASE.md](DATABASE.md). The 17 tables are: UserProfile, Campaign,
 Organization, Contact, ContactChannel, Opportunity, Prospect, Evidence,
-ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
+ResearchRun, ProviderUsage, Draft, Activity, SuppressionEntry, FactEntry,
+FactStatement, PostingSnapshot and Resume.
 
 ## 9. Scoring and the dashboard (Phase 4)
 
@@ -237,7 +242,53 @@ ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
   the full detail of each prospect, including evidence. Both need the request header, so a
   plain link from another site cannot download them.
 
-## 10. Decisions
+## 10. Tailored résumés (Phase 6)
+
+The feature is described for users in [RESUME.md](RESUME.md); this section covers the design.
+Its business logic is in `services/resume/`, and its routers are `api/facts.py` and
+`api/resumes.py`.
+
+* **Fact bank** (`facts.py`, `import_cv.py`, `import_github.py`, `import_portfolio.py`).
+  Importers return plain `SuggestedEntry` objects; `add_suggestions` stores them as
+  suggestions and never touches existing facts. Only approved statements of approved entries
+  reach a résumé. GitHub is read through `SafeHttpClient` with `api.github.com` as the only
+  host, no token, and the allowance taken from the response headers.
+* **Template and build** (`template.py`, `latex.py`, `build.py`). The template is stored as
+  uploaded and checked (markers, commands, images, limits). ProspectAI writes only the lines
+  between the markers, using escaped text and the seven `\pa*` commands. The engine runs in a
+  throw-away folder with shell escape off, no standard input, restricted file access, a
+  60-second limit and at most two runs; the PDF is counted with pypdf.
+* **Posting and selection** (`postings.py`, `requirements.py`, `selection.py`). The posting is
+  re-read with the website source's safe client, robots rules and page parser; HTTP 404 or
+  410 refuses the résumé, other failures fall back to a stored copy that needs the user's
+  confirmation, and demo postings are never fetched. Requirements, language and the fact
+  selection (only matching statements, plus education entries, of the résumé's kind: demo or
+  real) are computed locally and deterministically, without a model.
+* **Writer and reviewer** (`writer.py`, `review.py`, `checks.py`). Both are research runs of
+  the agents `resume_writer` and `resume_reviewer`, in the user's Claude mode, with no tools
+  and at most three turns in Claude Code. Claude sees task-local ids (`R1`, `E1`, `F1`, `B1`)
+  and the map to database ids stays in the stored task. A result must pass the schema and the
+  local checks (cited facts exist and belong to the entry, numbers and technologies come from
+  the cited facts, no contact details, links, placeholders, backslashes, hidden characters or
+  mixed-script words) before it is stored; otherwise the run is marked failed with the
+  reasons. The résumé's `content_version` is compared when a result arrives, so a run that
+  started before an edit cannot overwrite it, and a result whose facts changed after the run
+  started fails it. Facts with an email address or phone number never enter a task
+  (`contact.py` also filters the importers).
+* **Lifecycle** (`resumes.py`): `draft`, `approved`, `prepared`, `discarded`. Editing returns
+  a résumé to `draft` and clears its review. Approval needs content, a confirmed posting (if
+  the copy is stored), no open writer or reviewer run and no `unsupported` verdict; approve
+  and build re-check the content against the current facts (`checks.review_content`). A build
+  that cannot finish leaves the résumé `approved` with the reason and log in its flags. The
+  build commits before the engine runs and stores its outcome with a conditional update, so
+  a résumé edited meanwhile is never marked prepared.
+* **Tracking**: the first preparation adds a `resume_prepared` activity, and an "Application
+  sent" entry can name the résumé version (`activities.resume_id`).
+* **Demo**: loading the demo adds fictional facts, a posting copy, one draft résumé and a
+  demo template, but a template you already stored is left alone; removing the demo removes
+  the demo template only if it is the one in place.
+
+## 11. Decisions
 
 | Decision | Reason |
 |---|---|
@@ -252,4 +303,7 @@ ResearchRun, ProviderUsage, Draft, Activity and SuppressionEntry.
 | pypdf for CV text | BSD licence, compatible with MIT distribution (PyMuPDF is AGPL). Its stream limits are lowered for CVs so a crafted PDF cannot expand into gigabytes. |
 | Rule-based scoring, no model | Scores must be explainable and repeatable. The same data always gives the same score, and each point has a stated reason. |
 | CSV export without contact details | The CSV is for tracking. Leaving out addresses keeps it from becoming a mail-merge list; the JSON export has everything for backup and portability. |
+| Claude never writes LaTeX | The model chooses and rewords approved facts; ProspectAI escapes the text and writes every command itself, so model output cannot run as LaTeX and the layout stays yours. |
+| Résumé results are checked locally | Every bullet must cite facts of its own entry, and its numbers and technologies must appear in them. A second Claude review is optional; it can block approval but never replaces a local check. |
+| Portfolio text is pasted, not fetched | Portfolio sites are often rendered by JavaScript and a fetch would add an untrusted network call for little gain. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |

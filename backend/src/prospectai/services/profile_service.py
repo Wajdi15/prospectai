@@ -5,6 +5,7 @@ Single-user application: there is at most one active profile (the first row).
 
 from __future__ import annotations
 
+import shutil
 from typing import Any
 
 import sqlalchemy as sa
@@ -12,7 +13,14 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import WorkAuthorization
-from prospectai.db.models import ResearchRun, UserProfile
+from prospectai.db.models import (
+    FactEntry,
+    FactStatement,
+    PostingSnapshot,
+    ResearchRun,
+    Resume,
+    UserProfile,
+)
 from prospectai.db.session import compact_database
 from prospectai.paths import AppPaths
 from prospectai.schemas.profile import CvInfo, DailyTargets, ProfileOut, ProfileUpdate
@@ -134,11 +142,19 @@ class ProfileService:
         # Research runs keep a copy of the profile context in their task payload, and the
         # exchange folder holds their task and result files: they go with the profile.
         task_ids = self.session.scalars(sa.select(ResearchRun.task_uuid)).all()
+        # Résumés, the posting texts they were written from, and the fact bank hold personal
+        # data too. Statements are deleted explicitly: the entry cascade is database-side only.
+        self.session.execute(sa.delete(Resume))
+        self.session.execute(sa.delete(PostingSnapshot))
+        self.session.execute(sa.delete(FactStatement))
+        self.session.execute(sa.delete(FactEntry))
         self.session.execute(sa.delete(ResearchRun))
         self.session.delete(profile)
         self.session.commit()
         delete_cv_file(paths, storage_name)
         delete_run_files(paths, filter(None, task_ids))
+        if paths.resume_dir.exists():
+            shutil.rmtree(paths.resume_dir, ignore_errors=True)
         compact_database(self.session.get_bind())
         return True
 

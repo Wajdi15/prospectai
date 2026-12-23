@@ -43,13 +43,15 @@ def run_migrations_online() -> None:
         return
 
     from prospectai.config import Settings
+    from prospectai.db.migrate import migration_connection
     from prospectai.db.session import create_db_engine
     from prospectai.paths import resolve_paths
 
     paths = resolve_paths(Settings.from_env())
     paths.ensure()
     engine = create_db_engine(paths.database_file)
-    with engine.begin() as conn:
+    # Foreign keys off while tables are rebuilt, then checked (see migration_connection).
+    with migration_connection(engine) as conn:
         _configure(conn)
         with context.begin_transaction():
             context.run_migrations()

@@ -110,6 +110,7 @@ export function ResearchRunPage() {
 
   const open = run.status === "exported" || run.status === "failed";
   const writer = run.agent === "email_writer";
+  const forResume = Boolean(run.resume_id);
   const cliReady = Boolean(cli?.installed && cli.logged_in && cli.auth_method === "claude.ai");
 
   return (
@@ -119,12 +120,12 @@ export function ResearchRunPage() {
           ← All research runs
         </Link>
         <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold">
-          {writer ? "Draft run" : "Research run"} #{run.id} <RunStatusBadge status={run.status} />
+          {writer ? "Draft run" : forResume ? "Résumé run" : "Research run"} #{run.id} <RunStatusBadge status={run.status} />
           {run.is_demo && <DemoBadge />}
         </h1>
         <p className="text-sm text-muted-foreground">
           {MODE_LABELS[run.mode] ?? run.mode} ·{" "}
-          {writer ? "Email Writer: one draft" : `up to ${run.requested_count} items`} · created{" "}
+          {writer ? "Email Writer: one draft" : forResume ? "Résumé Writer: one résumé" : `up to ${run.requested_count} items`} · created{" "}
           {formatDateTime(run.created_at)}
         </p>
       </div>
@@ -293,7 +294,15 @@ export function ResearchRunPage() {
           </Link>
         </Alert>
       ) : null}
-      {!writer && <ImportReport run={run} />}
+      {run.resume_id ? (
+        <Alert>
+          This run belongs to a résumé.{" "}
+          <Link to={`/resumes/${run.resume_id}`} className="font-medium text-primary hover:underline">
+            Open the résumé →
+          </Link>
+        </Alert>
+      ) : null}
+      {!writer && !forResume && <ImportReport run={run} />}
       {run.status === "imported" && !writer && (
         <Link to="/prospects" className="text-sm text-primary hover:underline">
           View prospects →

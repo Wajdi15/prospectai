@@ -112,6 +112,8 @@ class ResearchAgent(StrEnum):
     COMPANY_RESEARCHER = "company_researcher"
     PROSPECT_REVIEWER = "prospect_reviewer"
     EMAIL_WRITER = "email_writer"
+    RESUME_WRITER = "resume_writer"
+    RESUME_REVIEWER = "resume_reviewer"
 
 
 class ResearchRunStatus(StrEnum):
@@ -155,6 +157,7 @@ class ActivityKind(StrEnum):
     REPLY_RECEIVED = "reply_received"
     INTERVIEW = "interview"
     FOLLOW_UP_DUE = "follow_up_due"
+    RESUME_PREPARED = "resume_prepared"
 
 
 class SuppressionKind(StrEnum):
@@ -180,3 +183,42 @@ class QualificationKind(StrEnum):
     CERTIFICATION = "certification"
     LANGUAGE = "language"
     EXPERIENCE = "experience"
+
+
+class FactKind(StrEnum):
+    JOB = "job"
+    PROJECT = "project"
+    EDUCATION = "education"
+    CERTIFICATION = "certification"
+    OTHER = "other"
+
+
+class FactSource(StrEnum):
+    CV = "cv"
+    GITHUB = "github"
+    PORTFOLIO = "portfolio"
+    MANUAL = "manual"
+
+
+class FactStatus(StrEnum):
+    SUGGESTED = "suggested"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class ResumeStatus(StrEnum):
+    DRAFT = "draft"
+    APPROVED = "approved"
+    PREPARED = "prepared"
+    DISCARDED = "discarded"
+
+
+class SnapshotMethod(StrEnum):
+    PAGE = "page"
+    STORED = "stored"
+
+
+class ResumeLanguage(StrEnum):
+    EN = "en"
+    FR = "fr"
+    DE = "de"

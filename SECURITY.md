@@ -35,7 +35,7 @@ ProspectAI is a single-user application on the user's own computer.
 ### Known limitations
 
 * Any program running under the same OS user can call the API on `127.0.0.1` and read the
-  data folder. A per-launch API token is planned for Phase 6.
+  data folder. A per-launch API token is planned for Phase 7.
 * The Content Security Policy is sent only when the backend serves the built UI, not when
   you use the Vite dev server.
 * Claude Code permission rules match host names, not address ranges, so the research

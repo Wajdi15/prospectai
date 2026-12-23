@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 
 import platformdirs
+import sqlalchemy as sa
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospectai.db.base import utcnow
@@ -39,6 +41,7 @@ from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftResult
 from prospectai.schemas.research import ResearchResultDocument
+from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
 from prospectai.services.preferences import ResearchPreferences, load_preferences
 from prospectai.services.research_import import (
@@ -53,6 +56,7 @@ from prospectai.services.sources.quota import QuotaGuard
 logger = logging.getLogger(__name__)
 
 ALLOWED_TOOLS = "WebSearch,WebFetch"
+INTERRUPTED_MESSAGE = "ProspectAI was closed before this run finished. Start it again."
 # Local and cloud-metadata hosts. Permission rules match host names, not address ranges,
 # so private IP ranges cannot be listed here; see SECURITY.md.
 DENIED_HOSTS = (
@@ -111,8 +115,16 @@ class ClaudeRunnerError(RuntimeError):
     """The run cannot start, or Claude Code did not return a usable result."""
 
 
-# The Email Writer only writes text: no tools at all, and a few turns are enough.
+# The writers and the reviewer only handle text: no tools at all, and a few turns are enough.
 DRAFT_MAX_TURNS = 3
+TOOLLESS_AGENTS = frozenset(
+    {ResearchAgent.EMAIL_WRITER, ResearchAgent.RESUME_WRITER, ResearchAgent.RESUME_REVIEWER}
+)
+RESULT_MODELS: dict[ResearchAgent, type[BaseModel]] = {
+    ResearchAgent.EMAIL_WRITER: DraftResult,
+    ResearchAgent.RESUME_WRITER: ResumeResult,
+    ResearchAgent.RESUME_REVIEWER: ReviewResult,
+}
 
 
 def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:
@@ -137,7 +149,7 @@ def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) ->
             return [simplify(item) for item in node]
         return node
 
-    model = DraftResult if agent == ResearchAgent.EMAIL_WRITER else ResearchResultDocument
+    model = RESULT_MODELS.get(agent, ResearchResultDocument)
     schema = simplify(model.model_json_schema())
     return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
 
@@ -148,7 +160,7 @@ def build_command(
     help_text: str,
     agent: ResearchAgent = ResearchAgent.JOB_HUNTER,
 ) -> list[str]:
-    writer = agent == ResearchAgent.EMAIL_WRITER
+    writer = agent in TOOLLESS_AGENTS
     command = [executable, "--print", "--output-format", "json", "--permission-mode", "dontAsk"]
     if writer:
         command += ["--tools", ""]
@@ -276,8 +288,25 @@ class ClaudeRunner:
         timeout = preferences.claude_timeout_minutes * 60
         self.spawn(lambda: self._execute(run_id, task_id, command, prompt, timeout))
 
+    def fail_interrupted_runs(self) -> int:
+        """Fail the runs that were still running when the app closed. Call it at startup.
+
+        Nothing else ends them, and an open run blocks other work, such as approving a résumé.
+        A failed run can be started again, and a result that still arrives can be imported.
+        """
+        with self.session_factory() as session:
+            runs = session.scalars(
+                sa.select(ResearchRun).where(ResearchRun.status == ResearchRunStatus.RUNNING)
+            ).all()
+            for run in runs:
+                logger.warning("Run %s was interrupted when the app closed", run.id)
+                mark_failed(session, run, INTERRUPTED_MESSAGE)
+            return len(runs)
+
     def cancel(self, run_id: int) -> bool:
-        active = self._active
+        """Stop the active run. False when this runner is not running it."""
+        with self._lock:  # start() holds it until the run it marked running is active
+            active = self._active
         if active is None or active.run_id != run_id:
             return False
         active.cancelled = True
