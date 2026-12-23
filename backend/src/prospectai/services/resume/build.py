@@ -188,12 +188,13 @@ def _replace_file(path: Path, data: bytes) -> None:
 def write_output(paths: AppPaths, resume_id: int, result: BuildResult) -> Path:
     folder = paths.resume_output_dir / str(resume_id)
     folder.mkdir(parents=True, exist_ok=True)
-    _replace_file(folder / TEX_NAME, result.tex.encode("utf-8"))
+    # The PDF first: when another program holds it open, nothing has been changed yet.
     pdf_path = folder / PDF_NAME
     if result.pdf is not None:
         _replace_file(pdf_path, result.pdf)
     else:
         pdf_path.unlink(missing_ok=True)
+    _replace_file(folder / TEX_NAME, result.tex.encode("utf-8"))
     log = redact(f"{result.message}\n\n{result.log_excerpt}".rstrip() + "\n")
     _replace_file(folder / BUILD_LOG_NAME, log.encode("utf-8"))
     return folder

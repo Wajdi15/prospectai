@@ -14,10 +14,13 @@ from typing import Any
 
 import sqlalchemy as sa
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ActivityKind,
     FactKind,
     ProspectKind,
@@ -37,6 +40,7 @@ from prospectai.db.models import (
 )
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
+from prospectai.schemas.direct import read_request, read_signal
 from prospectai.schemas.resume import (
     ResumeContent,
     ResumeResult,
@@ -48,6 +52,7 @@ from prospectai.services.http_client import SafeHttpClient
 from prospectai.services.normalize import sha256_text
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.profile_service import ProfileService
+from prospectai.services.research_fields import field_terms
 from prospectai.services.research_import import mark_failed
 from prospectai.services.resume import build
 from prospectai.services.resume.checks import (
@@ -62,8 +67,15 @@ from prospectai.services.resume.facts import (
     approved_statements,
 )
 from prospectai.services.resume.latex import fill_template, render_blocks
+from prospectai.services.resume.organization_copy import organization_copy
 from prospectai.services.resume.postings import PostingError, confirm_open, recheck_posting
-from prospectai.services.resume.requirements import detect_language, extract_requirements
+from prospectai.services.resume.requirements import (
+    Requirement,
+    detect_language,
+    extract_requirements,
+    organization_topics,
+    title_terms,
+)
 from prospectai.services.resume.review import STALE_MESSAGE, blocks_approval
 from prospectai.services.resume.selection import select_facts
 from prospectai.services.resume.template import (
@@ -89,6 +101,7 @@ __all__ = [
     "discard_resume",
     "get_resume",
     "import_writer_result",
+    "needs_confirmation",
     "start_resume",
     "update_resume",
 ]
@@ -117,6 +130,65 @@ def _editable(resume: Resume) -> None:
         raise ResumeError("This résumé was discarded.")
 
 
+def needs_confirmation(prospect: Prospect | None, snapshot: PostingSnapshot) -> bool:
+    """Whether the user must first say that the posting is still open.
+
+    Startups and professors advertise no job, so there is nothing that could be closed.
+    """
+    if prospect is not None and prospect.kind in DIRECT_KINDS:
+        return False
+    return snapshot.method == SnapshotMethod.STORED and snapshot.confirmed_open_at is None
+
+
+DELETED_MESSAGE = "This prospect was deleted while its pages were read."
+
+
+def _refuse_deleted(session: Session, prospect_id: int, opportunity_id: int | None) -> None:
+    current = sa.select(Prospect.opportunity_id).where(Prospect.id == prospect_id)
+    if session.execute(current).first() != (opportunity_id,):
+        raise ResumeNotFoundError(DELETED_MESSAGE)
+
+
+def _topic_terms(prospect: Prospect) -> list[str]:
+    """What to look for on a group's pages: many of them name no technology at all."""
+    if prospect.kind != ProspectKind.PROFESSOR or prospect.opportunity is None:
+        return []
+    request, work = read_request(prospect), read_signal(prospect.opportunity)
+    title = work.title if work else prospect.opportunity.title
+    return [*field_terms(request.fields if request else []), *title_terms(title)]
+
+
+def _read_source(
+    session: Session, http: SafeHttpClient, robots: RobotsCache, prospect: Prospect, now: datetime
+) -> tuple[PostingSnapshot, list[Requirement]]:
+    """The text the résumé is tailored to, and what it asks for or is about.
+
+    Reading pages takes seconds. Nothing may be changed before, or the database would be locked
+    for that long, and the prospect may be gone afterwards.
+    """
+    prospect_id, opportunity_id = prospect.id, prospect.opportunity_id
+    try:
+        if prospect.kind in DIRECT_KINDS:
+            terms = _topic_terms(prospect)
+            snapshot = organization_copy(session, http, robots, prospect, now=now)
+            found = organization_topics(snapshot.text, terms)
+        else:
+            if prospect.opportunity is None:
+                raise ResumeError("This prospect has no posting to tailor a résumé to.")
+            snapshot = recheck_posting(
+                session, http, robots, prospect.opportunity, now=now
+            ).snapshot
+            found = extract_requirements(snapshot.text)
+    except PostingError as exc:
+        raise ResumeError(str(exc)) from exc
+    except (IntegrityError, StaleDataError):
+        session.rollback()
+        _refuse_deleted(session, prospect_id, opportunity_id)
+        raise
+    _refuse_deleted(session, prospect_id, opportunity_id)
+    return snapshot, found
+
+
 def start_resume(
     session: Session,
     paths: AppPaths,
@@ -130,18 +202,11 @@ def start_resume(
     if prospect is None:
         raise ResumeNotFoundError("Prospect not found.")
     if prospect.kind == ProspectKind.CLIENT:
-        raise ResumeError("Résumés are only written for job and research prospects.")
-    opportunity = prospect.opportunity
-    if opportunity is None:
-        raise ResumeError("This prospect has no posting to tailor a résumé to.")
+        raise ResumeError(
+            "Résumés are only written for job, research, startup and professor prospects."
+        )
     profile = _profile(session)
-
-    try:
-        check = recheck_posting(session, http, robots, opportunity, now=now)
-    except PostingError as exc:
-        raise ResumeError(str(exc)) from exc
-    snapshot = check.snapshot
-    requirements = extract_requirements(snapshot.text)
+    snapshot, requirements = _read_source(session, http, robots, prospect, now)
     language = detect_language(snapshot.text)
     snapshot.language = language
     # A demo résumé uses only demo facts, a real one only real facts.
@@ -453,6 +518,9 @@ def _refuse_problems(session: Session, resume: Resume, review: ContentReview, ve
 
 
 BUILD_CHANGED_MESSAGE = "The résumé changed while it was being built. Build it again."
+FILES_NOT_SAVED_MESSAGE = (
+    "The résumé files could not be saved. Close any program that has them open and build again."
+)
 
 
 def _refuse_open_run(session: Session, resume: Resume, verb: str) -> None:
@@ -474,10 +542,8 @@ def approve_resume(session: Session, resume: Resume, *, paths: AppPaths | None =
     if not resume.content:
         raise ResumeError("There is no content to approve yet. Write the résumé first.")
     snapshot = session.get(PostingSnapshot, resume.snapshot_id)
-    if (
-        snapshot is not None
-        and snapshot.method == SnapshotMethod.STORED
-        and snapshot.confirmed_open_at is None
+    if snapshot is not None and needs_confirmation(
+        session.get(Prospect, resume.prospect_id), snapshot
     ):
         raise ResumeError("Confirm that the posting is still open before you approve.")
     _refuse_open_run(session, resume, "approve")
@@ -543,6 +609,7 @@ def build_resume(
     facts = _facts(session, profile.id, demo=resume.is_demo)
     review = _review(session, profile, resume, content, facts, checked.blocks)
     content_flags = review.flags
+    last_build = [flag for flag in resume.flags or [] if flag.get("kind") == "build"]
     resume.flags = content_flags
     _refuse_problems(session, resume, review, "build")
 
@@ -552,6 +619,8 @@ def build_resume(
 
     # The engine can run for a minute. Hold no write lock meanwhile, and afterwards store the
     # outcome only if nobody edited, approved or discarded the résumé in the meantime.
+    # The problems of the last build stay until this one is stored.
+    resume.flags = [*content_flags, *last_build]
     seen = (resume.id, resume.content_version, resume.status)
     version, language = resume.version, resume.language
     session.commit()
@@ -600,6 +669,10 @@ def build_resume(
                 )
             )
         session.commit()
+    except OSError as exc:
+        # On Windows a PDF that is open in a viewer cannot be replaced.
+        session.rollback()
+        raise ResumeError(FILES_NOT_SAVED_MESSAGE) from exc
     except Exception:
         session.rollback()
         raise

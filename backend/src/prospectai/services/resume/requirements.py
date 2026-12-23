@@ -1,22 +1,38 @@
 """Split a posting snapshot into labelled requirements and detect its language (spec 3.2).
 
-Everything here is local and deterministic; the posting text is untrusted data and is only
-split, trimmed and counted, never interpreted.
+A startup or a research group has no posting. What stands in for its requirements are topics:
+the parts of its own pages that name a technology or a research term.
+
+Everything here is local and deterministic; the text is untrusted data and is only split,
+trimmed and counted, never interpreted.
 """
 
 from __future__ import annotations
 
 import re
+import textwrap
+import unicodedata
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from prospectai.db.enums import ResumeLanguage
+from prospectai.services.cv_extraction import find_skills
+from prospectai.services.normalize import _ascii_fold
+from prospectai.services.resume.contact import (
+    ADDRESS_REMOVED,
+    NUMBER_REMOVED,
+    without_contact_details,
+)
+from prospectai.services.scoring import Terms
 
-Kind = Literal["required", "responsibility", "preferred", "other"]
+Kind = Literal["required", "responsibility", "preferred", "other", "topic"]
 
 MAX_REQUIREMENTS = 30
+MAX_TOPICS = 15
 MAX_CLAUSE_CHARS = 300
 MIN_CLAUSE_CHARS = 15
+MIN_TITLE_WORD = 5
 MAX_HEADING_CHARS = 40
 MIN_LANGUAGE_HITS = 5
 LANGUAGE_MARGIN = 1.5
@@ -80,7 +96,8 @@ SECTION_CUES: dict[str, Kind] = {
 
 _REQUIRED_CUES = re.compile(r"\b(?:must|required|exigé[es]*|zwingend)\b", re.IGNORECASE)
 _PREFERRED_CUES = re.compile(r"\b(?:nice to have|un plus|wünschenswert)\b", re.IGNORECASE)
-_HEADER_LINE = re.compile(r"^\s*(?:title|organization|url)\s*:", re.IGNORECASE)
+# The lines ProspectAI itself adds to a copy.
+_HEADER_LINE = re.compile(r"^\s*(?:title|organization|url|position\s+wanted)\s*:", re.IGNORECASE)
 _BULLET_PREFIX = re.compile(r"^\s*(?:[-*\u2022\u2013\u2014]+\s+|\d{1,2}[.)]\s+)")
 
 
@@ -187,3 +204,100 @@ def detect_language(text: str) -> ResumeLanguage:
     if top >= MIN_LANGUAGE_HITS and top >= LANGUAGE_MARGIN * second:
         return winner
     return ResumeLanguage.EN
+
+
+# --- topics ---------------------------------------------------------------------------------
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# "Node.js/React" and "ASP.NET/C#" are technologies.
+_HOST = r"[\w-]+(?:\.[\w-]+)*\.(?!js\b|net\b)[a-z]{2,24}"
+_NOT_WORDS = re.compile(
+    rf"\b(?:https?://|www\.)\S+|\b{_HOST}/\S*"
+    rf"|{re.escape(ADDRESS_REMOVED)}|{re.escape(NUMBER_REMOVED)}"
+    # Neither the language R nor Go.
+    r"|\bR ?& ?D\b|\bgo (?:to|back)\b",
+    re.IGNORECASE,
+)
+_ONLY_A_HOST = re.compile(_HOST, re.IGNORECASE)
+
+
+def _clauses(text: str) -> Iterator[str]:
+    """Lines as for a posting. A page also has long paragraphs: those are split, not cut off."""
+    for segment in _segments(text):
+        line = " ".join(segment.split())
+        for part in _SENTENCE_END.split(line) if len(line) > MAX_CLAUSE_CHARS else [line]:
+            yield from textwrap.wrap(part, MAX_CLAUSE_CHARS, break_on_hyphens=False)
+
+
+def _own_words(clause: str) -> str:
+    """The clause without what only looks like a technology, such as "python.example.com"."""
+    words = " ".join(_NOT_WORDS.sub(" ", clause).split())
+    return "" if _ONLY_A_HOST.fullmatch(words) else words
+
+
+def organization_topics(text: str, terms: Sequence[str] = ()) -> list[Requirement]:
+    """What an organization works on: clauses with a known technology or one of the terms.
+
+    The 15 that name the most different ones are kept, in document order. A menu or footer is
+    on every page and counts once.
+    """
+    wanted = Terms(terms)
+    seen: set[str] = set()
+    found: list[tuple[int, str]] = []
+    # Taken out of the whole text, so that no address is split between two clauses.
+    for clause in _clauses(without_contact_details(text)):
+        key = clause.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        words = _own_words(clause)
+        if len(words) < MIN_CLAUSE_CHARS:
+            continue
+        hits = {name.casefold() for name in (*find_skills(words), *wanted.found_in(words))}
+        if hits:
+            found.append((len(hits), clause))
+    best = sorted(range(len(found)), key=lambda index: -found[index][0])[:MAX_TOPICS]
+    return [Requirement("topic", found[index][1]) for index in sorted(best)]
+
+
+# Words of 5 letters or more that titles share whatever they are about. "System" and "model" are
+# on every page of a computer science group, so they would make a topic of any sentence.
+_COMMON_TITLE_WORDS = frozenset(
+    _ascii_fold(word)
+    for word in _words(
+        "about above across after against among analyses analysis application applications "
+        "applied approach approaches based basis before being below better between beyond "
+        "challenges could during effective efficient enabling evaluating evaluation every "
+        "exploring findings first framework further general improved improving introduction "
+        "investigating investigation large making method methods model modeling modelling models "
+        "novel other overview paper perspective perspectives possible practical practice problem "
+        "problems project projects recent report research results review science several should "
+        "since studies study studying survey system systems their there these thesis things those "
+        "three through toward towards under understanding until using versus where whether which "
+        "while within without working works would "
+        "ainsi analyse analyser approche approches après aucun autour autre autres avant basé "
+        "basée basées basés cadre cette comme comment contre depuis entre étude études évaluation "
+        "façon fondé fondée grâce jusque leurs lorsque manière méthode méthodes modèle modèles "
+        "moyen notre nouveau nouveaux nouvelle nouvelles parmi pendant permettant plusieurs "
+        "problème problèmes projet projets quelques recherche recherches résultats sciences selon "
+        "système systèmes thèse toutes travail travaux utilisant utilisation utilisé utilisée "
+        "votre "
+        "analysen anhand ansatz ansätze anwendung anwendungen arbeit arbeiten basierend "
+        "basierende basierte basierten basierter basiertes beitrag dabei damit diese diesem "
+        "diesen dieser dieses durch einem einen einer eines einsatz entwicklung ergebnisse "
+        "forschung gegen hinsichtlich ihrem ihren ihrer innerhalb mehrere methode methoden "
+        "mithilfe mittels modell modelle modellen modells möglichkeiten neuartige neuen neuer "
+        "neues projekt projekte sowie studie studien systeme systemen überblick unserer unter "
+        "untersuchung untersuchungen verfahren verwendung welche wissenschaft zwischen"
+    )
+) | {_ascii_fold(word) for words in STOP_WORDS.values() for word in words}
+
+
+def title_terms(title: str) -> list[str]:
+    """The telling words of a research title, to be found on the pages of its group."""
+    words = dict.fromkeys(_WORD.findall(unicodedata.normalize("NFKC", title)))
+    telling: dict[str, str] = {}
+    for word in words:
+        if len(word) >= MIN_TITLE_WORD and _ascii_fold(word).casefold() not in _COMMON_TITLE_WORDS:
+            telling.setdefault(word.casefold(), word)
+    return list(telling.values())

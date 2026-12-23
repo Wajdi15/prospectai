@@ -51,6 +51,7 @@ from prospectai.services.drafts import (
 from prospectai.services.normalize import normalize_url
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
+from prospectai.services.resume.contact import WRITTEN_EMAIL, without_addresses
 
 DRAFT_RULES = [
     "Write only the message body: a greeting, the message and a closing phrase such as "
@@ -70,7 +71,6 @@ CLOSING = {
 }
 EXCERPT_LIMIT = 600
 TEXT_LIMIT = 3000
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _URL = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 _PLACEHOLDER = re.compile(r"\[[^\]\n]{1,40}\]|\{\{?[^}\n]{1,40}\}?\}|<[A-Za-z][^>\n]{0,40}>")
 
@@ -86,11 +86,6 @@ def _cut(text: str | None, limit: int) -> str | None:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _without_addresses(text: str | None) -> str | None:
-    """Claude never needs an address: ProspectAI adds the recipient itself."""
-    return _EMAIL.sub("(address removed)", text) if text else text
-
-
 def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
     prospect = found.prospect
     profile = found.profile
@@ -102,8 +97,8 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
         DraftTaskEvidence(
             id=row.id,
             url=row.source_url,
-            title=_cut(_without_addresses(row.source_title), 200),
-            excerpt=_cut(_without_addresses(row.excerpt), EXCERPT_LIMIT),
+            title=_cut(without_addresses(row.source_title), 200),
+            excerpt=_cut(without_addresses(row.excerpt), EXCERPT_LIMIT),
         )
         for row in session.scalars(sa.select(Evidence).where(Evidence.id.in_(ids)))
     ]
@@ -257,7 +252,7 @@ def check_text(result: DraftResult, task: DraftTask) -> tuple[str, str]:
     if not subject or len(body) < 40:
         raise DraftTaskError("The result has no usable subject or body.")
     text = f"{subject}\n{body}"
-    if _EMAIL.search(text):
+    if WRITTEN_EMAIL.search(text):
         raise DraftTaskError(
             "The draft contains an email address. ProspectAI adds addresses itself."
         )
