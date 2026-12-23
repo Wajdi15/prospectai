@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from prospectai.db.enums import (
+    ChannelType,
     DraftOrigin,
     DraftStatus,
     EligibilityStatus,
@@ -114,14 +115,27 @@ class ChannelEligibilityOut(BaseModel):
     channel_id: int
     contact_name: str | None
     contact_role: str | None
+    channel_type: ChannelType
     value: str
     source_url: str
+    # Order in which to write. 99 is "Other": listed last and never suggested.
+    rank: int
+    rank_label: str
     status: EligibilityStatus
     form: Literal["email", "application_page", "none"]
     reasons: list[str]
     requirements: list[Requirement]
     open_draft_id: int | None
     is_demo: bool
+
+
+class PersonOut(BaseModel):
+    """Somebody who was found without a published way to reach them."""
+
+    name: str
+    role: str | None
+    source_url: str | None
+    rank_label: str
 
 
 class EligibilityOut(BaseModel):
@@ -131,6 +145,10 @@ class EligibilityOut(BaseModel):
     reasons: list[str]
     checked_at: datetime
     channels: list[ChannelEligibilityOut]
+    suggested_channel_id: int | None
+    # The name in the greeting of a message to the suggested channel.
+    greets: str | None
+    people: list[PersonOut]
 
 
 class DraftCreate(BaseModel):
@@ -207,6 +225,7 @@ class RuleRow(BaseModel):
 class RulesOut(BaseModel):
     reviewed: str
     client_cooldown_days: int
+    direct_cooldown_days: int
     outcomes: dict[RuleOutcome, str]
     requirements: dict[Requirement, str]
     rules: list[RuleRow]
@@ -216,6 +235,8 @@ class OutreachSettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     client_cooldown_days: int = Field(ge=0, le=3650)
+    # Left as it is when missing.
+    direct_cooldown_days: int | None = Field(None, ge=0, le=3650)
 
 
 class SuppressionIn(BaseModel):

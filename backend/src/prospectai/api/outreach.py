@@ -11,12 +11,14 @@ from prospectai.schemas.drafts import (
     ChannelEligibilityOut,
     EligibilityOut,
     OutreachSettingsIn,
+    PersonOut,
     RuleRow,
     RulesOut,
     SuppressionIn,
     SuppressionOut,
 )
-from prospectai.services import eligibility
+from prospectai.services import direct, eligibility
+from prospectai.services.contact_order import person_rank, rank_label
 from prospectai.services.drafts import open_draft
 from prospectai.services.outreach_rules import (
     DEFAULT_RULES,
@@ -64,8 +66,11 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 channel_id=item.channel.id,
                 contact_name=item.contact.full_name if item.contact else None,
                 contact_role=item.contact.role_title if item.contact else None,
+                channel_type=item.channel.channel_type,
                 value=item.channel.value,
                 source_url=item.channel.source_url,
+                rank=item.rank,
+                rank_label=item.rank_label,
                 status=item.status,
                 form=item.form,
                 reasons=item.reasons,
@@ -74,6 +79,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 is_demo=item.channel.is_demo,
             )
         )
+    greeted = result.greeted(prospect.kind, result.suggested) if result.suggested else None
     return EligibilityOut(
         prospect_id=prospect.id,
         purpose=result.purpose,
@@ -81,6 +87,17 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
         reasons=result.reasons,
         checked_at=checker.now,
         channels=channels,
+        suggested_channel_id=result.suggested_channel_id,
+        greets=greeted.full_name if greeted else None,
+        people=[
+            PersonOut(
+                name=person.full_name,
+                role=person.role_title,
+                source_url=direct.person_source(session, person),
+                rank_label=rank_label(prospect.kind, person_rank(prospect.kind, person.role_title)),
+            )
+            for person in result.people
+        ],
     )
 
 
@@ -90,6 +107,7 @@ def _rules_out(paths: AppPaths) -> RulesOut:
     return RulesOut(
         reviewed=DEFAULT_RULES_REVIEWED.isoformat(),
         client_cooldown_days=outreach.client_cooldown_days,
+        direct_cooldown_days=outreach.direct_cooldown_days,
         outcomes=OUTCOME_LABELS,
         requirements=REQUIREMENT_LABELS,
         rules=[
@@ -137,6 +155,8 @@ def reset_rule(country: str, session: SessionDep, paths: PathsDep) -> RulesOut:
 def update_settings(body: OutreachSettingsIn, session: SessionDep, paths: PathsDep) -> RulesOut:
     preferences = load_preferences(paths)
     preferences.outreach.client_cooldown_days = body.client_cooldown_days
+    if body.direct_cooldown_days is not None:
+        preferences.outreach.direct_cooldown_days = body.direct_cooldown_days
     save_preferences(paths, preferences)
     _recheck_all(session, paths)
     return _rules_out(paths)

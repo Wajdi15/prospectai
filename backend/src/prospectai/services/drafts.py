@@ -8,7 +8,8 @@ A draft has two parts:
   from current data each time, so it cannot be edited out by accident.
 
 Every step re-runs the eligibility check: a draft is never created, approved or exported for
-a channel that is not eligible at that moment. Only one open draft per prospect and channel.
+a channel that is not eligible at that moment. Only one open draft per prospect and channel,
+and for a startup or research group only one open message in total (services/direct.py).
 """
 
 from __future__ import annotations
@@ -42,10 +43,12 @@ from prospectai.db.models import (
     Prospect,
     UserProfile,
 )
+from prospectai.services import direct
 from prospectai.services.eligibility import (
     ChannelEligibility,
     EligibilityChecker,
     ProspectEligibility,
+    recheck,
     store,
 )
 from prospectai.services.normalize import domain_of, is_valid_email
@@ -121,8 +124,14 @@ def open_draft(session: Session, prospect_id: int, channel_id: int) -> Draft | N
     ).first()
 
 
-def ensure_no_open_draft(session: Session, prospect_id: int, channel_id: int) -> None:
-    existing = open_draft(session, prospect_id, channel_id)
+def ensure_no_open_draft(
+    session: Session, prospect: Prospect, channel_id: int, *, exclude_run_id: int | None = None
+) -> None:
+    """`exclude_run_id` is the run whose result is stored now: it does not wait any more."""
+    reason = direct.open_message_reason(session, prospect, exclude_run_id=exclude_run_id)
+    if reason is not None:
+        raise DraftError(reason)
+    existing = open_draft(session, prospect.id, channel_id)
     if existing is not None:
         raise DraftError(
             f"There is already an open draft for this channel (draft {existing.id}). "
@@ -304,7 +313,7 @@ def create_template_draft(
     session: Session, preferences: OutreachPreferences, prospect_id: int, channel_id: int
 ) -> Draft:
     found = target(session, preferences, prospect_id, channel_id)
-    ensure_no_open_draft(session, prospect_id, channel_id)
+    ensure_no_open_draft(session, found.prospect, channel_id)
     subject, body = template_text(found)
     draft = new_draft(session, found, subject, body, origin=DraftOrigin.TEMPLATE)
     session.commit()
@@ -317,6 +326,9 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     if draft.sent_at is not None:
         raise DraftError("This draft was already sent.")
     found = target(session, preferences, draft.prospect_id, draft.contact_channel_id)
+    reason = direct.open_message_reason(session, found.prospect, exclude_draft_id=draft.id)
+    if reason is not None:
+        raise DraftError(reason)
     # Rules or the profile may have changed since the draft was written.
     draft.requirements = [r.value for r in found.channel.requirements]
     return found
@@ -414,9 +426,12 @@ def mark_sent(
             ProspectStatus.APPLIED if application else ProspectStatus.CONTACTED,
         )
     profile = ProfileService(session).get()
-    checker = EligibilityChecker(session, profile, preferences)
     session.flush()
-    store(prospect, checker.check(prospect), checker.now)
+    # The waiting period starts for every prospect of the organization, not only for this one.
+    if prospect.organization_id is not None:
+        recheck(session, profile, preferences, organization_id=prospect.organization_id)
+    else:
+        recheck(session, profile, preferences, prospect_ids=[prospect.id])
     session.commit()
     return draft
 

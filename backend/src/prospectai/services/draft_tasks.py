@@ -38,6 +38,7 @@ from prospectai.schemas.drafts import (
     DraftTaskProfile,
     DraftTaskRecipient,
 )
+from prospectai.services.direct import waiting_email_runs
 from prospectai.services.drafts import (
     DraftError,
     DraftTarget,
@@ -190,15 +191,8 @@ def draft_task(run: ResearchRun) -> DraftTask:
 
 
 def _pending_run(session: Session, prospect_id: int, channel_id: int) -> ResearchRun | None:
-    runs = session.scalars(
-        sa.select(ResearchRun).where(
-            ResearchRun.agent == ResearchAgent.EMAIL_WRITER,
-            ResearchRun.status.in_((ResearchRunStatus.EXPORTED, ResearchRunStatus.RUNNING)),
-        )
-    )
-    for run in runs:
-        payload = run.task_payload or {}
-        if payload.get("prospect_id") == prospect_id and payload.get("channel_id") == channel_id:
+    for run, task in waiting_email_runs(session):
+        if (task.prospect_id, task.channel_id) == (prospect_id, channel_id):
             return run
     return None
 
@@ -215,7 +209,7 @@ def create_draft_run(
     if profile is None or profile.onboarding_completed_at is None:
         raise DraftError("Finish onboarding first.")
     found = target(session, preferences, prospect_id, channel_id)
-    ensure_no_open_draft(session, prospect_id, channel_id)
+    ensure_no_open_draft(session, found.prospect, channel_id)
     waiting = _pending_run(session, prospect_id, channel_id)
     if waiting is not None:
         raise DraftError(f"Research run {waiting.id} is already writing a draft for this channel.")
@@ -306,7 +300,7 @@ def import_draft_result(
     task = draft_task(run)
     subject, body = check_text(result, task)
     found = target(session, preferences, task.prospect_id, task.channel_id)
-    ensure_no_open_draft(session, task.prospect_id, task.channel_id)
+    ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
     draft = new_draft(
         session,
         found,

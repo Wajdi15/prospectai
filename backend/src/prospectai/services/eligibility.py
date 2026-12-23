@@ -7,12 +7,17 @@ prospect is checked on its own:
    application page (for applications). Phones, and addresses found by a provider but not
    seen on the organization's pages, never get a draft.
 2. Addresses a check found undeliverable are excluded.
-3. The do-not-contact list wins over everything.
+3. The do-not-contact list wins over everything. Entries of a university cover its groups.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
-5. Client messages are unsolicited marketing, so the country rules apply
+5. Startups and research groups have a waiting period of their own, and what they say about
+   applications counts (services/direct.py).
+6. Client messages are unsolicited marketing, so the country rules apply
    (services/outreach_rules.py). A missing country, a missing rule or a rule that depends on
    facts ProspectAI cannot check all mean "unknown": no draft.
+
+The channels of startups, professors and clients come in the order in which to write to them
+(services/contact_order.py). The first one that can be used is suggested.
 
 "Eligible" means only that these checks passed. It is not legal advice.
 """
@@ -29,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ChannelType,
     EligibilityStatus,
     OutreachPurpose,
@@ -44,6 +50,8 @@ from prospectai.db.models import (
     Prospect,
     UserProfile,
 )
+from prospectai.services import direct
+from prospectai.services.contact_order import OTHER, person_to_greet, rank_label
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -85,6 +93,8 @@ class ChannelEligibility:
     reasons: list[str] = field(default_factory=list)
     requirements: list[Requirement] = field(default_factory=list)
     form: DraftForm = "none"
+    rank: int = OTHER
+    rank_label: str = "Other"
 
     def block(self, status: EligibilityStatus, reason: str) -> None:
         if _SEVERITY[status] > _SEVERITY[self.status]:
@@ -102,9 +112,25 @@ class ProspectEligibility:
     reasons: list[str]
     purpose: OutreachPurpose
     channels: list[ChannelEligibility]
+    # People without any channel, best first.
+    people: list[Contact] = field(default_factory=list)
 
     def for_channel(self, channel_id: int) -> ChannelEligibility | None:
         return next((c for c in self.channels if c.channel.id == channel_id), None)
+
+    @property
+    def suggested(self) -> ChannelEligibility | None:
+        usable = (c for c in self.channels if c.status == EligibilityStatus.ELIGIBLE)
+        return next((c for c in usable if c.rank < OTHER), None)
+
+    @property
+    def suggested_channel_id(self) -> int | None:
+        return self.suggested.channel.id if self.suggested else None
+
+    def greeted(self, kind: ProspectKind, channel: ChannelEligibility) -> Contact | None:
+        """Who a message on this channel greets by name: its owner, else the best person."""
+        everyone = [c.contact for c in self.channels if c.contact] + self.people
+        return channel.contact or person_to_greet(kind, everyone)
 
 
 def registered_company(organization: Organization | None, register: str) -> bool:
@@ -158,6 +184,9 @@ class EligibilityChecker:
             .order_by(Contact.is_decision_maker.desc(), Contact.id, ContactChannel.id)
         )
         found.extend((channel, contact) for channel, contact in contact_rows)
+        found.extend((channel, None) for channel in direct.shared_channels(self.session, prospect))
+        # Job and research prospects have one rank for everything and so keep their order.
+        found.sort(key=lambda entry: direct.rank_of(prospect.kind, *entry))
         return found
 
     def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
@@ -201,19 +230,32 @@ class EligibilityChecker:
             if purpose == OutreachPurpose.CLIENT
             else None
         )
+        is_direct = prospect.kind in DIRECT_KINDS
+        waiting = policy = None
+        if is_direct and organization is not None:
+            days = self.preferences.direct_cooldown_days
+            waiting = direct.waiting_reason(self.session, organization, days, self.now)
+            policy = direct.policy_reason(opportunity)
 
         results = []
         for channel, contact in self.channels_for(prospect):
-            result = ChannelEligibility(channel, contact)
-            self._channel_type(result, purpose)
+            rank = direct.rank_of(prospect.kind, channel, contact)
+            result = ChannelEligibility(
+                channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank)
+            )
+            self._channel_type(result, purpose, is_direct=is_direct)
             if result.form != "none":
                 self._suppression(result, organization)
+                if policy and channel.channel_type != ChannelType.APPLICATION_URL:
+                    result.block(EligibilityStatus.INELIGIBLE, policy)
                 if channel.id in sent:
                     result.block(
                         EligibilityStatus.INELIGIBLE,
                         "You already sent a message here for this prospect on "
                         f"{_fmt(sent[channel.id])}.",
                     )
+                if waiting:
+                    result.block(EligibilityStatus.INELIGIBLE, waiting)
             if cooldown_hit is not None and organization is not None:
                 result.block(
                     EligibilityStatus.INELIGIBLE,
@@ -228,9 +270,13 @@ class EligibilityChecker:
                     self._apply_country_rules(result, country_rules, organization)
                 self._profile_requirements(result)
             results.append(result)
-        return self._summary(purpose, results)
+        summary = self._summary(purpose, results)
+        summary.people = direct.people_without_channel(self.session, prospect)
+        return summary
 
-    def _channel_type(self, result: ChannelEligibility, purpose: OutreachPurpose) -> None:
+    def _channel_type(
+        self, result: ChannelEligibility, purpose: OutreachPurpose, *, is_direct: bool
+    ) -> None:
         channel = result.channel
         kind = channel.channel_type
         if kind == ChannelType.BUSINESS_PHONE:
@@ -253,6 +299,12 @@ class EligibilityChecker:
                 )
             else:
                 result.form = "application_page"
+        elif kind == ChannelType.CONTACT_FORM:
+            if is_direct:
+                # The user pastes the text there, as on an application page.
+                result.form = "application_page"
+            else:
+                result.block(EligibilityStatus.INELIGIBLE, direct.FORMS_ARE_FOR_DIRECT)
         elif kind in EMAIL_CHANNELS:
             result.form = "email"
             if channel.verification_status == VerificationStatus.UNDELIVERABLE:
@@ -263,13 +315,14 @@ class EligibilityChecker:
 
     def _suppression(self, result: ChannelEligibility, organization: Organization | None) -> None:
         channel = result.channel
+        organizations = direct.with_university(organization)
         entry = self.suppression.match(
             email=channel.value if result.form == "email" else None,
             domains=(
                 domain_of(channel.value) if result.form == "application_page" else None,
-                organization.domain if organization else None,
+                *(direct.own_domain(row) for row in organizations),
             ),
-            organization_id=organization.id if organization else None,
+            organization_ids=tuple(row.id for row in organizations),
             contact_id=result.contact.id if result.contact else None,
         )
         if entry is not None:
@@ -393,7 +446,10 @@ def recheck(
     prospect_ids: Iterable[int] | None = None,
     organization_id: int | None = None,
 ) -> int:
-    """Re-check and store the summary on prospects. Flushes; the caller commits."""
+    """Re-check and store the summary on prospects. Flushes; the caller commits.
+
+    An organization includes its research groups: they share its channels and block list entries.
+    """
     checker = EligibilityChecker(session, profile, preferences)
     query = sa.select(Prospect)
     if prospect_ids is not None:
@@ -402,7 +458,12 @@ def recheck(
             return 0
         query = query.where(Prospect.id.in_(ids))
     if organization_id is not None:
-        query = query.where(Prospect.organization_id == organization_id)
+        groups = sa.select(Organization.id).where(Organization.parent_id == organization_id)
+        query = query.where(
+            sa.or_(
+                Prospect.organization_id == organization_id, Prospect.organization_id.in_(groups)
+            )
+        )
     count = 0
     for prospect in session.scalars(query):
         store(prospect, checker.check(prospect), checker.now)

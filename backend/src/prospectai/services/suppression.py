@@ -119,7 +119,7 @@ class SuppressionIndex:
         *,
         email: str | None = None,
         domains: tuple[str | None, ...] = (),
-        organization_id: int | None = None,
+        organization_ids: tuple[int, ...] = (),
         contact_id: int | None = None,
     ) -> SuppressionEntry | None:
         checks: list[SuppressionEntry | None] = []
@@ -128,8 +128,10 @@ class SuppressionIndex:
             checks.append(self.entries.get((SuppressionKind.EMAIL, normalized)))
             checks.append(self._domain(normalized.rpartition("@")[2]))
         checks.extend(self._domain(domain) for domain in domains)
-        if organization_id is not None:
-            checks.append(self.entries.get((SuppressionKind.ORGANIZATION, str(organization_id))))
+        checks.extend(
+            self.entries.get((SuppressionKind.ORGANIZATION, str(organization_id)))
+            for organization_id in organization_ids
+        )
         if contact_id is not None:
             checks.append(self.entries.get((SuppressionKind.CONTACT, str(contact_id))))
         return next((entry for entry in checks if entry is not None), None)
