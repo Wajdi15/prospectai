@@ -174,6 +174,13 @@ class DraftUpdate(BaseModel):
     resume_id: int | None = None
 
 
+class DraftApprove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The user checked the sentences in `warnings`.
+    confirm_warnings: bool = False
+
+
 class DraftSent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -209,6 +216,8 @@ class DraftOut(BaseModel):
     language: str
     evidence_ids: list[int]
     requirements: list[Requirement]
+    # Sentences the user must confirm before approving.
+    warnings: list[str]
     created_at: datetime
     updated_at: datetime
     approved_at: datetime | None

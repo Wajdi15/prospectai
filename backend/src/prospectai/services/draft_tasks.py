@@ -43,6 +43,7 @@ from prospectai.services.drafts import (
     DraftError,
     DraftTarget,
     ensure_no_open_draft,
+    ensure_nobody_listed_is_named,
     evidence_ids,
     new_draft,
     target,
@@ -301,6 +302,7 @@ def import_draft_result(
     subject, body = check_text(result, task)
     found = target(session, preferences, task.prospect_id, task.channel_id)
     ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
+    ensure_nobody_listed_is_named(found, subject, body)
     draft = new_draft(
         session,
         found,

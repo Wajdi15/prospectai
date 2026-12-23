@@ -11,6 +11,7 @@ from prospectai.api.deps import PathsDep, SessionDep
 from prospectai.db.enums import DraftStatus, ResearchMode
 from prospectai.db.models import Campaign, ContactChannel, Draft, Prospect
 from prospectai.schemas.drafts import (
+    DraftApprove,
     DraftCreate,
     DraftExport,
     DraftOut,
@@ -70,6 +71,7 @@ def _out(session: SessionDep, draft: Draft) -> DraftOut:
         language=draft.language,
         evidence_ids=draft.evidence_ids or [],
         requirements=draft.requirements or [],
+        warnings=draft.warnings or [],
         created_at=draft.created_at,
         updated_at=draft.updated_at,
         approved_at=draft.approved_at,
@@ -154,12 +156,14 @@ def update_draft(draft_id: int, body: DraftUpdate, session: SessionDep) -> Draft
 
 
 @router.post("/{draft_id}/approve", response_model=DraftOut)
-def approve_draft(draft_id: int, session: SessionDep, paths: PathsDep) -> DraftOut:
+def approve_draft(
+    draft_id: int, session: SessionDep, paths: PathsDep, body: DraftApprove | None = None
+) -> DraftOut:
+    confirmed = body is not None and body.confirm_warnings
     try:
         draft = service.get_draft(session, draft_id)
-        return _out(
-            session, service.approve_draft(session, load_preferences(paths).outreach, draft)
-        )
+        outreach = load_preferences(paths).outreach
+        return _out(session, service.approve_draft(session, outreach, draft, confirmed))
     except service.DraftError as exc:
         session.rollback()
         raise _error(exc) from exc

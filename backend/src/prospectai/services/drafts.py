@@ -10,6 +10,10 @@ A draft has two parts:
 Every step re-runs the eligibility check: a draft is never created, approved or exported for
 a channel that is not eligible at that moment. Only one open draft per prospect and channel,
 and for a startup or research group only one open message in total (services/direct.py).
+
+Messages to startups and professors have their own wording and two more checks
+(services/direct_text.py): sentences that need the user's confirmation, and names of people on
+the do-not-contact list.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ActivityKind,
     DraftOrigin,
     DraftStatus,
@@ -33,7 +38,6 @@ from prospectai.db.enums import (
     OutreachPurpose,
     ProspectKind,
     ProspectStatus,
-    QualificationKind,
 )
 from prospectai.db.models import (
     Activity,
@@ -46,6 +50,15 @@ from prospectai.db.models import (
 )
 from prospectai.paths import AppPaths
 from prospectai.services import direct
+from prospectai.services.direct_text import (
+    background_sentence,
+    direct_greeting,
+    direct_template,
+    join_words,
+    listed_name,
+    qualifications_sentence,
+    text_warnings,
+)
 from prospectai.services.draft_attachments import (
     Attachment,
     AttachmentError,
@@ -76,6 +89,7 @@ OPT_OUT_LINE = (
 )
 AD_LINE = "This is an unsolicited commercial message offering my services."
 EARLY_STATUSES = (ProspectStatus.NEW, ProspectStatus.REVIEWING, ProspectStatus.SHORTLISTED)
+CONFIRM_WARNINGS = "Check the marked sentences and confirm that they are true before approving."
 _LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u2028\u2029]+")
 
 
@@ -172,13 +186,9 @@ def evidence_ids(session: Session, target: DraftTarget) -> list[int]:
 # --- text -----------------------------------------------------------------------------------
 
 
-def _join(items: list[str]) -> str:
-    if len(items) <= 1:
-        return "".join(items)
-    return f"{', '.join(items[:-1])} and {items[-1]}"
-
-
 def greeting(target: DraftTarget) -> str:
+    if target.prospect.kind in DIRECT_KINDS:
+        return direct_greeting(target)
     contact: Contact | None = target.channel.contact
     if contact is not None:
         return f"Dear {contact.full_name},"
@@ -192,6 +202,9 @@ def template_text(target: DraftTarget) -> tuple[str, str]:
     """Subject and body from stored facts only: the opportunity, the organization and the
     approved profile. Nothing is guessed; missing facts are simply left out."""
     prospect = target.prospect
+    if prospect.kind in DIRECT_KINDS:
+        subject, body = direct_template(target)
+        return one_line(subject, MAX_SUBJECT), body
     profile = target.profile
     opportunity = prospect.opportunity
     organization = prospect.organization
@@ -208,23 +221,16 @@ def template_text(target: DraftTarget) -> tuple[str, str]:
         if part
     )
     skills = Terms((profile.skills if profile else None) or []).found_in(posting)[:5]
-    headline = (profile.headline or "").strip() if profile else ""
-    qualifications = [
-        str(item.get("text", "")).strip()
-        for item in (profile.qualifications if profile else None) or []
-        if item.get("kind") != QualificationKind.EXPERIENCE and str(item.get("text", "")).strip()
-    ][:2]
-
-    about = f"My background: {headline.rstrip('.')}." if headline else ""
+    about = background_sentence(profile)
     if target.eligibility.purpose == OutreachPurpose.CLIENT:
         services = list((profile.services_offered if profile else None) or [])[:3]
         subject = f"{services[0]} for {org_name}" if services else f"Working with {org_name}"
         where = f", published on {source}" if source else ""
         sentences = [f"I am contacting you about “{title}”{where}.", about]
         if services:
-            sentences.append(f"I offer {_join(services)}.")
+            sentences.append(f"I offer {join_words(services)}.")
         if skills:
-            sentences.append(f"You mention {_join(skills)}, which I work with.")
+            sentences.append(f"You mention {join_words(skills)}, which I work with.")
         ask = "If this is useful, I would be glad to send a short proposal or talk for 15 minutes."
     else:
         if prospect.kind == ProspectKind.JOB:
@@ -235,9 +241,8 @@ def template_text(target: DraftTarget) -> tuple[str, str]:
             opening = f"I am writing about “{title}” at {org_name}"
         sentences = [f"{opening}{f', as published on {source}' if source else ''}.", about]
         if skills:
-            sentences.append(f"The posting mentions {_join(skills)}, which I work with.")
-        if qualifications:
-            sentences.append(f"My qualifications include {_join(qualifications)}.")
+            sentences.append(f"The posting mentions {join_words(skills)}, which I work with.")
+        sentences.append(qualifications_sentence(profile))
         ask = "I would be glad to send my CV and to discuss how I could contribute."
     paragraph = " ".join(sentence for sentence in sentences if sentence)
     lines = [greeting(target), "", paragraph, "", ask, "", "Kind regards,"]
@@ -299,6 +304,23 @@ def to_eml(recipient: str, subject: str, text: str, attachment: Attachment | Non
 # --- lifecycle ------------------------------------------------------------------------------
 
 
+def warnings_for(prospect: Prospect | None, subject: str, body: str) -> list[str]:
+    """Sentences to confirm. An advertised job may be named, so other prospects have none."""
+    if prospect is None or prospect.kind not in DIRECT_KINDS:
+        return []
+    return text_warnings(subject, body)
+
+
+def ensure_nobody_listed_is_named(target: DraftTarget, subject: str, body: str) -> None:
+    if target.prospect.kind not in DIRECT_KINDS:
+        return
+    name = listed_name(target.eligibility, subject, body)
+    if name is not None:
+        raise DraftError(
+            f"This message names {name}, who is on your do-not-contact list. Change the text first."
+        )
+
+
 def get_draft(session: Session, draft_id: int) -> Draft:
     draft = session.get(Draft, draft_id)
     if draft is None:
@@ -321,6 +343,7 @@ def new_draft(
     choices = []
     if can_attach(target.prospect, channel.channel.value):
         choices = resume_choices(session, target.prospect.id)
+    subject, body = one_line(subject, MAX_SUBJECT), body.strip()[:MAX_BODY]
     draft = Draft(
         prospect_id=target.prospect.id,
         contact_channel_id=channel.channel.id,
@@ -329,8 +352,9 @@ def new_draft(
         purpose=target.eligibility.purpose,
         recipient=channel.channel.value,
         recipient_name=channel.contact.full_name if channel.contact else None,
-        subject=one_line(subject, MAX_SUBJECT),
-        body=body.strip()[:MAX_BODY],
+        subject=subject,
+        body=body,
+        warnings=warnings_for(target.prospect, subject, body),
         language=language,
         resume_id=choices[0].id if choices else None,
         evidence_ids=evidence if evidence is not None else evidence_ids(session, target),
@@ -362,6 +386,7 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     reason = direct.open_message_reason(session, found.prospect, exclude_draft_id=draft.id)
     if reason is not None:
         raise DraftError(reason)
+    ensure_nobody_listed_is_named(found, draft.subject, draft.body)
     # Rules or the profile may have changed since the draft was written.
     draft.requirements = [r.value for r in found.channel.requirements]
     return found
@@ -398,6 +423,8 @@ def update_draft(
         if not body.strip():
             raise DraftError("The message cannot be empty.")
         draft.body = body.strip()[:MAX_BODY]
+    prospect = session.get(Prospect, draft.prospect_id)
+    draft.warnings = warnings_for(prospect, draft.subject, draft.body)
     # Any change needs a new review before it can be exported.
     draft.status = DraftStatus.DRAFT
     draft.approved_at = None
@@ -405,8 +432,16 @@ def update_draft(
     return draft
 
 
-def approve_draft(session: Session, preferences: OutreachPreferences, draft: Draft) -> Draft:
+def approve_draft(
+    session: Session,
+    preferences: OutreachPreferences,
+    draft: Draft,
+    confirm_warnings: bool = False,
+) -> Draft:
+    """The confirmation is not stored: it is for this text, and an edit asks for it again."""
     _recheck(session, preferences, draft)
+    if draft.warnings and not confirm_warnings:
+        raise DraftError(CONFIRM_WARNINGS)
     draft.status = DraftStatus.APPROVED
     draft.approved_at = utcnow()
     session.commit()

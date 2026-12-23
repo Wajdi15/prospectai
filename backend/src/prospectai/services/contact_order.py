@@ -432,6 +432,19 @@ def _head_rank(parts: list[str]) -> int:
     return best
 
 
+def _names_professor(part: str, *, first: bool) -> bool:
+    """Whether this part of a title is a professorship of the person who holds the title."""
+    professor = _PROFESSOR.search(part)
+    if not professor or not _RANK_WORDS.issuperset(part[: professor.start()].split()):
+        return False
+    after = part[professor.end() :].split()
+    # Followed by a name it may say whose group this is, unless it opens the title.
+    owned = after and after[0] not in _SUBJECT and not _OWNED.isdisjoint(after)
+    return not owned and (
+        first or not after or after[0] in _SUBJECT or _RANK_ENDINGS.issuperset(after)
+    )
+
+
 def _leads(part: str, *, first: bool) -> bool:
     """Whether this part of a title names a professor or the leader of a group."""
     group = _GROUP.search(part)
@@ -442,15 +455,8 @@ def _leads(part: str, *, first: bool) -> bool:
         is_job = _FUNCTION.search(part[group.end() :] if named else part)
         if not is_job and (first or not after or after[0] in _AFTER_GROUP):
             return True
-    professor = _PROFESSOR.search(part)
-    if professor and _RANK_WORDS.issuperset(part[: professor.start()].split()):
-        after = part[professor.end() :].split()
-        # Followed by a name it may say whose group this is, unless it opens the title.
-        owned = after and after[0] not in _SUBJECT and not _OWNED.isdisjoint(after)
-        if not owned and (
-            first or not after or after[0] in _SUBJECT or _RANK_ENDINGS.issuperset(after)
-        ):
-            return True
+    if _names_professor(part, first=first):
+        return True
     return first and bool(re.match(CHAIR_OR_LECTURER, part)) and not _BODY.search(part)
 
 
@@ -463,12 +469,16 @@ def _influences_hiring(part: str) -> bool:
     )
 
 
+def _normalized(role_title: str) -> str:
+    # Whitespace first: a line break must not end a former part, and patterns stay linear.
+    return unicodedata.normalize("NFC", " ".join(role_title.split()).casefold())
+
+
 def person_rank(kind: ProspectKind, role_title: str | None) -> int:
     """1 is the best person to write to. A title that fits several groups takes the best."""
     if kind not in ORDERED_KINDS or not role_title:
         return OTHER
-    # Whitespace first: a line break must not end a former part, and patterns stay linear.
-    title = unicodedata.normalize("NFC", " ".join(role_title.split()).casefold())
+    title = _normalized(role_title)
     if any(re.search(mark, title) for mark in GONE_MARKS) or _RETIRED.search(_fold(title)):
         return OTHER
     parts = _parts(title)
@@ -485,6 +495,17 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         if rank != OTHER:
             return rank
     return 3 if any(map(_influences_hiring, parts)) else OTHER
+
+
+def is_professor(role_title: str | None) -> bool:
+    """Whether the title makes this person a professor now.
+
+    "Group Leader, Chair of Prof. Sample" leads a group too, but only names somebody else's title.
+    """
+    if not role_title or person_rank(ProspectKind.PROFESSOR, role_title) != 1:
+        return False
+    parts = _parts(_normalized(role_title))
+    return any(_names_professor(part, first=not i) for i, part in enumerate(parts))
 
 
 def is_application_address(value: str) -> bool:

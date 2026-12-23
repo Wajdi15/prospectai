@@ -1,0 +1,763 @@
+"""The wording of messages without an advertised job, and the warnings about risky sentences."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from prospectai.db.base import utcnow
+from prospectai.db.enums import ChannelType, ProspectKind, SignalType, WantedPosition
+from prospectai.db.models import Contact, Draft, Prospect
+from prospectai.schemas.direct import DirectRequest, DirectSignal
+from prospectai.services.contact_order import is_professor
+from prospectai.services.direct_text import POSITION_LABELS, direct_template, text_warnings
+from prospectai.services.drafts import DraftTarget, target, template_text
+from prospectai.services.eligibility import EligibilityChecker
+from prospectai.services.preferences import OutreachPreferences
+from prospectai.services.profile_service import ProfileService
+from prospectai.services.research_fields import FIELDS, field_terms
+from tests.direct_data import (
+    UNIVERSITY_DOMAIN,
+    add_channel,
+    add_person,
+    add_prospect,
+    make_professor,
+    make_startup,
+    share_channel,
+)
+from tests.test_claude_drafts import paste, result
+from tests.test_direct_limits import (
+    CTO,
+    INFO,
+    JOBS,
+    OFFICE,
+    PAGE,
+    do_not_contact,
+    professor_with_office,
+    start_run,
+    write_to,
+)
+
+CONFIRM = "Check the marked sentences and confirm that they are true before approving."
+NAMES = "This message names {}, who is on your do-not-contact list. Change the text first."
+STARTUP_SIGNALS = (SignalType.FUNDING, SignalType.LAUNCH, SignalType.GROWING_TEAM)
+PROFESSOR_SIGNALS = (SignalType.PUBLICATION, SignalType.PROJECT)
+
+
+def advertised(sentence: str) -> str:
+    return f"This sentence says that a job is advertised: “{sentence}”. Keep it only if it is true."
+
+
+def was_read(sentence: str) -> str:
+    return f"This sentence says that you read something: “{sentence}”. Keep it only if it is true."
+
+
+def look_up(session: Session, prospect: Prospect, value: str | None = None) -> DraftTarget:
+    """What a draft for this address, or for the first channel of the prospect, starts from."""
+    checker = EligibilityChecker(session, ProfileService(session).get(), OutreachPreferences())
+    channels = checker.check(prospect).channels
+    found = next(c for c in channels if value in (None, c.channel.value))
+    return target(session, OutreachPreferences(), prospect.id, found.channel.id)
+
+
+def set_signal(session: Session, prospect: Prospect, **values: Any) -> None:
+    signal = {"type": SignalType.FUNDING, "title": "Acme Example grows", "year": utcnow().year}
+    signal |= {"url": "https://news.example.org/acme", **values}
+    prospect.opportunity.signal = DirectSignal(**signal).model_dump(mode="json")
+    session.commit()
+
+
+def set_request(
+    session: Session, prospect: Prospect, position: WantedPosition, fields: tuple[str, ...] = ()
+) -> None:
+    request = DirectRequest(position=position, fields=list(fields))
+    prospect.direct_request = request.model_dump(mode="json")
+    session.commit()
+
+
+def set_profile(session: Session, **values: Any) -> None:
+    profile = ProfileService(session).get()
+    assert profile is not None
+    for name, value in values.items():
+        setattr(profile, name, value)
+    session.commit()
+
+
+# --- the template ---------------------------------------------------------------------------
+
+TEMPLATES = {
+    WantedPosition.JUNIOR_JOB: (
+        "Spontaneous application: Backend Engineer",
+        "I am looking for a junior full-time position as Backend Engineer, and I am writing",
+        "I am looking for a junior full-time software position, and",
+    ),
+    WantedPosition.ANY_SOFTWARE: (
+        "Spontaneous application: Backend Engineer",
+        "I am looking for a software role such as Backend Engineer, and I am writing",
+        "I am looking for a software role, and",
+    ),
+    WantedPosition.INTERNSHIP: (
+        "Internship request: Backend Engineer",
+        "I am looking for an internship or graduate position as Backend Engineer, and I am writing",
+        "I am looking for an internship or graduate position in software, and",
+    ),
+    WantedPosition.DOCTORATE: (
+        "PhD inquiry: Quantum computing",
+        "I am writing to ask about a doctorate in your group.",
+        "PhD inquiry: Data Systems Group",
+    ),
+    WantedPosition.RESEARCH_JOB: (
+        "Research position inquiry: Quantum computing",
+        "I am writing to ask about a research position in your group.",
+        "Research position inquiry: Data Systems Group",
+    ),
+    WantedPosition.RESEARCH_STAY: (
+        "Research stay inquiry: Quantum computing",
+        "I am writing to ask about a research stay or internship in your group.",
+        "Research stay inquiry: Data Systems Group",
+    ),
+}
+FOR_STARTUPS = (
+    WantedPosition.JUNIOR_JOB,
+    WantedPosition.ANY_SOFTWARE,
+    WantedPosition.INTERNSHIP,
+)
+
+
+def make_for(session: Session, position: WantedPosition) -> Prospect:
+    prospect = make_startup(session) if position in FOR_STARTUPS else make_professor(session)
+    set_request(session, prospect, position, ("Quantum computing", "Fintech"))
+    return prospect
+
+
+@pytest.mark.parametrize("position", list(WantedPosition))
+def test_template_per_position(
+    onboarded: TestClient, session: Session, position: WantedPosition
+) -> None:
+    prospect = make_for(session, position)
+    subject, body = direct_template(look_up(session, prospect))
+    expected_subject, phrase, _ = TEMPLATES[position]
+    assert subject == expected_subject and phrase in body
+    startup = position in FOR_STARTUPS
+    for signal in STARTUP_SIGNALS if startup else PROFESSOR_SIGNALS:
+        set_signal(session, prospect, type=signal)
+        found = look_up(session, prospect)
+        assert text_warnings(*direct_template(found)) == []
+        assert template_text(found) == direct_template(found)
+
+
+@pytest.mark.parametrize("position", list(WantedPosition))
+def test_template_without_role_or_field(
+    onboarded: TestClient, session: Session, position: WantedPosition
+) -> None:
+    set_profile(session, target_roles=[])
+    prospect = make_for(session, position)
+    set_request(session, prospect, position)
+    subject, body = direct_template(look_up(session, prospect))
+    *_, without = TEMPLATES[position]
+    if position in FOR_STARTUPS:
+        assert subject == "Spontaneous application to Acme Example" and without in body
+    else:
+        assert subject == without
+    assert text_warnings(subject, body) == []
+
+
+def test_whole_text_for_a_startup(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    created = write_to(onboarded, prospect, CTO).json()
+    assert created["subject"] == "Spontaneous application: Backend Engineer"
+    assert created["warnings"] == []
+    assert created["body"] == (
+        "Dear Sam Sample,\n\n"
+        "I saw on news.example.org the news “Acme Example raises a seed round”. I am looking for a "
+        "junior full-time position as Backend Engineer, and I am writing although you may not have "
+        "an opening right now. My background: Backend engineer. You work with Python and FastAPI, "
+        "which I also use. My qualifications include MSc in Computer Science.\n\n"
+        "I would be glad to tell you more and to hear whether this could be useful to you.\n\n"
+        "Kind regards,"
+    )
+
+
+def test_whole_text_for_a_professor(onboarded: TestClient, session: Session) -> None:
+    prospect = make_professor(session)
+    prospect.opportunity.description = "The group writes its query planner in Python."
+    session.commit()
+    assert direct_template(look_up(session, prospect)) == (
+        "PhD inquiry: Data and databases",
+        "Dear Professor Sam Sample,\n\n"
+        "I am writing to ask about a doctorate in your group. I saw the publication “Query "
+        f"planning for shared databases” ({utcnow().year}) on cs.example.edu. My background: "
+        "Backend engineer. You work with Python, which I also use. My qualifications include "
+        "MSc in Computer Science.\n\n"
+        "Would you have, or expect, a place that could fit my background?\n\n"
+        "Kind regards,",
+    )
+    set_signal(session, prospect, type=SignalType.PROJECT, title="Shared Plans", year=2026)
+    body = direct_template(look_up(session, prospect))[1]
+    assert "I saw the project “Shared Plans” (2026) on news.example.org." in body
+
+
+@pytest.mark.parametrize("position", list(WantedPosition))
+def test_template_names_no_job_and_no_attachment(
+    onboarded: TestClient, session: Session, position: WantedPosition
+) -> None:
+    subject, body = direct_template(look_up(session, make_for(session, position)))
+    text = f"{subject}\n{body}".casefold()
+    for word in (
+        "attach",
+        "résumé",
+        "resume",
+        " cv",
+        "posting",
+        "advert",
+        "vacancy",
+        "apply",
+        "read",
+    ):
+        assert word not in text
+
+
+def test_growing_team_sentence(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    set_signal(session, prospect, type=SignalType.GROWING_TEAM, title="Join us")
+    body = direct_template(look_up(session, prospect))[1]
+    assert "I saw on news.example.org that your team is growing. I am looking" in body
+    assert "Join us" not in body
+
+
+def test_quoted_title_is_cleaned(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    cases = [
+        ("  Acme\n Example\u00a0 grows ", "the news “Acme Example grows”."),
+        ("Acme calls it “the next step”", "the news “Acme calls it the next step”."),
+        ('„Acme" «grows»', "the news “Acme grows”."),
+        ("Acme grows: https://evil.example.net/x?y=1", "the news “Acme grows”."),
+        ("Acme grows, see evil.example.net/x now", "the news “Acme grows, see now”."),
+        ("Write to kim@example.com, Acme grows", "the news “Write to Acme grows”."),
+        ("Booking.example raises 3.5/4 of its goal", "“Booking.example raises 3.5/4 of its goal”"),
+        ("Acme\u202e gr\u00adows\u200b", "the news “Acme grows”."),
+        ("x" * 160, f"“{'x' * 160}”"),
+        ("x" * 161, f"“{'x' * 159}…”"),
+    ]
+    for title, shown in cases:
+        set_signal(session, prospect, title=title)
+        body = direct_template(look_up(session, prospect))[1]
+        assert shown in body
+        assert "://" not in body and "@" not in body
+
+
+def test_title_that_is_only_a_link_is_left_out(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    set_signal(session, prospect, title="https://news.example.org/acme")
+    body = direct_template(look_up(session, prospect))[1]
+    assert body.startswith("Dear Sam Sample,\n\nI am looking for")
+
+
+def test_unusable_signal_url_names_no_domain(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    for url in ("not a url", "https://[broken", "https://a b.example.com/", "x:y"):
+        set_signal(session, prospect, url=url)
+        body = direct_template(look_up(session, prospect))[1]
+        assert "I saw the news “Acme Example grows”." in body
+    set_signal(session, prospect, url=url, type=SignalType.GROWING_TEAM)
+    assert "I saw that your team is growing." in direct_template(look_up(session, prospect))[1]
+
+
+def test_title_with_a_risky_phrase_is_a_quote(onboarded: TestClient, session: Session) -> None:
+    """The user says neither: the words are the title of somebody else's text."""
+    prospect = make_startup(session)
+    set_signal(session, prospect, title="Is your job posting dead? What I read this year")
+    assert text_warnings(*direct_template(look_up(session, prospect))) == []
+
+
+def test_missing_profile_facts_are_left_out(onboarded: TestClient, session: Session) -> None:
+    set_profile(session, headline=None, skills=[], qualifications=[], target_roles=[])
+    prospect = make_startup(session)
+    prospect.opportunity.signal = None
+    prospect.direct_request = None
+    session.commit()
+    assert direct_template(look_up(session, prospect)) == (
+        "Spontaneous application to Acme Example",
+        "Dear Sam Sample,\n\n"
+        "I am looking for a position, and I am writing although you may not have an opening right "
+        "now.\n\n"
+        "I would be glad to tell you more and to hear whether this could be useful to you.\n\n"
+        "Kind regards,",
+    )
+    prospect = make_professor(session)
+    prospect.opportunity.signal = {"type": "publication"}  # not readable
+    prospect.direct_request = {"position": "king"}
+    session.commit()
+    subject, body = direct_template(look_up(session, prospect))
+    assert subject == "Research inquiry: Data Systems Group"
+    assert "I am writing to ask about a place in your group.\n\nWould you have" in body
+
+
+def test_skills_that_are_ordinary_words_are_not_claimed(
+    onboarded: TestClient, session: Session
+) -> None:
+    """ "You work with Go" would be made up when the site only has a go-to-market team."""
+    set_profile(session, skills=["Go", "R", "C", "Swift", "Rust"])
+    prospect = make_startup(session)
+    prospect.opportunity.description = (
+        "After its Series C, Acme Example grows its R&D and go-to-market teams at a swift pace."
+    )
+    session.commit()
+    assert "You work with" not in direct_template(look_up(session, prospect))[1]
+
+
+def test_experience_is_not_a_qualification(onboarded: TestClient, session: Session) -> None:
+    items = [
+        ("experience", "5 years at Example Labs"),
+        ("education", "MSc"),
+        ("language", "French"),
+    ]
+    set_profile(session, qualifications=[{"kind": k, "text": t} for k, t in items])
+    body = direct_template(look_up(session, make_startup(session)))[1]
+    assert "My qualifications include MSc and French." in body
+
+
+# --- the greeting ---------------------------------------------------------------------------
+
+
+def first_line(client: TestClient, prospect: Prospect, value: str) -> str:
+    response = write_to(client, prospect, value)
+    assert response.status_code == 201, response.text
+    draft = response.json()
+    assert client.post(f"/api/drafts/{draft['id']}/discard").status_code == 200
+    return draft["body"].splitlines()[0]
+
+
+def test_greets_the_head_at_a_shared_address(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    for value in (CTO, JOBS, INFO, PAGE):
+        assert first_line(onboarded, prospect, value) == "Dear Sam Sample,"
+    do_not_contact(onboarded, session, "Sam Sample")
+    assert first_line(onboarded, prospect, JOBS) == "Dear Robin Sample,"
+    do_not_contact(onboarded, session, "Robin Sample")
+    assert first_line(onboarded, prospect, JOBS) == "Dear Acme Example team,"
+
+
+def test_greets_the_professor_at_the_office(onboarded: TestClient, session: Session) -> None:
+    prospect = professor_with_office(session)
+    assert first_line(onboarded, prospect, OFFICE) == "Dear Professor Sam Sample,"
+
+
+def test_no_gender_and_no_guessed_title(onboarded: TestClient, session: Session) -> None:
+    prospect = make_professor(session)
+    person = session.scalars(sa.select(Contact)).one()
+    cases = [
+        ("Professor of Computer Science", True),
+        ("Prof. Dr.", True),
+        ("Univ.-Prof. Dr.-Ing.", True),
+        ("Associate Professor", True),
+        ("Professeure des universités", True),
+        ("Group Leader, Professor of Robotics", True),
+        ("Group Leader", False),
+        ("Principal Investigator", False),
+        ("Juniorprofessor", False),  # not the word "Professor"
+        ("Group Leader, Chair of Prof. Sample", False),
+        ("Group Leader, Professional Services", False),
+    ]
+    for role, professor in cases:
+        person.role_title = role
+        session.commit()
+        body = direct_template(look_up(session, prospect))[1]
+        assert body.startswith(f"Dear {'Professor ' if professor else ''}Sam Sample,\n"), role
+
+
+def test_title_in_the_name_is_not_repeated(onboarded: TestClient, session: Session) -> None:
+    prospect = make_professor(session, name="Prof. Dr. Sam Sample")
+    body = direct_template(look_up(session, prospect))[1]
+    assert body.startswith("Dear Prof. Dr. Sam Sample,\n")
+
+
+def test_somebody_elses_professor(onboarded: TestClient, session: Session) -> None:
+    prospect = make_professor(session)
+    role = "Secretary to Prof. Sample"
+    secretary = add_person(session, prospect.organization, "Kim Example", role, "https://x.example")
+    own = f"kim.example@{UNIVERSITY_DOMAIN}"
+    add_channel(session, secretary, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, own)
+    assert first_line(onboarded, prospect, own) == "Dear Kim Example,"
+    assert not is_professor(role) and not is_professor(None)
+
+
+def test_other_prospects_are_greeted_as_before(onboarded: TestClient, session: Session) -> None:
+    organization = make_startup(session).organization
+    for kind, shared in (
+        (ProspectKind.JOB, "Dear Hiring Manager,"),
+        (ProspectKind.RESEARCH, "Dear Acme Example team,"),
+    ):
+        prospect = add_prospect(session, organization, kind, "Engineer", f"https://{kind}.example")
+        assert first_line(onboarded, prospect, JOBS) == shared
+        assert first_line(onboarded, prospect, CTO) == "Dear Sam Sample,"
+
+
+# --- warnings -------------------------------------------------------------------------------
+
+ADVERTISED = [
+    # English
+    "I am writing about your job posting.",
+    "I saw your job ad on your website.",
+    "I saw your job advert.",
+    "Your advertisement caught my eye.",
+    "Thank you for your recent job advertisement.",
+    "I am interested in your vacancy.",
+    "Your vacancies look interesting.",
+    "Your ad describes my skills.",
+    "I saw your Senior Backend Engineer job posting.",
+    "Is one of your open positions right for me?",
+    "The job posting mentions Python.",
+    "I am applying for the advertised position.",
+    "I like the advertised PhD position.",
+    "I like the advertised post.",
+    "Are the advertised roles still open?",
+    "The job you have posted fits me.",
+    "The job you posted fits me.",
+    "The role you're advertising fits me.",
+    "The role you\u2019re currently advertising fits me.",
+    "The position that you recently advertised fits me.",
+    "The position as Backend Engineer that you advertised fits me.",
+    "The position advertised on your website fits me.",
+    "I saw that you are advertising a position in Berlin.",
+    "I bring the skills as advertised.",
+    "YOUR JOB POSTING mentions Python.",
+    "I saw your job\nposting.",
+    "I saw your\u00a0job \r\n  posting.",
+    "I saw your job\u2011posting.",
+    # French
+    "J'ai vu votre annonce.",
+    "Votre récente annonce m'intéresse.",
+    "Je réponds à votre offre d'emploi.",
+    "Je réponds à votre offre d\u2019emploi.",
+    "Je réponds à votre offre\nd\u2019emploi.",
+    "Vos offres d'emploi m'intéressent.",
+    "Votre offre de stage m'intéresse.",
+    "Le poste publié sur votre site m'intéresse.",
+    "Les postes récemment publiés m'intéressent.",
+    "Le poste que vous avez publié m'intéresse.",
+    "Le poste que vous avez publie\u0301 m'intéresse.",  # accent as a character of its own
+    "L'offre d'emploi que vous avez publiée m'intéresse.",
+    # German
+    "Ich habe Ihre Stellenanzeige gesehen.",
+    "In Ihrer Stellenanzeige steht Python.",
+    "Ihre aktuelle Stellenausschreibung passt zu mir.",
+    "Ihre Stellenausschreibungen passen zu mir.",
+    "Ich beziehe mich auf deine Stellenanzeige.",
+    "Ich beziehe mich auf eure Stellenanzeige.",
+    "Ich bewerbe mich auf Ihre Ausschreibung.",
+    "Die ausgeschriebene Stelle passt zu mir.",
+    "Ich interessiere mich für die ausgeschriebenen Stellen.",
+    "Ich interessiere mich für die ausgeschriebene Promotionsstelle.",
+    "Die Stelle, die Sie auf Ihrer Website ausgeschrieben haben, passt zu mir.",
+    "Ich habe gesehen, dass Sie eine Stelle ausgeschrieben haben.",
+    "Ich habe gesehen, dass Sie eine Stelle für Entwickler ausgeschrieben haben.",
+]
+READ = [
+    # English
+    "I read your paper.",
+    "I have read your paper.",
+    "I've read your paper.",
+    "I\u2019ve read your paper.",
+    "I\u02bcve just read your paper.",
+    "I`ve read your paper.",
+    "I recently read about your group.",
+    "I have carefully read your work.",
+    "I have with great interest read your work.",
+    "I've\nread your paper.",
+    "Your paper, which I read last week, is great.",
+    "I enjoyed reading about your group.",
+    "I really enjoyed reading your paper.",
+    "After reading your paper, I am curious.",
+    "Reading your paper made me curious.",
+    "Reading your recent paper made me curious.",
+    "Having read your work, I am curious.",
+    "I had the chance to read your thesis.",
+    # French
+    "J'ai lu votre article.",
+    "J\u2019ai lu votre article.",
+    "J'ai récemment lu votre article.",
+    "J'ai lu avec intérêt votre article.",
+    "Votre publication, que j'ai lue hier, est claire.",
+    "J'ai eu le plaisir de lire votre article.",
+    "Je viens de lire votre article.",
+    "À la lecture de votre article, une question se pose.",
+    "A la lecture de votre article, une question se pose.",
+    "En lisant votre article, une question se pose.",
+    # German
+    "Ich habe Ihren Artikel gelesen.",
+    "Ihren Artikel habe ich mit Interesse gelesen.",
+    "Ich habe Ihren Artikel\nmit großem Interesse gelesen.",
+    "Ihr Artikel, den ich gelesen habe, ist klar.",
+    "Ich habe „Is SQL dead? A study“ gelesen.",
+    "Ich habe den Artikel von Prof. Sample gelesen.",
+    "Beim Lesen Ihres Artikels kam eine Frage auf.",
+    "Beim Lesen Ihrer Arbeit kam eine Frage auf.",
+]
+WARNING_CASES = [(text, advertised) for text in ADVERTISED] + [(text, was_read) for text in READ]
+
+
+@pytest.mark.parametrize(("text", "expected"), WARNING_CASES)
+def test_warnings(text: str, expected: Any) -> None:
+    sentence = " ".join(text.split()).replace("e\u0301", "é")
+    assert text_warnings("Hello", text) == [expected(sentence)]
+    # In the middle of a message, and also in the subject.
+    message = f"Dear Sam Sample,\n\nThank you. {text} I would like to talk.\n\nKind regards,"
+    assert text_warnings("Hello", message) == [expected(sentence)]
+    assert text_warnings(text, "Hello.") == [expected(sentence)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please ask your administrator.",
+        "I like your ad hoc queries and your adventurous team.",
+        "I wrote a plugin for your open source job scheduler.",
+        "You may not have an opening right now.",
+        "I am writing without an advertised opening.",
+        "I know this is an unadvertised role.",
+        "I am looking for a non-advertised position.",
+        "I am looking for a role and saw that you announced a seed round.",
+        "I saw the post you published about databases.",
+        "I am ready to learn, and I already use Python.",
+        "I can read and write German.",
+        "I build tools for reading groups and for thread pools.",
+        "Your approach spread quickly. We read a lot.",
+        "J'ai vu votre annonce de levée de fonds.",
+        "J'ai vu l'annonce concernant votre produit.",
+        "Votre offre logicielle m'intéresse.",
+        "J'ai plus de deux ans d'expérience et je lis l'allemand.",
+        "Ich habe viel gelernt.",
+        "Ich habe viel gelernt. Ihre Artikel werden gern gelesen.",
+        "Ich schreibe, obwohl Sie keine Stelle ausgeschrieben haben.",
+        "Ihre Stelle im Markt und Ihre Anzeigetafel gefallen mir.",
+        "I saw the publication “After reading your job posting” on example.org.",
+    ],
+)
+def test_harmless_sentences(text: str) -> None:
+    assert text_warnings("Hello", text) == []
+
+
+def test_each_sentence_once_per_kind_in_text_order() -> None:
+    both = "I read your job posting, and I read your paper."
+    body = (
+        "Dear Sam Sample\n\n"
+        f"I've read your paper. {both}\nYour ad is short; your vacancy is not.\n\n{both}"
+    )
+    assert text_warnings("Your vacancy", body) == [
+        advertised("Your vacancy"),
+        was_read("Dear Sam Sample I've read your paper."),
+        advertised(both),
+        was_read(both),
+        advertised("Your ad is short; your vacancy is not."),
+    ]
+
+
+def test_long_sentence_is_cut_around_the_phrase() -> None:
+    start = f"I read {'many ' * 60}papers."
+    assert text_warnings("", start) == [was_read(f"{start[:199].rstrip()}…")]
+    late = f"{'Well, ' * 60}I read your paper."
+    assert text_warnings("", late) == [was_read("…I read your paper.")]
+    middle = f"{'Well, ' * 60}{start}"
+    shown = text_warnings("", middle)[0].split("“")[1].split("”")[0]
+    assert shown.startswith("…I read many") and shown.endswith("…") and len(shown) <= 200
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["habe ", "your ", "I ", "a. ", "“", '"a ', "die Stelle, die ", "ausgeschriebene ", "x", " \n"],
+)
+def test_long_text_stays_fast(unit: str) -> None:
+    body = "I " + (unit * 8000)[:7990] + " x"
+    started = time.perf_counter()
+    text_warnings("Hello", body)
+    assert time.perf_counter() - started < 2
+
+
+# --- warnings of a stored draft -------------------------------------------------------------
+
+
+def edit(client: TestClient, draft_id: int, **changes: Any) -> dict[str, Any]:
+    response = client.patch(f"/api/drafts/{draft_id}", json=changes)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def approve(client: TestClient, draft_id: int, body: Any = None) -> tuple[int, str]:
+    response = client.post(f"/api/drafts/{draft_id}/approve", json=body)
+    return response.status_code, response.json().get("detail") or response.json()["status"]
+
+
+def test_negated_sentence_only_warns(onboarded: TestClient, session: Session) -> None:
+    draft_id = write_to(onboarded, make_startup(session), CTO).json()["id"]
+    sentence = "I know that this is not an advertised position."
+    draft = edit(onboarded, draft_id, body=f"Hello,\n\n{sentence}")
+    assert draft["warnings"] == [advertised(sentence)]
+    for body in (None, {}, {"confirm_warnings": False}):
+        assert approve(onboarded, draft_id, body) == (409, CONFIRM)
+    session.expire_all()
+    assert session.get(Draft, draft_id).status.value == "draft"
+    assert onboarded.post(f"/api/drafts/{draft_id}/approve", json={"sure": True}).status_code == 422
+    assert approve(onboarded, draft_id, {"confirm_warnings": True}) == (200, "approved")
+    assert onboarded.post(f"/api/drafts/{draft_id}/export").status_code == 200
+
+
+def test_editing_recomputes_warnings(onboarded: TestClient, session: Session) -> None:
+    draft_id = write_to(onboarded, make_startup(session), CTO).json()["id"]
+    risky = "I read your blog."
+    assert edit(onboarded, draft_id, body=risky)["warnings"] == [was_read(risky)]
+    assert approve(onboarded, draft_id, {"confirm_warnings": True})[0] == 200
+    # The confirmation was for the earlier text, whatever was changed since.
+    draft = edit(onboarded, draft_id, subject="Your vacancy")
+    assert draft["warnings"] == [advertised("Your vacancy"), was_read(risky)]
+    assert approve(onboarded, draft_id) == (409, CONFIRM)
+    assert edit(onboarded, draft_id, subject="Hello", body="Hello.")["warnings"] == []
+    assert approve(onboarded, draft_id) == (200, "approved")
+
+
+def test_imported_draft_has_warnings(onboarded: TestClient, session: Session) -> None:
+    run = start_run(onboarded, make_startup(session), CTO)
+    sentence = "Ihren Artikel habe ich mit Interesse gelesen."
+    body = f"Guten Tag Sam Sample,\n\n{sentence}\n\nFreundliche Grüße"
+    response = paste(onboarded, run, result(run["task_id"], body=body, language="de"))
+    assert response.status_code == 200, response.text
+    draft_id = response.json()["run"]["draft_id"]
+    draft = onboarded.get(f"/api/drafts/{draft_id}").json()
+    assert draft["warnings"] == [was_read(sentence)]
+    assert approve(onboarded, draft_id) == (409, CONFIRM)
+
+
+def test_job_drafts_have_no_warnings(onboarded: TestClient, session: Session) -> None:
+    organization = make_startup(session).organization
+    for kind in (ProspectKind.JOB, ProspectKind.RESEARCH):
+        prospect = add_prospect(session, organization, kind, "Engineer", f"https://{kind}.example")
+        draft_id = write_to(onboarded, prospect, JOBS).json()["id"]
+        draft = edit(onboarded, draft_id, body="I read your job posting.")
+        assert draft["warnings"] == []
+        assert approve(onboarded, draft_id) == (200, "approved")
+
+
+# --- people on the do-not-contact list ------------------------------------------------------
+
+
+@pytest.mark.parametrize("address", [None, CTO])
+def test_stored_text_that_names_a_listed_person(
+    onboarded: TestClient, session: Session, address: str | None
+) -> None:
+    draft_id = write_to(onboarded, make_startup(session), JOBS).json()["id"]
+    do_not_contact(onboarded, session, "Sam Sample", address)
+    refusal = NAMES.format("Sam Sample")
+    assert approve(onboarded, draft_id) == (409, refusal)
+    for changes in (
+        {"body": "Dear SAM  SÁMPLE,\n\nHello."},
+        {"body": "Dear Sam\nSample,\n\nHello."},
+        {"body": "Hello from Sam Sample's fan."},
+        {"body": "Hello.", "subject": "For Sam Sample"},
+    ):
+        edit(onboarded, draft_id, **changes)
+        assert approve(onboarded, draft_id) == (409, refusal)
+    # Only whole names count.
+    edit(onboarded, draft_id, subject="Hello", body="Hello Sam, I like samples. Balsam Sample.")
+    assert approve(onboarded, draft_id) == (200, "approved")
+
+
+@pytest.mark.parametrize("step", ["export", "export.eml"])
+def test_person_listed_after_approval(onboarded: TestClient, session: Session, step: str) -> None:
+    draft_id = write_to(onboarded, make_startup(session), JOBS).json()["id"]
+    assert approve(onboarded, draft_id) == (200, "approved")
+    do_not_contact(onboarded, session, "Sam Sample")
+    refused = onboarded.post(f"/api/drafts/{draft_id}/{step}")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == NAMES.format("Sam Sample")
+    session.expire_all()
+    assert session.get(Draft, draft_id).status.value == "approved"
+
+
+def test_person_without_a_channel_counts_too(onboarded: TestClient, session: Session) -> None:
+    draft_id = write_to(onboarded, make_startup(session), JOBS).json()["id"]
+    do_not_contact(onboarded, session, "Robin Sample")
+    assert approve(onboarded, draft_id) == (200, "approved")
+    edit(onboarded, draft_id, body="Hello Sam Sample, please ask Robin Sample.")
+    assert approve(onboarded, draft_id) == (409, NAMES.format("Robin Sample"))
+
+
+def test_name_is_found_without_its_title(onboarded: TestClient, session: Session) -> None:
+    prospect = make_professor(session, name="Prof. Dr. Sam Sample")
+    share_channel(session, prospect, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL, OFFICE)
+    add_person(session, prospect.organization, "Kim Example", "Group Leader", "https://x.example")
+    session.commit()
+    draft_id = write_to(onboarded, prospect, OFFICE).json()["id"]
+    do_not_contact(onboarded, session, "Prof. Dr. Sam Sample")
+    edit(onboarded, draft_id, body="Dear Sam Sample,\n\nHello.")
+    assert approve(onboarded, draft_id) == (409, NAMES.format("Prof. Dr. Sam Sample"))
+    edit(onboarded, draft_id, body="Dear Kim Example,\n\nHello.")
+    assert approve(onboarded, draft_id) == (200, "approved")
+
+
+def test_late_result_naming_a_listed_person(onboarded: TestClient, session: Session) -> None:
+    run = start_run(onboarded, make_startup(session), JOBS)
+    do_not_contact(onboarded, session, "Sam Sample")
+    refused = paste(onboarded, run, result(run["task_id"]))
+    assert refused.status_code == 422 and NAMES.format("Sam Sample") in refused.json()["detail"]
+    assert session.scalars(sa.select(Draft)).all() == []
+    # The run is still waiting, so a corrected result can be pasted.
+    body = result(run["task_id"])["body"].replace("Sam Sample", "Robin Sample")
+    assert paste(onboarded, run, result(run["task_id"], body=body)).status_code == 200
+
+
+def test_job_draft_may_name_a_listed_person(onboarded: TestClient, session: Session) -> None:
+    organization = make_startup(session).organization
+    job = add_prospect(session, organization, ProspectKind.JOB, "Engineer", "https://job.example")
+    draft_id = write_to(onboarded, job, JOBS).json()["id"]
+    edit(onboarded, draft_id, body="Dear Sam Sample,\n\nHello.")
+    do_not_contact(onboarded, session, "Sam Sample")
+    assert approve(onboarded, draft_id) == (200, "approved")
+
+
+# --- fields and labels ----------------------------------------------------------------------
+
+
+def test_field_terms() -> None:
+    assert list(FIELDS) == [
+        "AI and machine learning",
+        "Software engineering",
+        "Data and databases",
+        "Security, cloud and networks",
+        "Health tech",
+        "Quantum computing",
+        "Fintech",
+    ]
+    for label, terms in FIELDS.items():
+        assert len(terms) >= 6 and len({term.casefold() for term in terms}) == len(terms), label
+        assert field_terms([label]) == list(terms)
+    # Too common to say anything about any other field.
+    for word, own in (("software", 1), ("ai", 0), ("data", 2), ("cloud", 3)):
+        holders = [i for i, terms in enumerate(FIELDS.values()) if word in map(str.casefold, terms)]
+        assert holders in ([], [own])
+
+
+def test_own_fields_give_themselves() -> None:
+    assert field_terms([]) == [] and field_terms(["  "]) == []
+    assert field_terms([" Robotics ", "robotics", "Compiler  design"]) == [
+        "Robotics",
+        "Compiler design",
+    ]
+    assert field_terms(["quantum computing"]) == list(FIELDS["Quantum computing"])
+    both = field_terms(["Fintech", "Robotics", "Quantum computing"])
+    assert both == [*FIELDS["Fintech"], "Robotics", *FIELDS["Quantum computing"]]
+
+
+def test_position_labels() -> None:
+    assert POSITION_LABELS == {
+        WantedPosition.JUNIOR_JOB: "Junior full-time job",
+        WantedPosition.ANY_SOFTWARE: "Any software role that fits",
+        WantedPosition.INTERNSHIP: "Internship or graduate job",
+        WantedPosition.DOCTORATE: "Doctorate",
+        WantedPosition.RESEARCH_JOB: "Research job",
+        WantedPosition.RESEARCH_STAY: "Research stay or internship",
+    }
