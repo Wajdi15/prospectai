@@ -492,6 +492,26 @@ def test_professor_patterns(title, rank):
 
 
 @pytest.mark.parametrize(
+    ("title", "rank"),
+    [
+        ("Associate Director of the Robotics Lab", OTHER),
+        ("Associate Director of the Vision Laboratory", OTHER),
+        ("Associate Head of the Robotics Group", OTHER),
+        ("Professor and Associate Dean", 1),
+        ("Professor, Associate Director of the Robotics Lab", 1),
+        ("Head of the Data Management Group", 1),
+        ("Head of the AI Safety Group", 1),
+        ("Head of the IT Security Group", 1),
+        ("Head of Lab Management", OTHER),
+        ("Head of Lab Support", OTHER),
+        ("Head of Group Administration", OTHER),
+    ],
+)
+def test_associate_offices_and_named_groups(title, rank):
+    assert person_rank(ProspectKind.PROFESSOR, title) == rank
+
+
+@pytest.mark.parametrize(
     "local", ["jobs-de", "jobs.berlin", "hr-team", "jobs+dev", "hiring", "stellen", "carrieres"]
 )
 def test_application_addresses_with_a_suffix(local):

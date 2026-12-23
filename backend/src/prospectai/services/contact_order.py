@@ -272,7 +272,8 @@ JUNIOR_RANK = (
     r"\b(?:assistant|associate|asst|assoc)(?= (?:teaching |research )?prof)"
     r"|(?<=professeur )assistant\b|(?<=professeure )assistante\b"
 )
-# A professor's further office, not somebody's helper: "Professor and Associate Dean".
+# A professor's further office, not somebody's helper: "Professor and Associate Dean". It is
+# read as "vice", so that an "Associate Director of the Lab" does not lead the lab.
 ASSOCIATE_OFFICE = r"\bassociate (?=dean|chair|director|head|editor)"
 
 APPLICATION_LOCAL_PARTS = frozenset(
@@ -434,9 +435,12 @@ def _head_rank(parts: list[str]) -> int:
 def _leads(part: str, *, first: bool) -> bool:
     """Whether this part of a title names a professor or the leader of a group."""
     group = _GROUP.search(part)
-    if group and not (_NOT_BEFORE_GROUP.search(part[: group.start()]) or _FUNCTION.search(part)):
+    if group and not _NOT_BEFORE_GROUP.search(part[: group.start()]):
+        # "Head of the Data Management Group" names the group; only what follows it is a job.
+        named = group[0].startswith(("head of ", "director of "))
         after = part[group.end() :].split()
-        if first or not after or after[0] in _AFTER_GROUP:
+        is_job = _FUNCTION.search(part[group.end() :] if named else part)
+        if not is_job and (first or not after or after[0] in _AFTER_GROUP):
             return True
     professor = _PROFESSOR.search(part)
     if professor and _RANK_WORDS.issuperset(part[: professor.start()].split()):
@@ -469,7 +473,7 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         return OTHER
     parts = _parts(title)
     if kind == ProspectKind.PROFESSOR:
-        parts = [re.sub(ASSOCIATE_OFFICE, "", part) for part in parts]
+        parts = [re.sub(ASSOCIATE_OFFICE, "vice ", part) for part in parts]
     supports = any(map(_SUPPORT.search, parts))
     if kind == ProspectKind.PROFESSOR:
         if not supports and any(_leads(part, first=not i) for i, part in enumerate(parts)):
