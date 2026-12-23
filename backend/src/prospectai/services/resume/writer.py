@@ -148,7 +148,7 @@ def _organization(prospect: Prospect) -> Organization | None:
     return prospect.organization or (opportunity.organization if opportunity else None)
 
 
-def _known_addresses(session: Session, prospect: Prospect) -> set[str]:
+def known_addresses(session: Session, prospect: Prospect) -> set[str]:
     """Every address stored for the organization, its people and, for a group, its university."""
     organization = _organization(prospect)
     if organization is None:
@@ -201,7 +201,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     if prospect is None or snapshot is None:
         raise ResumeError("The résumé's prospect or posting copy is missing.")
     is_direct = prospect.kind in DIRECT_KINDS
-    known = _known_addresses(session, prospect) if is_direct else set()
+    known = known_addresses(session, prospect) if is_direct else set()
     clean = partial(without_contact_details, known=known)
     selection = resume.selection or {}
 

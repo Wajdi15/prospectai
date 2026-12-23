@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import textwrap
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -279,24 +279,26 @@ def _is_sentence(clause: str) -> bool:
     return ends and len(clause.split()) >= MIN_SENTENCE_WORDS and not _CITATION.search(clause)
 
 
-def organization_topics(text: str, terms: Sequence[str] = ()) -> list[Requirement]:
+def organization_topics(
+    text: str, terms: Sequence[str] = (), known: Iterable[str] = ()
+) -> list[Requirement]:
     """What an organization works on: clauses with a known technology or one of the terms.
 
     The 15 that name the most different ones are kept, in document order. Of equal ones, those
     on several pages go first: menus and footers. Then what is no sentence goes. Sentences that
     stand on one page only have 8 places to themselves, because menus and publication lists can
-    be long and full of terms.
+    be long and full of terms. `known` are the addresses stored for the organization.
     """
     wanted = Terms(terms)
     pages: dict[str, set[int]] = {}
     found: list[tuple[str, int]] = []
-    # Taken out of the whole text, so that no address is split between two clauses.
-    for page, block in enumerate(_PAGE_START.split(without_contact_details(text))):
+    # Taken out of the whole text: an address split between two clauses is found in neither.
+    for page, block in enumerate(_PAGE_START.split(without_contact_details(text, known))):
         for clause in _clauses(block):
             key = clause.casefold()
-            known = key in pages
+            repeated = key in pages
             pages.setdefault(key, set()).add(page)
-            words = "" if known else _own_words(clause)
+            words = "" if repeated else _own_words(clause)
             if len(words) >= MIN_CLAUSE_CHARS and (hits := _count_hits(words, wanted)):
                 found.append((clause, hits))
 

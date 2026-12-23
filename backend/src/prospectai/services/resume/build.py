@@ -8,6 +8,7 @@ no shell is involved.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 import shutil
@@ -195,19 +196,36 @@ def _keep_aside(folder: Path) -> None:
     os.replace(_temporary(kept), kept)
 
 
-def _put_back(folder: Path) -> None:
-    """Undo a save that did not finish, whether it failed just now or the program ended in it."""
+def _read(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _is_source(tex: bytes | None, stored_tex: str | None) -> bool:
+    return tex is not None and hashlib.sha256(tex).hexdigest() == stored_tex
+
+
+def _put_back(folder: Path, stored_tex: str | None = None) -> None:
+    """Undo a save that did not finish, whether it failed just now or the program ended in it.
+
+    When only deleting the kept files failed, the save did finish and its files stay: then the
+    row's hash, `stored_tex`, is that of the new LaTeX source. When both sources are the same,
+    the new files may be incomplete, and the old ones fit the row as well.
+    """
     kept = folder / KEPT_NAME
     if kept.is_file():
         try:
             with zipfile.ZipFile(kept) as archive:
                 old = {name: archive.read(name) for name in archive.namelist()}
         except zipfile.BadZipFile:  # after a power cut: nothing can be put back
-            old = None
-        for name in OUTPUT_NAMES if old is not None else ():
+            old = {}
+            keep_new = True
+        else:
+            keep_new = _is_source(_read(folder / TEX_NAME), stored_tex) and not _is_source(
+                old.get(TEX_NAME), stored_tex
+            )
+        for name in () if keep_new else OUTPUT_NAMES:
             path = folder / name
-            now = path.read_bytes() if path.is_file() else None
-            if now == old.get(name):
+            if _read(path) == old.get(name):
                 continue  # also the file that could not be replaced because it is open
             if name in old:
                 _temporary(path).write_bytes(old[name])
@@ -225,15 +243,16 @@ def write_output(
     resume_id: int,
     result: BuildResult,
     store: Callable[[], None] | None = None,
+    stored_tex: str | None = None,
 ) -> Path:
     """Save all files of a build or none: after an error the last build is as it was.
 
     `store` saves what belongs to the files, the row in the database. When it fails, the old
-    files come back too.
+    files come back too. `stored_tex` is the hash of the LaTeX source the row has until then.
     """
     folder = paths.resume_output_dir / str(resume_id)
     folder.mkdir(parents=True, exist_ok=True)
-    _put_back(folder)
+    _put_back(folder, stored_tex)
     log = redact(f"{result.message}\n\n{result.log_excerpt}".rstrip() + "\n")
     new = {TEX_NAME: result.tex.encode("utf-8"), BUILD_LOG_NAME: log.encode("utf-8")}
     if result.pdf is not None:

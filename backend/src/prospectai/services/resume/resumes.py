@@ -88,6 +88,7 @@ from prospectai.services.resume.writer import (
     ResumeError,
     _blocks,
     back_to_draft,
+    known_addresses,
     open_run,
     resume_task,
 )
@@ -169,9 +170,9 @@ def _read_source(
     prospect_id, opportunity_id = prospect.id, prospect.opportunity_id
     try:
         if prospect.kind in DIRECT_KINDS:
-            terms = _topic_terms(prospect)
+            terms, known = _topic_terms(prospect), known_addresses(session, prospect)
             snapshot = organization_copy(session, http, robots, prospect, now=now)
-            found = organization_topics(snapshot.text, terms)
+            found = organization_topics(snapshot.text, terms, known)
         else:
             if prospect.opportunity is None:
                 raise ResumeError("This prospect has no posting to tailor a résumé to.")
@@ -644,6 +645,7 @@ def build_resume(
     else:
         values = {"status": ResumeStatus.PREPARED, "prepared_at": utcnow()}
         values |= {"tex_sha256": sha256_text(tex), "pdf_pages": result.pages}
+    stored_tex = session.scalar(sa.select(Resume.tex_sha256).where(Resume.id == seen[0]))
     stored = session.execute(
         sa.update(Resume)
         .where(Resume.id == seen[0], Resume.content_version == seen[1], Resume.status == seen[2])
@@ -671,7 +673,7 @@ def build_resume(
 
     try:
         # The row stays locked until the commit, so the files match what is stored.
-        build.write_output(paths, seen[0], result, store)
+        build.write_output(paths, seen[0], result, store, stored_tex)
     except OSError as exc:
         # On Windows a PDF that is open in a viewer cannot be replaced.
         session.rollback()

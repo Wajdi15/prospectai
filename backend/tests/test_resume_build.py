@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from prospectai.paths import AppPaths
+from prospectai.services.normalize import sha256_text
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.resume import build
 from prospectai.services.resume.build import (
@@ -71,6 +72,17 @@ def lock(patch: pytest.MonkeyPatch, path: Path) -> None:
 
     patch.setattr(build.os, "replace", locked_replace)
     patch.setattr(Path, "unlink", locked_unlink)
+
+
+def cannot_delete(patch: pytest.MonkeyPatch, path: Path) -> None:
+    unlink = Path.unlink
+
+    def refusing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(self, missing_ok=missing_ok)
+
+    patch.setattr(Path, "unlink", refusing_unlink)
 
 
 def put_template(paths: AppPaths, files: dict[str, bytes]) -> None:
@@ -259,8 +271,8 @@ def content(folder: Path) -> dict[str, bytes]:
     return {item.name: item.read_bytes() for item in folder.iterdir()}
 
 
-def result(name: str, *, pdf: bool = True) -> BuildResult:
-    return BuildResult(pdf, name, make_pdf(name) if pdf else None, 1, f"Built {name}.", "")
+def result(name: str, *, pdf: bool = True, tex: str | None = None) -> BuildResult:
+    return BuildResult(pdf, tex or name, make_pdf(name) if pdf else None, 1, f"Built {name}.", "")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses to replace an open file.")
@@ -281,10 +293,12 @@ class Crash(BaseException):
 
 
 @pytest.mark.parametrize("step", range(10))
+@pytest.mark.parametrize("tex", ["old", "crashed"])
 @pytest.mark.parametrize("pdf", [True, False])
-def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, step, pdf):
+def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, step, tex, pdf):
+    """The same LaTeX source is often built again, so it alone cannot tell two builds apart."""
     folder = write_output(app_paths, 7, result("old"))
-    old = content(folder)
+    old, row = content(folder), {"tex": sha256_text("old")}
     replace, unlink, write, done = os.replace, Path.unlink, Path.write_bytes, []
 
     def alive() -> None:
@@ -314,21 +328,30 @@ def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, 
         patch.setattr(Path, "unlink", dying_unlink)
         patch.setattr(Path, "write_bytes", dying_write)
         try:
-            write_output(app_paths, 7, result("crashed", pdf=pdf))
+            write_output(
+                app_paths,
+                7,
+                result("crashed", pdf=pdf, tex=tex),
+                store=lambda: row.update(tex=sha256_text(tex) if pdf else None),
+                stored_tex=row["tex"],
+            )
         except Crash:
             crashed = True
     # Writes: the new files and the kept ones. Then the kept ones and three changes take effect,
     # and the kept ones go.
     assert crashed == (step < (9 if pdf else 8))
     complete = content(folder)
+    complete.pop(build.KEPT_NAME, None)
+    # A crash behind the last change: the row is stored, only the kept files are still there.
+    stored = not crashed or (pdf and step == 8 and tex != "old")
 
     # The next build cannot be stored. What is left is one whole build, never parts of two.
     def fail() -> None:
         raise RuntimeError("not stored")
 
     with pytest.raises(RuntimeError):
-        write_output(app_paths, 7, result("failed"), store=fail)
-    assert content(folder) == (old if crashed else complete)
+        write_output(app_paths, 7, result("failed"), store=fail, stored_tex=row["tex"])
+    assert content(folder) == (complete if stored else old)
 
     write_output(app_paths, 7, result("new"))
     assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"

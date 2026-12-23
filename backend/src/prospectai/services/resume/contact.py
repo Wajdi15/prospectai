@@ -31,17 +31,31 @@ _AT = (
 )
 # These are also ordinary words, list marks and parts of a link: "meet us at example.com".
 _UNCLEAR_AT = r"(?:\s{1,3}at\s{1,3}|\s{0,3}\(a\)\s{0,3}|[-_]at[-_])"
-_DOT = (
-    r"(?:\.| {0,3}[\[({<] {0,3}(?:dot|punkt|point|\.) {0,3}[\])}>] {0,3}"
-    r"| {1,3}(?:dot|punkt|point) {1,3})"
+_DOT = r"(?:\.| {0,3}[\[({<] {0,3}(?:dot|punkt|point|\.) {0,3}[\])}>] {0,3})"
+# Without brackets "dot" and "point" are ordinary words: "Socket.io at some point in 2023". They
+# count only in a host that ends like one. Endings that are English words ("at", "in", "it") and
+# hosts such as "this point" do not.
+_SPOKEN_DOT = r" {1,3}(?:dot|punkt|point) {1,3}"
+_ANY_DOT = rf"(?:{_DOT}|{_SPOKEN_DOT})"
+_ENDING = (
+    r"(?:com|org|net|edu|gov|info|biz|io|ai|dev|app|tech|cloud|co|eu|uk|ie|de|ch|fr|lu|nl|dk|se|fi"
+    r"|pl|cz|es|pt|gr|ro|hu|ca|au|nz|jp|cn|kr|br|il|sg)\b"
 )
-_ON_HOST = rf"[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}})+"
+_SPOKEN_HOST = (
+    r"(?!(?:a|an|any|each|every|its|no|one|our|some|that|the|this|what|which)\b)"
+    rf"[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}}){{0,4}}{_SPOKEN_DOT}"
+    rf"(?:[\w-]{{1,63}}{_ANY_DOT}){{0,4}}{_ENDING}"
+)
+_ON_HOST = rf"(?:{_SPOKEN_HOST}|[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}})+)"
 # "sam.sample", but neither "3.12" nor "Node.js".
-_DOTTED = rf"(?<![\w+-])[\w+-]{{1,64}}(?:{_DOT}(?!(?:js|net)\b)[^\W\d][\w+-]{{0,63}}){{1,8}}"
+_NEXT_NAME = r"(?!(?:js|net)\b)[^\W\d][\w+-]{0,63}"
+_DOTTED = rf"(?<![\w+-])[\w+-]{{1,64}}(?:{_DOT}{_NEXT_NAME}){{1,8}}"
+_SPOKEN_DOTTED = rf"(?<![\w+-])[\w+-]{{1,64}}(?:{_ANY_DOT}{_NEXT_NAME}){{1,8}}"
 _DISGUISED_EMAILS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         rf"\{{[^{{}}]{{1,200}}\}}(?:{_AT}|{_UNCLEAR_AT}){_ON_HOST}",  # {sam, robin}@example.com
+        rf"{_SPOKEN_DOTTED}(?:{_AT}|{_UNCLEAR_AT}){_SPOKEN_HOST}",
         rf"{_DOTTED}(?:{_AT}|{_UNCLEAR_AT}){_ON_HOST}",
         rf"[\w.+-]{{1,64}}{_AT}{_ON_HOST}",
     )
@@ -94,8 +108,12 @@ def _in_any_spelling(address: str) -> re.Pattern[str] | None:
     local, _, host = unicodedata.normalize("NFKC", address).strip().rpartition("@")
     if not local or not host:
         return None
-    local, host = (_DOT.join(map(re.escape, part.split("."))) for part in (local, host))
-    return re.compile(rf"(?<![\w.+-]){local}(?:{_AT}|{_UNCLEAR_AT}){host}(?!\w)", re.IGNORECASE)
+    local = _ANY_DOT.join(map(re.escape, local.split(".")))
+    # The whole host is known, so it is also found when a line break takes it apart.
+    labels = (r"-\s{0,3}".join(map(re.escape, label.split("-"))) for label in host.split("."))
+    host = rf"(?:\s{{0,3}}{_DOT}\s{{0,3}}|\s{{1,3}}(?:dot|punkt|point)\s{{1,3}})".join(labels)
+    names = rf"(?:(?<![\w.+-]){local}|\{{[^{{}}]{{1,200}}\}})"
+    return re.compile(rf"{names}(?:{_AT}|{_UNCLEAR_AT}){host}(?!\w)", re.IGNORECASE)
 
 
 def without_contact_details(text: str, known: Iterable[str] = ()) -> str:

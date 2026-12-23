@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -76,7 +77,7 @@ from tests.direct_data import (
     make_startup,
     share_channel,
 )
-from tests.test_resume_build import ENGINE, FakeRunner, lock
+from tests.test_resume_build import ENGINE, FakeRunner, cannot_delete, lock
 from tests.test_resumes import TEMPLATE, result_for, written
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
@@ -678,6 +679,10 @@ def test_an_address_at_the_cut_does_not_slip_through(
         "sam (dot) sample (at) example (dot) com",
         "sam.sample at example.com",
         "sam.sample at example dot com",
+        "sam dot sample at example dot com",
+        "sam dot sample (at) cs dot example dot co.uk",
+        "sam.sample arobase example point fr",
+        "sam.sample@example dot com",
         "sam.sample@\nexample.com",
         "sam.sample%40example.com",
         "sam.sample(a)example.com",
@@ -719,6 +724,15 @@ def test_ways_to_write_an_address_or_a_number(written_as: str) -> None:
         "Data at rest is safe (a) in Berlin and (b) at home.",
         "We run Node.js at example.org and ASP.NET at example.com.",
         "Our phone app and our telephone product are written in Swift.",
+        "We moved to Socket.io at some point in 2023.",
+        "They left Booking.com at some point last year.",
+        "The entry point service at example.com is written in Go.",
+        "The dot product at example.com runs on a GPU.",
+        "We used Socket.io at this point. At one point AI was new to us.",
+        "They ran Acme.io at one point dev teams liked, and Acme.ai at that point app by app.",
+        "We met @ some point in Berlin, or @ this point de facto.",
+        "Meet Acme.io at entry point three, or Acme.ai at meeting point in the hall.",
+        "Meet us @ Example.\nPython runs all of it.",
     ],
 )
 def test_other_numbers_and_words_stay(text: str) -> None:
@@ -741,12 +755,20 @@ def test_other_numbers_and_words_stay(text: str) -> None:
         "{local} [arobase] {host}",
         "{{{local}, robin.sample}}@{host}",
         "https://www.example.com/form?mail={local}%40{host}",
+        "{local} at\n{host}",
+        "{local}@{after_dot}",
+        "{local} at {after_dot}",
+        "{local}@{before_dot}",
+        "{local} (at) {after_hyphen}",
+        "{local} at {spoken_break}",
+        "{{{local}, robin.sample}}@{after_dot}",
     ],
 )
 def test_stored_addresses_in_any_spelling(
     resume_ready, session: Session, app_paths: AppPaths, fake_web: FakeWeb, written_as: str
 ) -> None:
-    """Also those without a dot before the "at", which could be anybody's words otherwise."""
+    """Also those without a dot before the "at", which could be anybody's words otherwise, and
+    those that a line break takes apart."""
     professor = make_professor(session)
     group_host = f"data-systems-group.{UNIVERSITY_DOMAIN}"
     add_channel(
@@ -760,7 +782,15 @@ def test_stored_addresses_in_any_spelling(
     )
     known = [("sam.sample", group_host), ("office", group_host), ("jobs", UNIVERSITY_DOMAIN)]
     shown_as = [
-        written_as.format(local=local, host=host, spelled=host.replace(".", " dot "))
+        written_as.format(
+            local=local,
+            host=host,
+            spelled=host.replace(".", " dot "),
+            after_dot=host.replace("example.", "example.\n").replace("group.", "group.\n"),
+            before_dot=host.replace(".", "\n."),
+            after_hyphen=host.replace("-", "-\n"),
+            spoken_break=host.replace(".", " dot\n"),
+        )
         for local, host in known
     ]
     lines = "".join(f"<p>Write to {text} about databases.</p>" for text in shown_as)
@@ -768,6 +798,9 @@ def test_stored_addresses_in_any_spelling(
     page = professor.organization.website_url
     fake_web.add(page, text=f"<html><body>{lines}{FILLER}</body></html>")
     resume = start(session, app_paths, fake_web, professor)
+    # Topics are single lines, so half an address could not be recognized in them any more.
+    assert "(address removed)" in "".join(item["text"] for item in resume.requirements)
+    assert shown_as[1] in snapshot_of(session, resume).text
     professor.organization.name = f"Data Systems Group ({shown_as[0]})"
     professor.opportunity.title = f"Query planning, ask {shown_as[1]}"
     session.commit()
@@ -777,9 +810,11 @@ def test_stored_addresses_in_any_spelling(
         task.posting.organization,
         task.posting.excerpt.replace(page, ""),
         *(item.text for item in task.requirements),
+        *(item["text"] for item in resume.requirements),
     ):
+        text = text.replace("https://www.example.com", "")
         assert not any(word in text for word in ("sam.sample", "robin.sample", "office", "jobs"))
-        assert "example.edu" not in text and "example dot" not in text
+        assert not re.search(r"\bedu\b|data-|systems-|-group|\bexample\b", text)
     assert "Data Systems Group (" in task.posting.organization
     assert "Write to" in task.posting.excerpt
 
@@ -984,6 +1019,25 @@ def test_files_come_back_when_the_row_cannot_be_stored(built: Built, monkeypatch
         with pytest.raises(sa.exc.OperationalError):
             built.build(FakeRunner(pages=2))
     assert built.state() == before and built.files() == stored
+
+
+@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log"])
+def test_older_files_do_not_come_back_under_a_newer_row(
+    built: Built, app_paths: AppPaths, monkeypatch, name: str
+) -> None:
+    """The kept files of the build before could not be deleted, and then a build fails."""
+    older = built.files()
+    store_template(app_paths, [("cv.tex", TEMPLATE.replace("article", "report").encode())])
+    with monkeypatch.context() as patch:
+        cannot_delete(patch, built.folder / build.KEPT_NAME)
+        assert built.build(FakeRunner(log="newer")).status == ResumeStatus.PREPARED
+    before, newer = built.state(), built.files()
+    assert newer.pop(build.KEPT_NAME) and newer["resume.tex"] != older["resume.tex"]
+    with monkeypatch.context() as patch:
+        lock(patch, built.folder / name)
+        with pytest.raises(ResumeError):
+            built.build(FakeRunner(log="newest"))
+    assert built.state() == before and built.files() == newer
 
 
 def test_locked_files_are_a_normal_refusal(built: Built, client: TestClient, monkeypatch) -> None:
