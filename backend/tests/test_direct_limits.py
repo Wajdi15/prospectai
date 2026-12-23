@@ -12,9 +12,16 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import ChannelType, DraftStatus, ProspectKind, ResearchRunStatus
-from prospectai.db.models import ContactChannel, Draft, Organization, Prospect, ResearchRun
+from prospectai.db.models import (
+    Contact,
+    ContactChannel,
+    Draft,
+    Organization,
+    Prospect,
+    ResearchRun,
+)
 from prospectai.services import direct
-from prospectai.services.eligibility import recheck
+from prospectai.services.eligibility import EligibilityChecker, recheck
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
 from tests.direct_data import (
@@ -36,6 +43,7 @@ JOBS = "jobs@acme.example.com"
 INFO = "info@acme.example.com"
 PAGE = "https://acme.example.com/careers"
 OFFICE = f"office@{UNIVERSITY_DOMAIN}"
+LISTED = "On your do-not-contact list (They asked)."
 WAIT = "New direct messages wait {days} days (Settings → Outreach)."
 
 
@@ -72,6 +80,17 @@ def send(client: TestClient, prospect: Prospect, value: str) -> int:
         )
         assert response.status_code == 200, response.text
     return draft_id
+
+
+def do_not_contact(client: TestClient, session: Session, name: str, address: str | None = None):
+    """Put a person on the list: by their address when one is given, otherwise by name."""
+    if address:
+        body = {"kind": "email", "value": address}
+    else:
+        person = session.scalars(sa.select(Contact).where(Contact.full_name == name)).one()
+        body = {"kind": "contact", "value": str(person.id)}
+    response = client.post("/api/outreach/suppression", json={**body, "reason": "They asked"})
+    assert response.status_code == 201, response.text
 
 
 def start_run(client: TestClient, prospect: Prospect, value: str) -> dict[str, Any]:
@@ -112,8 +131,8 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     robin = {"name": "Robin Sample", "role": "CEO", "source_url": team}
     kim = {"name": "Kim Example", "role": "Accountant", "source_url": team}
     assert eligibility(onboarded, prospect.id)["people"] == [
-        {**robin, "rank_label": "Company head"},
-        {**kim, "rank_label": "Other"},
+        {**robin, "rank_label": "Company head", "do_not_contact": False},
+        {**kim, "rank_label": "Other", "do_not_contact": False},
     ]
     # A shared address greets the best person known, also when that person cannot be written to.
     channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == CTO)).one()
@@ -614,3 +633,179 @@ def test_last_message(session: Session) -> None:
     newest = record_sent(session, prospect, days_ago=3)
     record_sent(session, prospect, days_ago=30)
     assert direct.last_message(session, organization_id) == newest.sent_at
+
+
+# --- people on the do-not-contact list ------------------------------------------------------
+
+
+@pytest.mark.parametrize("address", [None, CTO])
+def test_listed_cto_is_skipped(
+    onboarded: TestClient, session: Session, address: str | None
+) -> None:
+    prospect = make_startup(session)
+    do_not_contact(onboarded, session, "Sam Sample", address)
+    found = eligibility(onboarded, prospect.id)
+    assert by_value(found)[CTO]["reasons"] == [LISTED]
+    assert {c["value"] for c in found["channels"] if c["status"] == "eligible"} == {
+        JOBS,
+        INFO,
+        PAGE,
+    }
+    # The next best person is greeted, also without an address of their own.
+    assert suggested(found) == JOBS and found["greets"] == "Robin Sample"
+    assert [person["do_not_contact"] for person in found["people"]] == [False]
+
+    do_not_contact(onboarded, session, "Robin Sample")
+    found = eligibility(onboarded, prospect.id)
+    assert suggested(found) == JOBS and found["greets"] is None
+    robin = found["people"][0]
+    assert robin["name"] == "Robin Sample" and robin["do_not_contact"] is True
+
+
+@pytest.mark.parametrize(
+    "channel_type", [ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, ChannelType.UNVERIFIED_EMAIL]
+)
+@pytest.mark.parametrize("kind", [ProspectKind.STARTUP, ProspectKind.CLIENT])
+def test_one_listed_address_covers_the_person(
+    onboarded: TestClient, session: Session, kind: ProspectKind, channel_type: ChannelType
+) -> None:
+    """Asked not to write to one address, nobody expects a message at the other one."""
+    startup = make_startup(session)
+    prospect = add_prospect(session, startup.organization, kind, "Else", "https://example.org/x")
+    for country in ("PT", "DE"):
+        onboarded.put(f"/api/outreach/rules/{country}", json=ALLOWED)
+    assert suggested(eligibility(onboarded, prospect.id)) == CTO
+    cto = session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+    second = "sam@acme.example.com"
+    add_channel(session, cto, channel_type, second)
+    do_not_contact(onboarded, session, "Sam Sample", second)
+    found = eligibility(onboarded, prospect.id)
+    assert by_value(found)[CTO]["status"] == "ineligible"
+    assert by_value(found)[CTO]["reasons"] == [LISTED]
+    assert suggested(found) == JOBS
+    assert found["greets"] == ("Robin Sample" if kind == ProspectKind.STARTUP else None)
+
+
+def test_listed_address_leaves_job_prospects_as_before(
+    onboarded: TestClient, session: Session
+) -> None:
+    startup = make_startup(session)
+    job = add_prospect(
+        session, startup.organization, ProspectKind.JOB, "Engineer", "https://example.org/job"
+    )
+    cto = session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+    second = "sam@acme.example.com"
+    add_channel(session, cto, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, second)
+    do_not_contact(onboarded, session, "Sam Sample", second)
+    found = statuses(onboarded, job)
+    assert found.pop(second) == "ineligible"
+    assert set(found.values()) == {"eligible"}
+
+
+PROFESSOR = f"sam.sample@data-systems-group.{UNIVERSITY_DOMAIN}"
+GROUP_PAGE = f"https://cs.{UNIVERSITY_DOMAIN}/data-systems-group"
+
+
+def professor_with_office(session: Session) -> Prospect:
+    prospect = make_professor(session)
+    share_channel(session, prospect, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL, OFFICE)
+    apply, form = f"{GROUP_PAGE}/apply", f"{GROUP_PAGE}/contact"
+    share_channel(session, prospect, ChannelType.APPLICATION_URL, apply)
+    share_channel(session, prospect, ChannelType.CONTACT_FORM, form)
+    return prospect
+
+
+@pytest.mark.parametrize("address", [None, PROFESSOR])
+def test_listed_professor_blocks_the_group(
+    onboarded: TestClient, session: Session, address: str | None
+) -> None:
+    prospect = professor_with_office(session)
+    other = make_professor(session, name="Robin Sample", group="Robotics Group")
+    secretary = add_person(
+        session, prospect.organization, "Kim Example", "Secretary to Prof. Sample", GROUP_PAGE
+    )
+    personal = ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+    add_channel(session, secretary, personal, f"kim.example@{UNIVERSITY_DOMAIN}")
+    assert set(statuses(onboarded, prospect).values()) == {"eligible"}
+
+    do_not_contact(onboarded, session, "Sam Sample", address)
+    found = eligibility(onboarded, prospect.id)
+    assert len(found["channels"]) == 5
+    assert [channel["reasons"] for channel in found["channels"]] == [[LISTED]] * 5
+    assert found["status"] == "ineligible"
+    assert found["suggested_channel_id"] is None and found["greets"] is None
+    refused = write_to(onboarded, prospect, OFFICE)
+    assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+    assert eligibility(onboarded, other.id)["status"] == "eligible"
+
+
+@pytest.mark.parametrize("address", [None, PROFESSOR])
+def test_second_group_leader_keeps_the_group_open(
+    onboarded: TestClient, session: Session, address: str | None
+) -> None:
+    prospect = professor_with_office(session)
+    leader = add_person(session, prospect.organization, "Kim Example", "Group Leader", GROUP_PAGE)
+    session.commit()
+    do_not_contact(onboarded, session, "Sam Sample", address)
+    found = eligibility(onboarded, prospect.id)
+    blocked = [c["value"] for c in found["channels"] if c["status"] != "eligible"]
+    assert blocked == [PROFESSOR]
+    assert suggested(found) == OFFICE and found["greets"] == "Kim Example"
+
+    own = f"kim.example@{UNIVERSITY_DOMAIN}"
+    add_channel(session, leader, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, own)
+    found = eligibility(onboarded, prospect.id)
+    assert suggested(found) == own and found["greets"] == "Kim Example"
+
+    do_not_contact(onboarded, session, "Kim Example")
+    found = eligibility(onboarded, prospect.id)
+    assert {c["status"] for c in found["channels"]} == {"ineligible"}
+
+
+def test_listed_professor_without_an_address(onboarded: TestClient, session: Session) -> None:
+    prospect = professor_with_office(session)
+    session.delete(
+        session.scalars(sa.select(ContactChannel).where(ContactChannel.value == PROFESSOR)).one()
+    )
+    session.commit()
+    assert suggested(eligibility(onboarded, prospect.id)) == OFFICE
+    do_not_contact(onboarded, session, "Sam Sample")
+    found = eligibility(onboarded, prospect.id)
+    assert [channel["reasons"] for channel in found["channels"]] == [[LISTED]] * 3
+    assert [(p["name"], p["do_not_contact"]) for p in found["people"]] == [("Sam Sample", True)]
+
+
+def test_listed_secretary_does_not_block_the_professor(
+    onboarded: TestClient, session: Session
+) -> None:
+    prospect = professor_with_office(session)
+    add_person(
+        session, prospect.organization, "Kim Example", "Secretary to Prof. Sample", GROUP_PAGE
+    )
+    session.commit()
+    do_not_contact(onboarded, session, "Kim Example")
+    found = eligibility(onboarded, prospect.id)
+    assert {c["status"] for c in found["channels"]} == {"eligible"}
+    assert suggested(found) == PROFESSOR and found["greets"] == "Sam Sample"
+
+
+def test_every_channel_knows_whom_it_greets(onboarded: TestClient, session: Session) -> None:
+    """The later greeting reads the name from the channel, whichever one the user picks."""
+    prospect = professor_with_office(session)
+    secretary = add_person(
+        session, prospect.organization, "Kim Example", "Secretary to Prof. Sample", GROUP_PAGE
+    )
+    own = f"kim.example@{UNIVERSITY_DOMAIN}"
+    add_channel(session, secretary, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, own)
+
+    def greeted() -> dict[str, str | None]:
+        checker = EligibilityChecker(session, ProfileService(session).get(), OutreachPreferences())
+        channels = checker.check(prospect).channels
+        return {c.channel.value: c.greets.full_name if c.greets else None for c in channels}
+
+    names = greeted()
+    assert names.pop(own) == "Kim Example"
+    assert len(names) == 4 and set(names.values()) == {"Sam Sample"}
+    do_not_contact(onboarded, session, "Sam Sample")
+    names = greeted()
+    assert names.pop(own) == "Kim Example" and set(names.values()) == {None}

@@ -9,7 +9,7 @@ is imported here, so all of them can import this.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
@@ -34,10 +34,17 @@ from prospectai.db.models import (
     Organization,
     Prospect,
     ResearchRun,
+    SuppressionEntry,
 )
 from prospectai.schemas.drafts import DraftTask
-from prospectai.services.contact_order import ORDERED_KINDS, channel_rank, person_rank
+from prospectai.services.contact_order import (
+    EMAIL_TYPES,
+    ORDERED_KINDS,
+    channel_rank,
+    person_rank,
+)
 from prospectai.services.normalize import domain_of
+from prospectai.services.suppression import SuppressionIndex
 
 FORMS_ARE_FOR_DIRECT = "Contact forms are used only for startups and professors."
 POLICY_TEXTS = {
@@ -137,6 +144,46 @@ def person_source(session: Session, person: Contact) -> str | None:
         .limit(1)
     ).first()
     return source or person.profile_url
+
+
+def listed_people(
+    suppression: SuppressionIndex,
+    kind: ProspectKind,
+    people: Sequence[Contact],
+    channels: Iterable[tuple[ContactChannel, Contact | None]],
+) -> dict[int, SuppressionEntry]:
+    """Who is on the do-not-contact list, by name or by any address of theirs.
+
+    An address that never gets a draft counts too: the user may have listed just that one.
+    """
+    if kind not in ORDERED_KINDS:
+        return {}
+    keys: list[tuple[Contact, str | None]] = [(person, None) for person in people]
+    for channel, contact in channels:
+        if contact is not None and channel.channel_type in EMAIL_TYPES:
+            keys.append((contact, channel.value))
+    listed: dict[int, SuppressionEntry] = {}
+    for person, address in keys:
+        entry = suppression.match(email=address, contact_id=person.id)
+        if entry is not None:
+            listed.setdefault(person.id, entry)
+    return listed
+
+
+def group_entry(
+    kind: ProspectKind, people: Iterable[Contact], listed: Mapping[int, SuppressionEntry]
+) -> SuppressionEntry | None:
+    """The do-not-contact entry that covers a professor's whole group.
+
+    A group is the person who leads it: writing to its office would still be writing to them.
+    With a second leader who is not on the list, the group stays open.
+    """
+    if kind != ProspectKind.PROFESSOR:
+        return None
+    leaders = [person for person in people if person_rank(kind, person.role_title) == 1]
+    if not leaders or any(person.id not in listed for person in leaders):
+        return None
+    return listed[leaders[0].id]
 
 
 # --- limits ---------------------------------------------------------------------------------

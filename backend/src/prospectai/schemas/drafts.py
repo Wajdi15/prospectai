@@ -136,6 +136,8 @@ class PersonOut(BaseModel):
     role: str | None
     source_url: str | None
     rank_label: str
+    # On the do-not-contact list: still shown, but never greeted.
+    do_not_contact: bool
 
 
 class EligibilityOut(BaseModel):

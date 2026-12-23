@@ -7,7 +7,9 @@ prospect is checked on its own:
    application page (for applications). Phones, and addresses found by a provider but not
    seen on the organization's pages, never get a draft.
 2. Addresses a check found undeliverable are excluded.
-3. The do-not-contact list wins over everything. Entries of a university cover its groups.
+3. The do-not-contact list wins over everything. Entries of a university cover its groups. For
+   startups, professors and clients, a person with one listed address is not written to at
+   another one and not greeted by name either.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
 5. Startups and research groups have a waiting period of their own, and what they say about
@@ -48,6 +50,7 @@ from prospectai.db.models import (
     Opportunity,
     Organization,
     Prospect,
+    SuppressionEntry,
     UserProfile,
 )
 from prospectai.services import direct
@@ -95,6 +98,9 @@ class ChannelEligibility:
     form: DraftForm = "none"
     rank: int = OTHER
     rank_label: str = "Other"
+    # Who a message here greets by name: the owner of the channel, else the best person known.
+    # Never somebody on the do-not-contact list, so a greeting must take the name from here.
+    greets: Contact | None = None
 
     def block(self, status: EligibilityStatus, reason: str) -> None:
         if _SEVERITY[status] > _SEVERITY[self.status]:
@@ -114,6 +120,8 @@ class ProspectEligibility:
     channels: list[ChannelEligibility]
     # People without any channel, best first.
     people: list[Contact] = field(default_factory=list)
+    # Ids of the people found who are on the do-not-contact list.
+    do_not_contact: frozenset[int] = frozenset()
 
     def for_channel(self, channel_id: int) -> ChannelEligibility | None:
         return next((c for c in self.channels if c.channel.id == channel_id), None)
@@ -126,11 +134,6 @@ class ProspectEligibility:
     @property
     def suggested_channel_id(self) -> int | None:
         return self.suggested.channel.id if self.suggested else None
-
-    def greeted(self, kind: ProspectKind, channel: ChannelEligibility) -> Contact | None:
-        """Who a message on this channel greets by name: its owner, else the best person."""
-        everyone = [c.contact for c in self.channels if c.contact] + self.people
-        return channel.contact or person_to_greet(kind, everyone)
 
 
 def registered_company(organization: Organization | None, register: str) -> bool:
@@ -237,15 +240,25 @@ class EligibilityChecker:
             waiting = direct.waiting_reason(self.session, organization, days, self.now)
             policy = direct.policy_reason(opportunity)
 
+        channels = self.channels_for(prospect)
+        people = direct.people_without_channel(self.session, prospect)
+        everyone = [contact for _, contact in channels if contact] + people
+        listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
+        whole_group = direct.group_entry(prospect.kind, everyone, listed)
+        best = person_to_greet(prospect.kind, [p for p in everyone if p.id not in listed])
+
         results = []
-        for channel, contact in self.channels_for(prospect):
+        for channel, contact in channels:
             rank = direct.rank_of(prospect.kind, channel, contact)
             result = ChannelEligibility(
                 channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank)
             )
+            person_entry = listed.get(contact.id) if contact else None
+            if person_entry is None:
+                result.greets = contact or best
             self._channel_type(result, purpose, is_direct=is_direct)
             if result.form != "none":
-                self._suppression(result, organization)
+                self._suppression(result, organization, person_entry or whole_group)
                 if policy and channel.channel_type != ChannelType.APPLICATION_URL:
                     result.block(EligibilityStatus.INELIGIBLE, policy)
                 if channel.id in sent:
@@ -271,7 +284,8 @@ class EligibilityChecker:
                 self._profile_requirements(result)
             results.append(result)
         summary = self._summary(purpose, results)
-        summary.people = direct.people_without_channel(self.session, prospect)
+        summary.people = people
+        summary.do_not_contact = frozenset(listed)
         return summary
 
     def _channel_type(
@@ -313,7 +327,13 @@ class EligibilityChecker:
                     "A check found that this address does not accept mail.",
                 )
 
-    def _suppression(self, result: ChannelEligibility, organization: Organization | None) -> None:
+    def _suppression(
+        self,
+        result: ChannelEligibility,
+        organization: Organization | None,
+        inherited: SuppressionEntry | None,
+    ) -> None:
+        """`inherited` is the entry of the person or group behind the channel, if any."""
         channel = result.channel
         organizations = direct.with_university(organization)
         entry = self.suppression.match(
@@ -325,6 +345,7 @@ class EligibilityChecker:
             organization_ids=tuple(row.id for row in organizations),
             contact_id=result.contact.id if result.contact else None,
         )
+        entry = entry or inherited
         if entry is not None:
             why = f" ({entry.reason})" if entry.reason else ""
             result.block(EligibilityStatus.INELIGIBLE, f"On your do-not-contact list{why}.")

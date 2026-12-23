@@ -79,7 +79,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 is_demo=item.channel.is_demo,
             )
         )
-    greeted = result.greeted(prospect.kind, result.suggested) if result.suggested else None
+    greeted = result.suggested.greets if result.suggested else None
     return EligibilityOut(
         prospect_id=prospect.id,
         purpose=result.purpose,
@@ -95,6 +95,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 role=person.role_title,
                 source_url=direct.person_source(session, person),
                 rank_label=rank_label(prospect.kind, person_rank(prospect.kind, person.role_title)),
+                do_not_contact=person.id in result.do_not_contact,
             )
             for person in result.people
         ],
