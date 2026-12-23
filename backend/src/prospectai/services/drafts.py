@@ -19,12 +19,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
+from enum import Enum
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ActivityKind,
     DraftOrigin,
     DraftStatus,
@@ -43,7 +45,16 @@ from prospectai.db.models import (
     Prospect,
     UserProfile,
 )
+from prospectai.paths import AppPaths
 from prospectai.services import direct
+from prospectai.services.draft_attachments import (
+    Attachment,
+    AttachmentError,
+    attachment_line,
+    can_attach,
+    load_attachment,
+    resume_choices,
+)
 from prospectai.services.eligibility import (
     ChannelEligibility,
     EligibilityChecker,
@@ -75,6 +86,15 @@ class DraftError(ValueError):
 
 class DraftNotFoundError(DraftError):
     pass
+
+
+class Unset(Enum):
+    """Tells "leave the résumé as it is" apart from None, which means "no résumé"."""
+
+    UNSET = "unset"
+
+
+UNSET = Unset.UNSET
 
 
 def one_line(text: str, limit: int) -> str:
@@ -247,6 +267,8 @@ def closing_block(draft: Draft, profile: UserProfile | None, source_url: str | N
     text = "\n".join(parts)
     if notices:
         text += ("\n\n" if text else "") + "\n".join(notices)
+    if draft.resume_id is not None:
+        text += ("\n\n" if text else "") + attachment_line(draft.language)
     return text
 
 
@@ -256,7 +278,7 @@ def full_text(draft: Draft, profile: UserProfile | None, source_url: str | None)
     return f"{body}\n{closing}\n" if closing else f"{body}\n"
 
 
-def to_eml(recipient: str, subject: str, text: str) -> bytes:
+def to_eml(recipient: str, subject: str, text: str, attachment: Attachment | None = None) -> bytes:
     """An unsent message for the user's mail program (X-Unsent opens it as a new draft)."""
     if not is_valid_email(recipient):
         raise DraftError("Only email drafts can be saved as an email file.")
@@ -265,6 +287,13 @@ def to_eml(recipient: str, subject: str, text: str) -> bytes:
     message["Subject"] = one_line(subject, MAX_SUBJECT)
     message["X-Unsent"] = "1"
     message.set_content(text)
+    if attachment is not None:
+        message.add_attachment(
+            attachment.content,
+            maintype="application",
+            subtype="pdf",
+            filename=attachment.filename,
+        )
     return message.as_bytes()
 
 
@@ -290,6 +319,9 @@ def new_draft(
     research_run_id: int | None = None,
 ) -> Draft:
     channel = target.channel
+    choices = []
+    if target.prospect.kind in DIRECT_KINDS and channel.form == "email":
+        choices = resume_choices(session, target.prospect.id)
     draft = Draft(
         prospect_id=target.prospect.id,
         contact_channel_id=channel.channel.id,
@@ -301,6 +333,7 @@ def new_draft(
         subject=one_line(subject, MAX_SUBJECT),
         body=body.strip()[:MAX_BODY],
         language=language,
+        resume_id=choices[0].id if choices else None,
         evidence_ids=evidence if evidence is not None else evidence_ids(session, target),
         requirements=[r.value for r in channel.requirements],
         is_demo=target.prospect.is_demo,
@@ -335,11 +368,28 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     return found
 
 
+def _check_resume(session: Session, draft: Draft, resume_id: int) -> None:
+    prospect = session.get(Prospect, draft.prospect_id)
+    if prospect is None or not can_attach(prospect, draft.recipient):
+        raise DraftError("Résumés can be attached only to emails to startups and professors.")
+    if resume_id not in {resume.id for resume in resume_choices(session, prospect.id)}:
+        raise DraftError("Choose a built résumé of this prospect.")
+
+
 def update_draft(
-    session: Session, draft: Draft, subject: str | None = None, body: str | None = None
+    session: Session,
+    draft: Draft,
+    subject: str | None = None,
+    body: str | None = None,
+    resume_id: int | Unset | None = UNSET,
 ) -> Draft:
     if draft.status == DraftStatus.DISCARDED or draft.sent_at is not None:
         raise DraftError("Sent and discarded drafts cannot be changed.")
+    if resume_id is not UNSET:
+        # Saving the résumé that is already chosen is not a choice: export checks it.
+        if resume_id is not None and resume_id != draft.resume_id:
+            _check_resume(session, draft, resume_id)
+        draft.resume_id = resume_id
     if subject is not None:
         cleaned = one_line(subject, MAX_SUBJECT)
         if not cleaned:
@@ -370,19 +420,29 @@ class ExportedDraft:
     subject: str
     text: str
     is_email: bool
+    attachment: Attachment | None = None
 
 
-def export_draft(session: Session, preferences: OutreachPreferences, draft: Draft) -> ExportedDraft:
+def export_draft(
+    session: Session, preferences: OutreachPreferences, draft: Draft, paths: AppPaths
+) -> ExportedDraft:
     """The final text for copying or an email file. Only for reviewed, eligible drafts."""
     if draft.status not in (DraftStatus.APPROVED, DraftStatus.EXPORTED):
         raise DraftError("Review and approve the draft first.")
     found = _recheck(session, preferences, draft)
     channel = found.channel.channel
+    # Before the status changes: a résumé that cannot be attached leaves the draft as it was.
+    try:
+        attachment = load_attachment(session, paths, draft)
+    except AttachmentError as exc:
+        raise DraftError(str(exc)) from exc
     text = full_text(draft, found.profile, channel.source_url)
     draft.status = DraftStatus.EXPORTED
     draft.exported_at = utcnow()
     session.commit()
-    return ExportedDraft(channel.value, draft.subject, text, found.channel.form == "email")
+    return ExportedDraft(
+        channel.value, draft.subject, text, found.channel.form == "email", attachment
+    )
 
 
 def mark_sent(
@@ -418,6 +478,7 @@ def mark_sent(
             description=f"Sent by you: “{draft.subject}”"
             + (f" to {channel.value}" if channel else ""),
             occurred_at=when,
+            resume_id=draft.resume_id,
         )
     )
     if prospect.status in EARLY_STATUSES:

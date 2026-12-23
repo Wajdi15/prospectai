@@ -20,6 +20,7 @@ from prospectai.db.enums import (
     EligibilityStatus,
     OutreachPurpose,
     ProspectKind,
+    ResumeLanguage,
     SuppressionKind,
 )
 from prospectai.schemas.research import TASK_ID_PATTERN
@@ -169,12 +170,20 @@ class DraftUpdate(BaseModel):
 
     subject: Annotated[str, StringConstraints(max_length=300)] | None = None
     body: Annotated[str, StringConstraints(max_length=8000)] | None = None
+    # Left out: unchanged. Null: no résumé.
+    resume_id: int | None = None
 
 
 class DraftSent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sent_at: AwareDatetime | None = None
+
+
+class ResumeChoiceOut(BaseModel):
+    id: int
+    version: int
+    language: ResumeLanguage
 
 
 class DraftOut(BaseModel):
@@ -193,6 +202,9 @@ class DraftOut(BaseModel):
     subject: str
     body: str
     closing: str
+    resume_id: int | None
+    # Empty unless a résumé can be attached to this draft.
+    resume_choices: list[ResumeChoiceOut]
     status: DraftStatus
     language: str
     evidence_ids: list[int]

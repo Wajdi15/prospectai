@@ -17,8 +17,10 @@ from prospectai.schemas.drafts import (
     DraftRunCreate,
     DraftSent,
     DraftUpdate,
+    ResumeChoiceOut,
 )
 from prospectai.services import drafts as service
+from prospectai.services.draft_attachments import can_attach, resume_choices
 from prospectai.services.draft_tasks import create_draft_run
 from prospectai.services.preferences import load_preferences
 from prospectai.services.profile_service import ProfileService
@@ -41,6 +43,7 @@ def _out(session: SessionDep, draft: Draft) -> DraftOut:
     opportunity = prospect.opportunity
     organization = prospect.organization
     profile = ProfileService(session).get()
+    choices = resume_choices(session, prospect.id) if can_attach(prospect, draft.recipient) else []
     return DraftOut(
         id=draft.id,
         prospect_id=prospect.id,
@@ -59,6 +62,10 @@ def _out(session: SessionDep, draft: Draft) -> DraftOut:
         subject=draft.subject,
         body=draft.body,
         closing=service.closing_block(draft, profile, channel.source_url if channel else None),
+        resume_id=draft.resume_id,
+        resume_choices=[
+            ResumeChoiceOut(id=r.id, version=r.version, language=r.language) for r in choices
+        ],
         status=draft.status,
         language=draft.language,
         evidence_ids=draft.evidence_ids or [],
@@ -136,7 +143,11 @@ def get_draft(draft_id: int, session: SessionDep) -> DraftOut:
 def update_draft(draft_id: int, body: DraftUpdate, session: SessionDep) -> DraftOut:
     try:
         draft = service.get_draft(session, draft_id)
-        return _out(session, service.update_draft(session, draft, body.subject, body.body))
+        resume_id = body.resume_id if "resume_id" in body.model_fields_set else service.UNSET
+        return _out(
+            session,
+            service.update_draft(session, draft, body.subject, body.body, resume_id),
+        )
     except service.DraftError as exc:
         session.rollback()
         raise _error(exc) from exc
@@ -157,7 +168,7 @@ def approve_draft(draft_id: int, session: SessionDep, paths: PathsDep) -> DraftO
 def _export(draft_id: int, session: SessionDep, paths: PathsDep) -> service.ExportedDraft:
     try:
         draft = service.get_draft(session, draft_id)
-        return service.export_draft(session, load_preferences(paths).outreach, draft)
+        return service.export_draft(session, load_preferences(paths).outreach, draft, paths)
     except service.DraftError as exc:
         session.rollback()
         raise _error(exc) from exc
@@ -182,7 +193,9 @@ def export_eml(draft_id: int, session: SessionDep, paths: PathsDep) -> Response:
             status.HTTP_409_CONFLICT, "This draft is for an application page: copy it instead."
         )
     try:
-        content = service.to_eml(exported.recipient, exported.subject, exported.text)
+        content = service.to_eml(
+            exported.recipient, exported.subject, exported.text, exported.attachment
+        )
     except service.DraftError as exc:
         raise _error(exc) from exc
     return Response(
