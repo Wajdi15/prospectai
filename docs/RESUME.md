@@ -296,8 +296,8 @@ left out are added without bullets, so a degree is never dropped. Saving your ow
 adds an entry back.
 
 These checks reject some valid text, for example "ASP.NET/MVC" or "Socket.IO/…", "K8s" when
-the fact says "Kubernetes", "5µs", "p<200ms", and a capital R before an accented letter
-("Réduit …" is read as the R language). Reword the fact or the bullet when that happens.
+the fact says "Kubernetes", "5µs", "p<200ms", and the French word "vue" (read as Vue.js).
+Reword the fact or the bullet when that happens.
 
 ## Review run (optional)
 

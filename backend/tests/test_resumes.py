@@ -445,10 +445,9 @@ LOCALIZED = {
     "fr": {
         "summary": "Ingénieure backend spécialisée en API Python.",
         "first": "A conçu une API de paiement avec Python et FastAPI.",
-        # Not "Réduit ...": a capital R before an accented letter is read as the R language.
-        "second": "A réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 % plus "
+        "second": "Réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 % plus "
         "rapide) sur 1 200 tâches & rapports.",
-        "tex": "A réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 \\% plus "
+        "tex": "Réduit la durée du traitement nocturne de 40 à 25 minutes (37,5 \\% plus "
         "rapide) sur 1 200 tâches \\& rapports.",
         "section": "\\paSection{Expérience professionnelle}",
     },

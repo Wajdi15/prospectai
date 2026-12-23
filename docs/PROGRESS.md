@@ -223,8 +223,7 @@ Known limits:
 
 * CV lines in the form "Title, Organization" are not split: the whole line becomes the title.
 * The result checks reject some valid text: "ASP.NET/MVC", "Socket.IO/…", "K8s" when the fact
-  says "Kubernetes", "5µs", "p<200ms", and a capital R before an accented letter ("Réduit"
-  is read as the R language).
+  says "Kubernetes", "5µs", "p<200ms", and the French word "vue" (read as Vue.js).
 * Characters that the engine cannot typeset (for example some symbols with `pdflatex`) make
   the build fail; the build log shows where.
 

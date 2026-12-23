@@ -159,7 +159,10 @@ _EDUCATION = re.compile(
 )
 _CERTIFICATION = re.compile(r"\b(Certified|Certification|Certificate)\b", re.IGNORECASE)
 _LANGUAGE_CONTEXT = re.compile(r"\blanguages?\b|\bnative\b|\bfluent\b|\bC1\b|\bB2\b", re.I)
-_BOUNDARY = r"(?<![A-Za-z0-9+#.]){}(?![A-Za-z0-9+#])"
+# Letters and digits a name may not touch. Accented Latin letters and combining accents count,
+# so "Réduit" is not R, "Goût" is not Go and "prévue" is not Vue.js.
+_WORD = r"A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff\u0300-\u036f"
+_BOUNDARY = rf"(?<![{_WORD}+#.]){{}}(?![{_WORD}+#])"
 
 
 @dataclass(frozen=True)
