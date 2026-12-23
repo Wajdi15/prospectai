@@ -380,6 +380,117 @@ def test_professor_rules(title, rank):
     assert person_rank(ProspectKind.PROFESSOR, title) == rank
 
 
+# Fix round 3.
+PATTERNS_STARTUP = {
+    "a department after a comma": {
+        "Managing Director, Sales": OTHER,
+        "General Manager, Marketing": OTHER,
+        "Managing Director (Vertrieb)": OTHER,
+        "Executive Director, Human Resources": 3,
+        "Managing Director, Germany": 2,
+        "CEO, Sales": 2,
+        "Founder & General Manager, Marketing": 2,
+    },
+    "engineering by level and field": {
+        "SVP of Engineering": 1,
+        "EVP Engineering": 1,
+        "VP of Software Engineering": 1,
+        "VP of Technology": 1,
+        "VP of R&D": 1,
+        "Director of R&D": 1,
+        "Head of Research and Development": 1,
+        "Head of Data Engineering": 1,
+        "Leiter Forschung und Entwicklung": 1,
+        "Leiterin F&E": 1,
+        "Leiter Technik": 1,
+        "Technischer Direktor": 1,
+        "VP of Technology Partnerships": OTHER,
+        "Director of R&D Sales": OTHER,
+    },
+    "more company heads": {
+        "Gesch\u00e4ftsf\u00fchrender Inhaber": 2,
+        "Gesch\u00e4ftsf\u00fchrende Inhaberin": 2,
+        "Gesch\u00e4ftsf\u00fchrender Direktor": 2,
+        "Gesch\u00e4ftsf\u00fchrende Direktorin": 2,
+        "Vorstandsmitglied": 2,
+        "Mitglied des Vorstands": 2,
+        "Mitinhaber": 2,
+        "Mitinhaberin": 2,
+        "Gr\u00fcndungsgesch\u00e4ftsf\u00fchrer": 2,
+        "Cog\u00e9rant": 2,
+        "Cog\u00e9rante": 2,
+    },
+}
+PATTERNS_PROFESSOR = {
+    "a professorship names a chair": {
+        "Wissenschaftlicher Mitarbeiter, Professur f\u00fcr Datenbanken": OTHER,
+        "Postdoc, Juniorprofessur Informatik": OTHER,
+        "Doktorand | W3-Professur f\u00fcr Statistik": OTHER,
+        "W3-Professur f\u00fcr Informatik": 1,
+        "Juniorprofessur f\u00fcr Datenbanken": 1,
+        "Inhaberin der Professur f\u00fcr Statistik": 1,
+        "Informatik, Inhaber der Professur": 1,
+    },
+    "a named group leader": {
+        "Postdoc (PI: Prof. Sample)": OTHER,
+        "Postdoctoral researcher (group leader: Prof. Sample)": OTHER,
+        "Research Engineer (PI Sam Sample)": OTHER,
+        "Ing\u00e9nieur (responsable du groupe : Dr. Sample)": OTHER,
+        "Researcher, Group Leader at Example Institute": 1,
+        "Senior Researcher and Principal Investigator of the Data Project": 1,
+        "PI: Sam Sample": 1,
+    },
+    "running the place": {
+        "Gruppenleiter Haustechnik": OTHER,
+        "Gruppenleiterin Personal": OTHER,
+        "Gruppenleiter Einkauf": OTHER,
+        "Group Leader Facility Management": OTHER,
+        "Group Leader Human Resources": OTHER,
+        "Head of Lab Management": OTHER,
+        "Head of Lab Support": OTHER,
+        "Group Leader Procurement": OTHER,
+        "Group Leader Safety": OTHER,
+        "Group Leader Infrastructure": OTHER,
+        "Group Leader Technicians": OTHER,
+        "Gruppenleiterin \u00d6ffentlichkeitsarbeit": OTHER,
+        "Stellv. Gruppenleiter": OTHER,
+        "stv. Gruppenleiterin": OTHER,
+        "Prof. Sample's group": OTHER,
+        "Prof. Sample's lab manager": 2,
+        "Professor Sample Team": OTHER,
+    },
+    "more professor titles": {
+        "Distinguished Professor": 1,
+        "University Professor": 1,
+        "Ordentlicher Professor": 1,
+        "Tenured Professor": 1,
+        "Endowed Professor": 1,
+        "Leitung des Lehrstuhls": 1,
+        "Arbeitsgruppenleitung": 1,
+        "Hochschulprofessorin": 1,
+    },
+    "associate roles": {
+        "Professor and Associate Dean": 1,
+        "Professor & Associate Chair": 1,
+        "Professor, Associate Director": 1,
+        "Professor, Associate Head": 1,
+        "Professor, Associate Editor": 1,
+        "Research Associate, Professor Sample": OTHER,
+        "Associate, Chair of Data Systems": OTHER,
+    },
+}
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(PATTERNS_STARTUP))
+def test_startup_patterns(title, rank):
+    assert person_rank(ProspectKind.STARTUP, title) == rank
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(PATTERNS_PROFESSOR))
+def test_professor_patterns(title, rank):
+    assert person_rank(ProspectKind.PROFESSOR, title) == rank
+
+
 @pytest.mark.parametrize(
     "local", ["jobs-de", "jobs.berlin", "hr-team", "jobs+dev", "hiring", "stellen", "carrieres"]
 )

@@ -45,26 +45,27 @@ RETIRED = (
 RETIRED_STEMS = ("emerit", "pensionier", "entpflichtet", "ausgeschieden", "verstorben")
 
 ENGINEERING_HEADS = (
-    "cto", "ctpo", "cpto", "chief technology officer", "chief technical officer",
-    "vp engineering", "vp of engineering", "vp eng", "svp engineering", "vp technology",
-    "vp software engineering", "vp rd", "vice president engineering",
-    "vice president of engineering",
-    "head of engineering", "head of software engineering", "head of technology", "head of tech",
-    "head of software", "head of software development", "head of development", "head of rd",
-    "head of platform engineering", "head of backend engineering",
-    "director of engineering", "director engineering", "director of software engineering",
-    "director of technology", "engineering director", "technical director",
+    "cto", "ctpo", "cpto", "chief technology officer", "chief technical officer", "vp eng",
+    "head of tech", "head of development", "engineering director",
+    "technical director", "technischer direktor",
     "directeur technique", "directrice technique", "responsable technique", "directeur rd",
     "directeur de la technologie", "directeur des technologies",
     "directeur de l ingénierie", "directrice de l ingénierie",
     "technischer leiter", "technische leiterin", "technische leitung",
-    "technischer geschäftsführer", "geschäftsführer technik",
+    "technischer geschäftsführer", "geschäftsführer technik", "technischer vorstand",
+    "vorstand technik", "leiter technik", "leiterin technik", "leiter rd", "leiterin rd",
     "leiter entwicklung", "leiterin entwicklung", "leiter der entwicklung",
     "entwicklungsleiter", "entwicklungsleiterin", "leitung softwareentwicklung",
     "leiter softwareentwicklung", "leiterin softwareentwicklung",
     "leiter der softwareentwicklung", "leiterin der softwareentwicklung",
     "bereichsleiter softwareentwicklung", "leiter it", "it leiter",
 )  # fmt: skip
+# And in English any level with one of the fields: "SVP of Engineering", "Director of R&D".
+ENGINEERING_LEVELS = r"(?:vp|svp|evp|vice president|head|director)(?: of)?"
+ENGINEERING_FIELDS = (
+    r"(?:(?:software|hardware|platform|product|backend|frontend|mobile|data|ai|ml) )?engineering|"
+    r"technology|rd|software(?: development)?|product development"
+)
 COMPANY_HEADS = (
     "ceo", "chief executive", "chief executive officer", "pdg", "managing director",
     "managing partner", "executive director", "general manager", "owner",
@@ -78,7 +79,11 @@ COMPANY_HEADS = (
     "vorsitzender der geschäftsleitung", "vorsitzende der geschäftsleitung",
     "sprecher der geschäftsleitung", "sprecherin der geschäftsleitung",
     "geschäftsführender gesellschafter",
-    "geschäftsführende gesellschafterin", "vorstand", "vorstandsvorsitzender",
+    "geschäftsführende gesellschafterin", "geschäftsführender inhaber",
+    "geschäftsführende inhaberin", "geschäftsführender direktor",
+    "geschäftsführende direktorin", "gründungsgeschäftsführer", "mitinhaber", "mitinhaberin",
+    "vorstandsmitglied", "mitglied des vorstands", "cogérant", "cogérante",
+    "vorstand", "vorstandsvorsitzender",
     "vorstandsvorsitzende",
     "fondateur", "fondatrice", "cofondateur", "cofondatrice", "dirigeant", "dirigeante",
     "directeur général", "directrice générale", "directeur général délégué",
@@ -89,6 +94,10 @@ COMPANY_HEADS = (
 COMPANY_HEADS_ALONE = ("director", "president", "présidente", "md", "dg")
 # Also names of departments, so they count only when they open the title.
 HEADS_AS_FIRST_PART = ("geschäftsführung", "geschäftsleitung", "vorstand")
+# These three may head a department: "Managing Director, Sales".
+HEADS_OF_A_DEPARTMENT = ("managing director", "executive director", "general manager")
+# A part that is only one of these, or one of FUNCTION_WORDS, names a department.
+DEPARTMENTS = ("sales", "vertrieb", "marketing", "hr", "people", "legal")
 # A company head counts only with these words before it.
 BEFORE_A_HEAD = (
     "co", "founding", "interim", "acting", "fractional", "technical", "serial", "group", "global",
@@ -157,14 +166,16 @@ NOT_AN_INFLUENCER = (
 # words may stand before them.
 PROFESSOR_WORDS = (
     "professor", "professorin", "prof", "jprof", "juniorprofessor", "juniorprofessorin",
-    "professur", "juniorprofessur", "professeur", "professeure", "universitätsprofessor",
+    "professeur", "professeure", "hochschulprofessor", "hochschulprofessorin",
+    "universitätsprofessor",
     "universitätsprofessorin", "assistenzprofessor", "assistenzprofessorin", "gastprofessor",
     "gastprofessorin", "stiftungsprofessor", "stiftungsprofessorin",
 )  # fmt: skip
 RANK_WORDS = (
     "full", "associate", "assistant", "asst", "assoc", "junior", "jun", "visiting", "adjunct",
     "research", "teaching", "tenure", "track", "univ", "universitäts", "w1", "w2", "w3", "dr",
-    "apl", "außerplanmäßiger", "außerplanmäßige", "co", "now",
+    "apl", "außerplanmäßiger", "außerplanmäßige", "co", "now", "distinguished", "university",
+    "tenured", "endowed", "ordentlicher", "ordentliche",
 )  # fmt: skip
 # Words that may follow a professor word that does not open the title ("Prof. Dr.-Ing.").
 RANK_ENDINGS = ("dr", "ing", "habil", "phd", "associé", "associée", "adjoint", "adjointe")
@@ -190,18 +201,32 @@ GROUP_TITLES = (
     "directeur du laboratoire", "directrice du laboratoire", "directeur de laboratoire",
     "responsable d équipe", "responsable de l équipe", "responsable du groupe",
     "responsable scientifique", "chef de groupe", "investigateur principal",
-    "titulaire de la chaire",
+    "titulaire de la chaire", "inhaber der professur", "inhaberin der professur",
+    "leitung des lehrstuhls", "arbeitsgruppenleitung", "forschungsgruppenleitung",
 )  # fmt: skip
 # "Head of the Data Systems Group": up to four words name the group.
 HEAD_OF_GROUP = r"(?:head|director) of (?:(?!(?:for|of) )\w+ ){0,4}(?:group|lab|laboratory|chair)"
 # With one of these the group title is a job in running the place.
 FUNCTION_WORDS = (
     "administration", "operations", "services", "it", "communications", "finance",
-    "verwaltung", "finanzen", "technik", "betrieb",
+    "verwaltung", "finanzen", "technik", "betrieb", "management", "support", "technicians",
+    "safety", "infrastructure", "human resources", "procurement", "facility", "personal",
+    "einkauf", "haustechnik", "öffentlichkeitsarbeit",
 )  # fmt: skip
-# Counted only when they open the title: a chair of a subject, not of a body, and a lecturer
-# who is neither a guest nor attached to a named professor.
-CHAIR_OR_LECTURER = r"(?:(?:senior )?lecturer\b(?!.*\bprof)|chair (?:of|for) (?!the\b))"
+# After a group title that does not open the title, anything else is taken for the name of
+# whoever leads it: "Postdoc (PI: Prof. Sample)".
+AFTER_A_GROUP_TITLE = (
+    "of", "for", "für", "at", "de", "des", "d", "group", "lab", "team", "unit", "phd",
+)  # fmt: skip
+# "Prof. Sample's lab" says whose lab it is.
+OWNED_WORDS = ("group", "lab", "team")
+# Counted only when they open the title: a professorship (staff are listed under it), a chair
+# of a subject, not of a body, and a lecturer who is neither a guest nor attached to a named
+# professor.
+CHAIR_OR_LECTURER = (
+    r"(?:(?:senior )?lecturer\b(?!.*\bprof)|chair (?:of|for) (?!the\b)|"
+    r"(?:w[123] )?(?:junior|stiftungs)?professur\b)"
+)
 BODIES = ("works council", "board", "committee")
 APPLICATION_CONTACTS = (
     "contact for applications", "application contact", "contact for phd applications",
@@ -239,12 +264,16 @@ RELATION_WORDS = (
     "am", "bei", "sous", "reporting", "reports", "report", "supporting", "works", "working",
 )  # fmt: skip
 # Before a group title, also a lesser place in the group.
-DEPUTY_WORDS = ("deputy", "vice", "member", "stellvertretender", "stellvertretende")
+DEPUTY_WORDS = (
+    "deputy", "vice", "member", "stellvertretender", "stellvertretende", "stellv", "stv",
+)  # fmt: skip
 # Academic ranks that contain a blocking word.
 JUNIOR_RANK = (
     r"\b(?:assistant|associate|asst|assoc)(?= (?:teaching |research )?prof)"
     r"|(?<=professeur )assistant\b|(?<=professeure )assistante\b"
 )
+# A professor's further office, not somebody's helper: "Professor and Associate Dean".
+ASSOCIATE_OFFICE = r"\bassociate (?=dean|chair|director|head|editor)"
 
 APPLICATION_LOCAL_PARTS = frozenset(
     {
@@ -288,7 +317,8 @@ REWRITES = (
     (r"[/:*](?:in|innen)\b", ""),  # "Gründer:in"
     (r"\bph\. ?d\b\.?", "phd"),
     (r"\b(?:[^\W\d_]\.-?){2,}[^\W\d_]?", lambda m: re.sub(r"[.-]", "", m[0])),  # "C.T.O."
-    (r"\br ?& ?d\b", "rd"),
+    (r"\br ?& ?d\b|\bf ?& ?e\b", "rd"),
+    (r"\b(?:research (?:&|and)|forschung (?:&|und)) (?:development|entwicklung)\b", "rd"),
     (r"@", " at "),
     (r"\bproduct ?(?:&|\band\b) ?(?=engineering|technology officer)", ""),
     (r"(?:&|\band\b) ?product (?=officer)", ""),
@@ -323,8 +353,10 @@ def _words(phrases: Sequence[str]) -> frozenset[str]:
 
 
 _RETIRED = _any_of(RETIRED, *(rf"{_fold(stem)}\w*" for stem in RETIRED_STEMS))
-_ENGINEERING = _any_of(ENGINEERING_HEADS)
-_HEAD = _any_of(ENGINEERING_HEADS + COMPANY_HEADS)
+_LEVEL_AND_FIELD = rf"{ENGINEERING_LEVELS} (?:{ENGINEERING_FIELDS})"
+_ENGINEERING = _any_of(ENGINEERING_HEADS, _LEVEL_AND_FIELD)
+_HEAD = _any_of(ENGINEERING_HEADS + COMPANY_HEADS, _LEVEL_AND_FIELD)
+_OF_A_DEPARTMENT = _words(HEADS_OF_A_DEPARTMENT)
 _ALONE = _words(COMPANY_HEADS_ALONE)
 _FIRST_PART_ONLY = _words(HEADS_AS_FIRST_PART)
 _BEFORE = _words(BEFORE_A_HEAD)
@@ -343,6 +375,9 @@ _RANK_ENDINGS = _words(RANK_ENDINGS)
 _SUBJECT = _words(SUBJECT_WORDS)
 _GROUP = _any_of(GROUP_TITLES, HEAD_OF_GROUP)
 _FUNCTION = _any_of(FUNCTION_WORDS)
+_DEPARTMENT = _any_of(DEPARTMENTS + FUNCTION_WORDS)
+_AFTER_GROUP = _words(AFTER_A_GROUP_TITLE)
+_OWNED = _words(OWNED_WORDS)
 _BODY = _any_of(BODIES)
 _APPLICATION_CONTACT = _any_of(APPLICATION_CONTACTS)
 _SUPPORT = _any_of(SUPPORT_AND_STUDENT_WORDS)
@@ -388,6 +423,10 @@ def _head_rank(parts: list[str]) -> int:
             continue
         if head[0] == "owner" and "technical" in words:
             continue
+        following = parts[index + 1] if index + 1 < len(parts) else ""
+        ends_part = head.end() == len(part)
+        if ends_part and head[0] in _OF_A_DEPARTMENT and _DEPARTMENT.fullmatch(following):
+            continue
         best = min(best, _rank_from(part, head))
     return best
 
@@ -396,12 +435,17 @@ def _leads(part: str, *, first: bool) -> bool:
     """Whether this part of a title names a professor or the leader of a group."""
     group = _GROUP.search(part)
     if group and not (_NOT_BEFORE_GROUP.search(part[: group.start()]) or _FUNCTION.search(part)):
-        return True
+        after = part[group.end() :].split()
+        if first or not after or after[0] in _AFTER_GROUP:
+            return True
     professor = _PROFESSOR.search(part)
     if professor and _RANK_WORDS.issuperset(part[: professor.start()].split()):
         after = part[professor.end() :].split()
         # Followed by a name it may say whose group this is, unless it opens the title.
-        if first or not after or after[0] in _SUBJECT or _RANK_ENDINGS.issuperset(after):
+        owned = after and after[0] not in _SUBJECT and not _OWNED.isdisjoint(after)
+        if not owned and (
+            first or not after or after[0] in _SUBJECT or _RANK_ENDINGS.issuperset(after)
+        ):
             return True
     return first and bool(re.match(CHAIR_OR_LECTURER, part)) and not _BODY.search(part)
 
@@ -424,6 +468,8 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
     if any(re.search(mark, title) for mark in GONE_MARKS) or _RETIRED.search(_fold(title)):
         return OTHER
     parts = _parts(title)
+    if kind == ProspectKind.PROFESSOR:
+        parts = [re.sub(ASSOCIATE_OFFICE, "", part) for part in parts]
     supports = any(map(_SUPPORT.search, parts))
     if kind == ProspectKind.PROFESSOR:
         if not supports and any(_leads(part, first=not i) for i, part in enumerate(parts)):
