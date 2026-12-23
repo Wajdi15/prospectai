@@ -18,25 +18,31 @@ OTHER = 99
 COMPANY_KINDS = frozenset({ProspectKind.STARTUP, ProspectKind.CLIENT})
 ORDERED_KINDS = COMPANY_KINDS | {ProspectKind.PROFESSOR}
 
-# Former roles. Such a word drops the rest of its part; "ex" drops one word. "&", "/" and
-# "and" end that part only before a word for "now": "Former CEO & CTO" held both.
+# Former roles. Such a word drops the rest of its part; "ex" drops one word. Only a comma,
+# ";", "|" or a spaced dash always end that part. Everything else ends it only before a word
+# for "now": "Former CEO & CTO" and "Former Officer (CTO)" held both.
 FORMER_WORDS = (
     r"former|formerly|previously|previous|past|prior|then|outgoing|incoming|designated|"
     r"ehemals|ehem|ehemalige[rnsm]?|frühere?[rns]?|vormals|"
     r"ancien(?:ne)?(?:ment)?|précédemment|precedent"
 )
 NOW_WORDS = r"now|currently|today|jetzt|aktuell|heute|maintenant|actuellement"
-PART_ENDS = r"[,;|()•·\u2013\u2014]|\s-\s"
-JOINERS = r"[&/+]|\b(?:and|und|et)\b"
-# Anywhere in the title these mean that the person no longer holds any of it.
+HARD_ENDS = r"[,;|]| [-\u2013\u2014] "
+SOFT_ENDS = r"[()•·\u2013\u2014&/+-]|\b(?:and|und|et)\b"
+PART_SEPARATORS = rf"{HARD_ENDS}|[()•·\u2013\u2014&/+]|\b(?:and|und|et)\b"
+# A role that has ended, anywhere in the title, means that none of it is taken.
+_YEAR = r"\b(?:19|20)\d\d\b"
 GONE_MARKS = (
-    r"\b[ai]\. ?[dr]\.|\bem(?:er)?\.|\(em\)|\((?:former|formerly|ex|ehem\.?|ehemals|ancien)\)"
-    r"|\buntil\b|\b\d{4} ?[-\u2013] ?\d{4}\b"
+    r"\b[ai]\. ?[dr]\.|\bem(?:er)?\.|\(em\)|†",
+    rf"\( ?(?:{FORMER_WORDS}|ex)\.? ?\)",
+    rf"\b(?:until|till|bis|jusqu['\u2019](?:en|à|au))\b[^,;|]{{0,20}}?(?:{_YEAR}|\d\.\d\d?\.\d\d)",
+    rf"{_YEAR} ?(?:[-/\u2013\u2014]|to|bis|à|au) ?{_YEAR}",
 )
 RETIRED = (
-    "emeritus", "emerita", "émérite", "emeritiert", "retired", "in retirement", "im ruhestand",
-    "honoraire", "retraité", "retraitée", "seniorprofessor", "deceased", "in memoriam",
+    "retired", "in retirement", "im ruhestand", "honoraire", "retraité", "retraitée",
+    "seniorprofessor", "deceased", "in memoriam",
 )  # fmt: skip
+RETIRED_STEMS = ("emerit", "pensionier", "entpflichtet", "ausgeschieden", "verstorben")
 
 ENGINEERING_HEADS = (
     "cto", "ctpo", "cpto", "chief technology officer", "chief technical officer",
@@ -66,25 +72,53 @@ COMPANY_HEADS = (
     "gründer", "gründerin", "mitgründer", "mitgründerin", "cogründer", "cogründerin",
     "mitbegründer", "mitbegründerin", "gründungsgesellschafter", "inhaber", "inhaberin",
     "geschäftsführer", "geschäftsführerin", "geschäftsführung", "geschäftsleitung",
-    "mitglied der geschäftsleitung", "geschäftsführender gesellschafter",
+    "mitglied der geschäftsleitung", "mitglied der geschäftsführung",
+    "vorsitzender der geschäftsführung", "vorsitzende der geschäftsführung",
+    "sprecher der geschäftsführung", "sprecherin der geschäftsführung",
+    "vorsitzender der geschäftsleitung", "vorsitzende der geschäftsleitung",
+    "sprecher der geschäftsleitung", "sprecherin der geschäftsleitung",
+    "geschäftsführender gesellschafter",
     "geschäftsführende gesellschafterin", "vorstand", "vorstandsvorsitzender",
     "vorstandsvorsitzende",
     "fondateur", "fondatrice", "cofondateur", "cofondatrice", "dirigeant", "dirigeante",
-    "directeur général", "directrice générale", "gérant", "gérante", "président directeur général",
+    "directeur général", "directrice générale", "directeur général délégué",
+    "directrice générale déléguée", "gérant", "gérante", "président directeur général",
     "président de sas", "présidente de sas", "président de la sas", "présidente de la sas",
 )  # fmt: skip
 # Company heads only when nothing else is in the title ("Art Director", "Vice President").
 COMPANY_HEADS_ALONE = ("director", "president", "présidente", "md", "dg")
-# A company head counts only with these words before it, and these (or another head) after it.
+# Also names of departments, so they count only when they open the title.
+HEADS_AS_FIRST_PART = ("geschäftsführung", "geschäftsleitung", "vorstand")
+# A company head counts only with these words before it.
 BEFORE_A_HEAD = (
     "co", "founding", "interim", "acting", "fractional", "technical", "serial", "group", "global",
-    "kaufmännischer", "kaufmännische", "président", "associé", "dr", "prof",
+    "senior", "executive", "solo", "sole", "joint", "regional", "président", "associé", "dr",
+    "prof", "gesellschafter", "gesellschafterin", "alleiniger", "alleinige",
+    "kaufmännischer", "kaufmännische", "wissenschaftlicher", "wissenschaftliche",
     "now", "currently", "today", "jetzt", "aktuell", "heute", "maintenant", "actuellement",
 )  # fmt: skip
-AFTER_A_HEAD = (
-    "at", "of", "bei", "von", "chez", "de", "du", "der", "in", "associé", "gmbh",
-    "phd", "dr", "mba", "msc",
+# And after it: nothing, another head, or one of the following.
+AFTER_A_HEAD = (  # first word
+    "phd", "ph", "dr", "mba", "msc", "meng", "bsc", "associé", "since", "seit", "depuis",
+    "at", "bei", "chez",
 )  # fmt: skip
+COUNTRIES = (  # the whole rest
+    "germany", "deutschland", "france", "austria", "österreich", "switzerland", "schweiz",
+    "suisse", "dach", "europe", "europa", "emea", "uk", "usa", "benelux", "nordics",
+)  # fmt: skip
+LEGAL_FORMS = ("gmbh", "ag", "ug", "se", "sas", "sarl", "sa", "ltd", "inc", "bv")  # last word
+# "of Example" is only taken after a head that always means the whole company.
+OF_WORDS = ("of", "von", "de", "du", "d")
+WHOLE_COMPANY_HEADS = (
+    "ceo", "chief executive", "chief executive officer", "pdg", "cto", "ctpo", "cpto",
+    "chief technology officer", "chief technical officer",
+    "founder", "cofounder", "gründer", "gründerin", "mitgründer", "mitgründerin",
+    "cogründer", "cogründerin", "mitbegründer", "mitbegründerin",
+    "fondateur", "fondatrice", "cofondateur", "cofondatrice",
+    "geschäftsführer", "geschäftsführerin", "gérant", "gérante", "dirigeant", "dirigeante",
+)  # fmt: skip
+# Not even with a legal form at the end.
+NEVER_OF_HEADS = ("executive director", "general manager", "owner")
 
 HIRING_INFLUENCERS = (
     "head of product", "chief product officer", "cpo", "vp product", "director of product",
@@ -119,33 +153,56 @@ NOT_AN_INFLUENCER = (
     "generation",
 )  # fmt: skip
 
-PROFESSORS = (
+# Professor words are often part of somebody's name ("Technician, Prof. Sample"), so only rank
+# words may stand before them.
+PROFESSOR_WORDS = (
     "professor", "professorin", "prof", "jprof", "juniorprofessor", "juniorprofessorin",
-    "professur", "juniorprofessur", "privatdozent", "privatdozentin", "pd dr", "lecturer",
-    "professeur", "professeure", "maître de conférences", "maîtresse de conférences", "mcf",
-    "enseignant chercheur", "chargé de recherche", "chargée de recherche",
-    "directeur de recherche", "directrice de recherche", "dr cnrs",
-    "group leader", "group lead", "group head", "team leader", "lab head", "lab director",
-    "laboratory director", "lab leader", "lab lead", "principal investigator", "pi",
-    "chair of", "chair holder", "chairholder",
+    "professur", "juniorprofessur", "professeur", "professeure", "universitätsprofessor",
+    "universitätsprofessorin", "assistenzprofessor", "assistenzprofessorin", "gastprofessor",
+    "gastprofessorin", "stiftungsprofessor", "stiftungsprofessorin",
+)  # fmt: skip
+RANK_WORDS = (
+    "full", "associate", "assistant", "asst", "assoc", "junior", "jun", "visiting", "adjunct",
+    "research", "teaching", "tenure", "track", "univ", "universitäts", "w1", "w2", "w3", "dr",
+    "apl", "außerplanmäßiger", "außerplanmäßige", "co", "now",
+)  # fmt: skip
+# Words that may follow a professor word that does not open the title ("Prof. Dr.-Ing.").
+RANK_ENDINGS = ("dr", "ing", "habil", "phd", "associé", "associée", "adjoint", "adjointe")
+SUBJECT_WORDS = ("of", "for", "für", "de", "des", "d")
+# Titles of a rank or of a group that count in any part.
+GROUP_TITLES = (
+    "privatdozent", "privatdozentin", "pd dr", "maître de conférences",
+    "maîtresse de conférences", "mcf", "enseignant chercheur", "chargé de recherche",
+    "chargée de recherche", "directeur de recherche", "directrice de recherche", "dr cnrs",
+    "group leader", "group lead", "group head", "lab head", "lab director",
+    "laboratory director", "lab leader", "lab lead", "laborleiter", "laborleiterin",
+    "principal investigator", "pi", "chair holder", "chairholder",
     "lehrstuhlinhaber", "lehrstuhlinhaberin", "inhaber des lehrstuhls",
     "inhaberin des lehrstuhls", "lehrstuhlleiter", "lehrstuhlleiterin", "lehrstuhlleitung",
     "leiter des lehrstuhls", "leiterin des lehrstuhls",
     "gruppenleiter", "gruppenleiterin", "gruppenleitung", "arbeitsgruppenleiter",
     "arbeitsgruppenleiterin", "nachwuchsgruppenleiter", "nachwuchsgruppenleiterin",
     "forschungsgruppenleiter", "forschungsgruppenleiterin", "leiter der arbeitsgruppe",
-    "leiterin der arbeitsgruppe", "leiter der forschungsgruppe", "leiterin der forschungsgruppe",
-    "ag leiter", "ag leiterin", "ag leitung", "fachgebietsleiter", "fachgebietsleiterin",
+    "leiterin der arbeitsgruppe", "leitung der arbeitsgruppe", "leiter der forschungsgruppe",
+    "leiterin der forschungsgruppe", "leiter der ag", "leiterin der ag", "ag leiter",
+    "ag leiterin", "ag leitung", "fachgebietsleiter", "fachgebietsleiterin",
     "leiter des fachgebiets",
     "directeur du laboratoire", "directrice du laboratoire", "directeur de laboratoire",
     "responsable d équipe", "responsable de l équipe", "responsable du groupe",
-    "responsable scientifique", "chef d équipe", "cheffe d équipe", "chef de groupe",
-    "investigateur principal", "titulaire de la chaire",
+    "responsable scientifique", "chef de groupe", "investigateur principal",
+    "titulaire de la chaire",
 )  # fmt: skip
-# "Head of the Data Systems Group": up to four words name the group, none of which turns it
-# into another job ("Head of IT for the research group").
-_NAMING_WORD = r"(?:(?!(?:for|of|administration|communications|operations|it) )\w+ )"
-HEAD_OF_GROUP = rf"(?:head|director) of {_NAMING_WORD}{{0,4}}(?:group|lab|laboratory|chair)"
+# "Head of the Data Systems Group": up to four words name the group.
+HEAD_OF_GROUP = r"(?:head|director) of (?:(?!(?:for|of) )\w+ ){0,4}(?:group|lab|laboratory|chair)"
+# With one of these the group title is a job in running the place.
+FUNCTION_WORDS = (
+    "administration", "operations", "services", "it", "communications", "finance",
+    "verwaltung", "finanzen", "technik", "betrieb",
+)  # fmt: skip
+# Counted only when they open the title: a chair of a subject, not of a body, and a lecturer
+# who is neither a guest nor attached to a named professor.
+CHAIR_OR_LECTURER = r"(?:(?:senior )?lecturer\b(?!.*\bprof)|chair (?:of|for) (?!the\b))"
+BODIES = ("works council", "board", "committee")
 APPLICATION_CONTACTS = (
     "contact for applications", "application contact", "contact for phd applications",
     "phd applications contact", "contact for prospective students", "doctoral admissions",
@@ -163,42 +220,26 @@ APPLICATION_CONTACTS = (
     "assistante d équipe", "assistante de prof",
 )  # fmt: skip
 
-# Words of people who work for, study under or advise someone who holds the title. A part
-# with one of them also blocks the parts after it ("Assistant to CEO & CTO").
+# Words of people who work for, study under or advise someone who holds the title. One of
+# them anywhere rules out a company head and a professor.
 SUPPORT_AND_STUDENT_WORDS = (
-    "assistant", "assistante", "assistent", "assistentin", "assistenz", "ea", "pa",
-    "secretary", "secretariat", "secrétaire", "secrétariat", "sekretariat", "sekretärin",
+    "assistant", "assistante", "assistent", "assistentin", "assistenz", "teamassistenz",
+    "ea", "pa", "secretary", "secretariat", "secrétaire", "secrétariat", "sekretariat",
+    "sekretär", "sekretärin", "office", "office management", "empfang", "büro", "büroleiter",
+    "büroleiterin", "büroleitung", "chief of staff", "advisor", "adviser", "consultant to",
+    "referent", "referentin", "conseiller", "conseillère", "berater", "beraterin",
     "associate", "student", "studentin", "werkstudent", "werkstudentin",
     "phd candidate", "phd researcher", "phd fellow", "doctoral candidate", "doctoral researcher",
     "doktorand", "doktorandin", "doctorant", "doctorante",
     "intern", "trainee", "praktikant", "praktikantin", "stagiaire", "alternant", "alternante",
-)  # fmt: skip
-NOT_THE_HEAD = (
-    "investor", "venture partner", "deputy", "adjoint", "adjointe", "stellvertretender",
-    "stellvertretende", "in residence",
-)  # fmt: skip
-STAFF_WORDS = (
-    "researcher", "research scientist", "research fellow", "research engineer", "scholar",
-    "engineer", "ingénieur", "technician", "laborant", "laborantin", "hilfskraft", "hiwi",
-    "collaborateur", "collaboratrice", "mitarbeiter", "mitarbeiterin", "wiss mit",
-    "akademischer rat", "angestellter", "gastwissenschaftler", "administrator", "attaché",
-    "postdoc", "post doc", "postdoctoral", "post doctoral", "postdoctorant",
-    "postdoctorante", "post doctorant", "post doctorante", "postdoktorand",
 )  # fmt: skip
 # Before a head phrase these say whom the person works for or with.
 RELATION_WORDS = (
     "to", "for", "of", "with", "by", "des", "der", "du", "de", "la", "au", "auprès", "von",
     "am", "bei", "sous", "reporting", "reports", "report", "supporting", "works", "working",
 )  # fmt: skip
-# Also before a professor's name or rank: whose group it is, or a lesser place in it.
-NOT_BEFORE_A_PROFESSOR = (
-    "lehrstuhl", "team", "équipe", "member", "supervisor", "deputy", "vice",
-    "stellvertretender", "stellvertretende",
-)  # fmt: skip
-NOT_AFTER_A_PROFESSOR = (
-    "assistant", "assistante", "secretary", "office", "coordinator", "with prof",
-    "with professor", "bei prof",
-)  # fmt: skip
+# Before a group title, also a lesser place in the group.
+DEPUTY_WORDS = ("deputy", "vice", "member", "stellvertretender", "stellvertretende")
 # Academic ranks that contain a blocking word.
 JUNIOR_RANK = (
     r"\b(?:assistant|associate|asst|assoc)(?= (?:teaching |research )?prof)"
@@ -249,13 +290,13 @@ REWRITES = (
     (r"\b(?:[^\W\d_]\.-?){2,}[^\W\d_]?", lambda m: re.sub(r"[.-]", "", m[0])),  # "C.T.O."
     (r"\br ?& ?d\b", "rd"),
     (r"@", " at "),
-    (r"\bproduct ?(?:&|\band\b) ?(?=engineering)", ""),
+    (r"\bproduct ?(?:&|\band\b) ?(?=engineering|technology officer)", ""),
     (r"(?:&|\band\b) ?product (?=officer)", ""),
     (r"\bpeople ?& ?culture\b", "people culture"),
     (r"\b(vp|president|director|head) ?, ?(?=engineering)", r"\1 "),
     (
         rf"\b(?:{FORMER_WORDS})\b.*?"
-        rf"(?={PART_ENDS}|(?:{JOINERS}) ?(?:{NOW_WORDS})\b|$)",
+        rf"(?={HARD_ENDS}|(?:{SOFT_ENDS}) ?(?:{NOW_WORDS})\b|$)",
         " ",
     ),
     (r"\bex(?: ?[-\u2010\u2011\u2013] ?| )\w+(?:-\w+)*", " "),
@@ -266,7 +307,7 @@ def _parts(title: str) -> list[str]:
     """The current roles in a title, one folded string each."""
     for pattern, replacement in REWRITES:
         title = re.sub(pattern, replacement, title)
-    parts = (_fold(part) for part in re.split(f"{PART_ENDS}|{JOINERS}", title))
+    parts = (_fold(part) for part in re.split(PART_SEPARATORS, title))
     return [re.sub(JUNIOR_RANK, "", part).strip() for part in parts if part]
 
 
@@ -281,55 +322,88 @@ def _words(phrases: Sequence[str]) -> frozenset[str]:
     return frozenset(_fold(p) for p in phrases)
 
 
-_RETIRED = _any_of(RETIRED)
+_RETIRED = _any_of(RETIRED, *(rf"{_fold(stem)}\w*" for stem in RETIRED_STEMS))
 _ENGINEERING = _any_of(ENGINEERING_HEADS)
 _HEAD = _any_of(ENGINEERING_HEADS + COMPANY_HEADS)
 _ALONE = _words(COMPANY_HEADS_ALONE)
+_FIRST_PART_ONLY = _words(HEADS_AS_FIRST_PART)
 _BEFORE = _words(BEFORE_A_HEAD)
 _AFTER = _words(AFTER_A_HEAD)
+_COUNTRIES = _words(COUNTRIES)
+_LEGAL = _words(LEGAL_FORMS)
+_OF = _words(OF_WORDS)
+_WHOLE_COMPANY = _words(WHOLE_COMPANY_HEADS)
+_NEVER_OF = _words(NEVER_OF_HEADS)
 _INFLUENCER = _any_of(HIRING_INFLUENCERS)
 _INFLUENCER_ALONE = _words(HIRING_INFLUENCERS_ALONE)
 _NOT_INFLUENCER = _any_of(SUPPORT_AND_STUDENT_WORDS + NOT_AN_INFLUENCER)
-_PROFESSOR = _any_of(PROFESSORS, HEAD_OF_GROUP)
+_PROFESSOR = _any_of(PROFESSOR_WORDS)
+_RANK_WORDS = _words(RANK_WORDS)
+_RANK_ENDINGS = _words(RANK_ENDINGS)
+_SUBJECT = _words(SUBJECT_WORDS)
+_GROUP = _any_of(GROUP_TITLES, HEAD_OF_GROUP)
+_FUNCTION = _any_of(FUNCTION_WORDS)
+_BODY = _any_of(BODIES)
 _APPLICATION_CONTACT = _any_of(APPLICATION_CONTACTS)
 _SUPPORT = _any_of(SUPPORT_AND_STUDENT_WORDS)
-_NOT_HEAD = _any_of(SUPPORT_AND_STUDENT_WORDS + NOT_THE_HEAD)
-_STAFF = _any_of(SUPPORT_AND_STUDENT_WORDS + STAFF_WORDS)
 _RELATION = _any_of(RELATION_WORDS)
-_NOT_BEFORE_PROFESSOR = _any_of(
-    RELATION_WORDS + NOT_BEFORE_A_PROFESSOR + SUPPORT_AND_STUDENT_WORDS + STAFF_WORDS
-)
-_NOT_AFTER_PROFESSOR = _any_of(NOT_AFTER_A_PROFESSOR)
+_NOT_BEFORE_GROUP = _any_of(RELATION_WORDS + DEPUTY_WORDS)
+
+
+def _may_follow(head: str, rest: list[str]) -> bool:
+    if rest[0] in _AFTER or " ".join(rest) in _COUNTRIES:
+        return True
+    if rest[0] in _OF:
+        return head in _WHOLE_COMPANY or (head not in _NEVER_OF and rest[-1] in _LEGAL)
+    return rest[-1] in _LEGAL
+
+
+def _rank_from(part: str, head: re.Match[str]) -> int:
+    """Rank of a part from its first head on: further heads may follow, little else."""
+    rank = 2
+    while True:
+        if _ENGINEERING.fullmatch(head[0]):
+            rank = 1
+        start = head.end() + 1  # parts are folded: one space between words
+        if start >= len(part):
+            return rank
+        following = _HEAD.match(part, start)
+        if not following:
+            return rank if _may_follow(head[0], part[start:].split()) else OTHER
+        head = following
 
 
 def _head_rank(parts: list[str]) -> int:
     """1 or 2 for a part that is a head title and nothing else, otherwise OTHER."""
     best = OTHER
-    for part in parts:
+    for index, part in enumerate(parts):
         head = _HEAD.search(part)
-        if _NOT_HEAD.search(part) or (head and _RELATION.search(part[: head.start()])):
+        if not head:
+            continue
+        before = part[: head.start()]
+        if _RELATION.search(before):
             break  # the parts after it belong to the same relation
-        if not head or not _BEFORE.issuperset(part[: head.start()].split()):
+        words = before.split()
+        if not _BEFORE.issuperset(words) or (index and head[0] in _FIRST_PART_ONLY):
             continue
-        after = part[head.end() :].strip()
-        if after and after.split()[0] not in _AFTER and not _HEAD.match(after):
+        if head[0] == "owner" and "technical" in words:
             continue
-        best = min(best, 1 if _ENGINEERING.search(part) else 2)
+        best = min(best, _rank_from(part, head))
     return best
 
 
-def _leads_a_group(parts: list[str]) -> bool:
-    for part in parts:
-        found = _PROFESSOR.search(part)
-        if (
-            found
-            and not _NOT_BEFORE_PROFESSOR.search(part[: found.start()])
-            and not _NOT_AFTER_PROFESSOR.search(part[found.end() :])
-        ):
+def _leads(part: str, *, first: bool) -> bool:
+    """Whether this part of a title names a professor or the leader of a group."""
+    group = _GROUP.search(part)
+    if group and not (_NOT_BEFORE_GROUP.search(part[: group.start()]) or _FUNCTION.search(part)):
+        return True
+    professor = _PROFESSOR.search(part)
+    if professor and _RANK_WORDS.issuperset(part[: professor.start()].split()):
+        after = part[professor.end() :].split()
+        # Followed by a name it may say whose group this is, unless it opens the title.
+        if first or not after or after[0] in _SUBJECT or _RANK_ENDINGS.issuperset(after):
             return True
-        if _STAFF.search(part):
-            return False  # "Technician, Prof. Sample": the name says whose group it is
-    return False
+    return first and bool(re.match(CHAIR_OR_LECTURER, part)) and not _BODY.search(part)
 
 
 def _influences_hiring(part: str) -> bool:
@@ -347,17 +421,19 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         return OTHER
     # Whitespace first: a line break must not end a former part, and patterns stay linear.
     title = unicodedata.normalize("NFC", " ".join(role_title.split()).casefold())
-    if re.search(GONE_MARKS, title) or _RETIRED.search(_fold(title)):
+    if any(re.search(mark, title) for mark in GONE_MARKS) or _RETIRED.search(_fold(title)):
         return OTHER
     parts = _parts(title)
+    supports = any(map(_SUPPORT.search, parts))
     if kind == ProspectKind.PROFESSOR:
-        if _leads_a_group(parts):
+        if not supports and any(_leads(part, first=not i) for i, part in enumerate(parts)):
             return 1
-        return 2 if any(_APPLICATION_CONTACT.search(part) for part in parts) else OTHER
-    # "Alone" is judged on the whole published title, so "ex-Acme Director" is not enough.
-    rank = 2 if _fold(title) in _ALONE else _head_rank(parts)
-    if rank != OTHER:
-        return rank
+        return 2 if any(map(_APPLICATION_CONTACT.search, parts)) else OTHER
+    if not supports:
+        # "Alone" is judged on the whole published title, so "ex-Acme Director" is not enough.
+        rank = 2 if _fold(title) in _ALONE else _head_rank(parts)
+        if rank != OTHER:
+            return rank
     return 3 if any(map(_influences_hiring, parts)) else OTHER
 
 

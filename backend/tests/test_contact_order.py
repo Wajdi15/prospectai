@@ -230,6 +230,156 @@ def test_more_professor_titles(title, rank):
     assert person_rank(ProspectKind.PROFESSOR, title) == rank
 
 
+# One table per matching rule.
+RULES_STARTUP = {
+    "former parts": {
+        "Former Chief Technology Officer (CTO)": OTHER,
+        "Former CTO (now CEO)": 2,
+        "Former Co\u2013Founder": OTHER,
+        "Ehemaliger CTO\u2014Gr\u00fcnder": OTHER,
+        "Ancien PDG \u2022 Fondateur": OTHER,
+        "Ancien CTO et aujourd'hui PDG": OTHER,
+        "Ancien CTO et maintenant PDG": 2,
+        "Ehemals CTO, jetzt CEO": 2,
+    },
+    "ended roles": {
+        "CTO (bis 2023)": OTHER,
+        "CEO (2015 to 2020)": OTHER,
+        "CTO (previous)": OTHER,
+        "CTO until March 2022": OTHER,
+        "Gesch\u00e4ftsf\u00fchrer 2019 bis 2022": OTHER,
+        "PDG jusqu'en 2021": OTHER,
+        "Fondateur \u2020": OTHER,
+        "CTO, ausgeschieden": OTHER,
+        "Gesch\u00e4ftsf\u00fchrer (pensioniert)": OTHER,
+        "CTO since 2023": 1,
+        "CTO 2020\u2013present": OTHER,
+        "CTO (2020\u2013present)": 1,
+    },
+    "support people": {
+        "Chief of Staff (CEO)": OTHER,
+        "Office Manager, CEO": OTHER,
+        "Referent, Gesch\u00e4ftsf\u00fchrung": OTHER,
+        "Teamassistenz, Gesch\u00e4ftsf\u00fchrung": OTHER,
+        "CEO & CTO Assistant": OTHER,
+        "Founder & CEO's Assistant": OTHER,
+        "Gr\u00fcnder, Empfang": OTHER,
+        "PDG | Conseiller": OTHER,
+        "CTO, Berater": OTHER,
+        "Investor, Founder & CEO": 2,
+        "Board Member, CTO": 1,
+        "Speaker | Gr\u00fcnderin": 2,
+    },
+    "around a head": {
+        "Executive Director of Sales": OTHER,
+        "Technical Owner": OTHER,
+        "Owner of the Sales Process": OTHER,
+        "General Manager of Marketing": OTHER,
+        "Senior VP of Engineering": 1,
+        "Senior Director of Engineering": 1,
+        "CEO seit 2020": 2,
+        "G\u00e9rant depuis 2019": 2,
+        "Managing Director Germany": 2,
+        "Gesch\u00e4ftsf\u00fchrerin \u00d6sterreich": 2,
+        "Gesch\u00e4ftsf\u00fchrer Example GmbH": 2,
+        "Managing Director Example Ltd": 2,
+        "Fondateur d'Example": 2,
+        "Gesellschafter-Gesch\u00e4ftsf\u00fchrer": 2,
+        "Alleinige Gesch\u00e4ftsf\u00fchrerin": 2,
+        "Solo Founder": 2,
+        "CEO Example": OTHER,
+    },
+    "department names": {
+        "Marketing, Gesch\u00e4ftsf\u00fchrung": OTHER,
+        "Vertrieb | Vorstand": OTHER,
+        "Finanzen, Gesch\u00e4ftsleitung": OTHER,
+        "Gesch\u00e4ftsleitung, Vertrieb": 2,
+        "Mitglied der Gesch\u00e4ftsf\u00fchrung, CTO": 1,
+        "Personal, Sprecherin der Gesch\u00e4ftsf\u00fchrung": 2,
+        "Vorsitzender der Gesch\u00e4ftsf\u00fchrung": 2,
+    },
+    "added heads": {
+        "Chief Product & Technology Officer": 1,
+        "Chief Product and Technology Officer": 1,
+        "Directeur g\u00e9n\u00e9ral d\u00e9l\u00e9gu\u00e9": 2,
+    },
+}
+RULES_PROFESSOR = {
+    "a name": {
+        "Vorzimmer Prof. Sample": 2,
+        "AG Prof. Sample": OTHER,
+        "Wissenschaftler, Prof. Sample": OTHER,
+        "Data Scientist, Prof. Sample's lab": OTHER,
+        "Chimiste, Professeur Sample": OTHER,
+        "Honorary Professor": OTHER,
+        "Prof. Sam Sample": 1,
+        "Universit\u00e4ts-Professor Dr. Sample": 1,
+        "Institute of Examples, Professor of Databases": 1,
+        "Informatik, Professorin f\u00fcr Datenbanken": 1,
+        "Universit\u00e9 Example, Professeur de chimie": 1,
+    },
+    "group titles": {
+        "Head of Lab Operations": OTHER,
+        "Gruppenleiter Verwaltung": OTHER,
+        "Group Leader IT Services": OTHER,
+        "Laborleiter Betrieb": OTHER,
+        "Informatics, Group Leader": 1,
+        "Laborleiterin": 1,
+        "Leitung der Arbeitsgruppe Datenbanken": 1,
+        "Leiterin der AG Datenbanken": 1,
+    },
+    "chairs and lecturers": {
+        "Scientific Staff, Chair of Data Systems": OTHER,
+        "Chair of the Works Council": OTHER,
+        "Chair of Examination Board": OTHER,
+        "Guest Lecturer": OTHER,
+        "Visiting Lecturer": OTHER,
+        "Informatik, Senior Lecturer": OTHER,
+        "Chair for Database Systems": 1,
+        "Senior Lecturer in Databases": 1,
+        "Team Leader": OTHER,
+        "Teamleiterin": OTHER,
+        "Team Lead Research": OTHER,
+    },
+    "students and staff": {
+        "Sekret\u00e4r, Prof. Sample": 2,
+        "Professor, Studentin": OTHER,
+        "Group Leader, Assistant": OTHER,
+        "Senior Researcher and Group Leader": 1,
+        "Researcher, Associate Professor": 1,
+        "Ing\u00e9nieur, Ma\u00eetre de conf\u00e9rences": 1,
+        "Researcher, Prof. Sample's Group": OTHER,
+        "Pensionierter Professor": OTHER,
+        "Prof. (emerit.)": OTHER,
+        "Professorin, verstorben": OTHER,
+    },
+    "added titles": {
+        "Universit\u00e4tsprofessorin": 1,
+        "Assistenzprofessor": 1,
+        "Gastprofessorin": 1,
+        "Stiftungsprofessor": 1,
+    },
+}
+
+
+def rule_cases(tables):
+    return [
+        pytest.param(title, rank, id=f"{rule}: {title}")
+        for rule, table in tables.items()
+        for title, rank in table.items()
+    ]
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(RULES_STARTUP))
+def test_startup_rules(title, rank):
+    assert person_rank(ProspectKind.STARTUP, title) == rank
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(RULES_PROFESSOR))
+def test_professor_rules(title, rank):
+    assert person_rank(ProspectKind.PROFESSOR, title) == rank
+
+
 @pytest.mark.parametrize(
     "local", ["jobs-de", "jobs.berlin", "hr-team", "jobs+dev", "hiring", "stellen", "carrieres"]
 )
@@ -237,7 +387,9 @@ def test_application_addresses_with_a_suffix(local):
     assert rank_of(ProspectKind.STARTUP, f"{local}@example.com") == 4
 
 
-@pytest.mark.parametrize("word", ["former ", "prof ", "ceo of ", "c.", "head of x "])
+@pytest.mark.parametrize(
+    "word", ["former ", "prof ", "ceo of ", "ceo ", "bis ", "c.", "head of x "]
+)
 def test_long_titles_stay_fast(word):
     start = time.monotonic()
     for kind in (ProspectKind.STARTUP, ProspectKind.PROFESSOR):
