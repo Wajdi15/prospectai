@@ -14,14 +14,17 @@ from sqlalchemy.orm import Session
 from prospectai.db import models as m
 from prospectai.db.enums import (
     ActivityKind,
+    ApplicationPolicy,
     CampaignKind,
     ChannelType,
     FactKind,
     FactSource,
+    OrganizationType,
     ProspectKind,
     QuotaPeriod,
     ResearchAgent,
     ResearchMode,
+    SnapshotMethod,
     SourceType,
     SuppressionKind,
 )
@@ -246,5 +249,82 @@ def test_fact_entry_key_is_unique_per_profile(session: Session) -> None:
     session.add_all([entry(profile), entry(other)])
     session.commit()
     session.add(entry(profile))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_new_values_are_accepted(session: Session, campaign: m.Campaign) -> None:
+    profile_id = campaign.profile_id
+    university = m.Organization(
+        name="Example University",
+        normalized_name="example university",
+        org_type=OrganizationType.UNIVERSITY,
+    )
+    group = m.Organization(
+        name="Sample Group",
+        normalized_name="sample group",
+        org_type=OrganizationType.RESEARCH_GROUP,
+        parent=university,
+    )
+    session.add_all([university, group])
+    session.flush()
+    for kind in (ProspectKind.STARTUP, ProspectKind.PROFESSOR):
+        direct = m.Campaign(profile_id=profile_id, name=kind.value, kind=CampaignKind(kind.value))
+        session.add(direct)
+        session.add(m.Prospect(campaign=direct, kind=kind, dedupe_key=kind.value))
+        session.add(
+            m.Opportunity(kind=kind, title=kind.value, source_name="test", fingerprint="5" * 64)
+        )
+    for agent in (ResearchAgent.STARTUP_HUNTER, ResearchAgent.PROFESSOR_HUNTER):
+        session.add(m.ResearchRun(mode=ResearchMode.MANUAL, agent=agent))
+    session.add(
+        m.ContactChannel(
+            organization=group,
+            channel_type=ChannelType.CONTACT_FORM,
+            value="https://uni.example.edu/contact",
+            value_normalized="https://uni.example.edu/contact",
+            source_url="https://uni.example.edu/contact",
+        )
+    )
+    opportunity = m.Opportunity(
+        kind=ProspectKind.STARTUP, title="Launch", source_name="test", fingerprint="6" * 64
+    )
+    session.add(opportunity)
+    session.flush()
+    session.add(
+        m.PostingSnapshot(
+            opportunity_id=opportunity.id,
+            method=SnapshotMethod.ORGANIZATION_PAGES,
+            text="Sample text",
+            sha256="7" * 64,
+            fetched_at=NOW,
+        )
+    )
+    for policy in ApplicationPolicy:
+        session.add(
+            m.Opportunity(
+                kind=ProspectKind.STARTUP,
+                title=policy.value,
+                source_name="test",
+                fingerprint="8" * 64,
+                application_policy=policy,
+            )
+        )
+    session.commit()
+    assert group.parent_id == university.id
+
+
+def test_group_name_is_unique_per_university(session: Session) -> None:
+    first = m.Organization(name="Example University", normalized_name="example university")
+    second = m.Organization(name="Sample University", normalized_name="sample university")
+    session.add_all([first, second])
+    session.flush()
+
+    def group(parent: m.Organization) -> m.Organization:
+        return m.Organization(name="Vision Lab", normalized_name="vision lab", parent=parent)
+
+    session.add_all([group(first), group(second)])
+    session.commit()
+    session.add(group(first))
     with pytest.raises(IntegrityError):
         session.commit()

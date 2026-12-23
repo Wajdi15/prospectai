@@ -2,7 +2,7 @@
 
 Every prospect belongs to one campaign. Research runs go to the campaign the user picks;
 without a choice they go to the oldest active campaign of the right kind, which is created
-on first use ("Jobs", "Clients", "Research").
+on first use (see DEFAULT_CAMPAIGN_NAMES).
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ DEFAULT_CAMPAIGN_NAMES = {
     ProspectKind.JOB: "Jobs",
     ProspectKind.CLIENT: "Clients",
     ProspectKind.RESEARCH: "Research",
+    ProspectKind.STARTUP: "Startups",
+    ProspectKind.PROFESSOR: "Professors",
 }
 # Changing one of these scores the campaign's prospects again.
 SCORED_FIELDS = {"scoring_weights", "keywords", "target_countries"}

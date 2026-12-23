@@ -13,12 +13,20 @@ class ProspectKind(StrEnum):
     JOB = "job"
     CLIENT = "client"
     RESEARCH = "research"
+    STARTUP = "startup"
+    PROFESSOR = "professor"
+
+
+# Written to without an advertised job: there is a growth sign or research work instead.
+DIRECT_KINDS = frozenset({ProspectKind.STARTUP, ProspectKind.PROFESSOR})
 
 
 class CampaignKind(StrEnum):
     JOB = "job"
     CLIENT = "client"
     RESEARCH = "research"
+    STARTUP = "startup"
+    PROFESSOR = "professor"
     MIXED = "mixed"
 
 
@@ -34,6 +42,8 @@ class OrganizationType(StrEnum):
     RESEARCH_INSTITUTE = "research_institute"
     PUBLIC_BODY = "public_body"
     NONPROFIT = "nonprofit"
+    # A research group or chair inside a university (see Organization.parent_id).
+    RESEARCH_GROUP = "research_group"
     OTHER = "other"
 
 
@@ -46,6 +56,7 @@ class ChannelType(StrEnum):
     UNVERIFIED_EMAIL = "unverified_email"
     APPLICATION_URL = "application_url"
     BUSINESS_PHONE = "business_phone"
+    CONTACT_FORM = "contact_form"
 
 
 class VerificationStatus(StrEnum):
@@ -114,6 +125,8 @@ class ResearchAgent(StrEnum):
     EMAIL_WRITER = "email_writer"
     RESUME_WRITER = "resume_writer"
     RESUME_REVIEWER = "resume_reviewer"
+    STARTUP_HUNTER = "startup_hunter"
+    PROFESSOR_HUNTER = "professor_hunter"
 
 
 class ResearchRunStatus(StrEnum):
@@ -216,9 +229,39 @@ class ResumeStatus(StrEnum):
 class SnapshotMethod(StrEnum):
     PAGE = "page"
     STORED = "stored"
+    ORGANIZATION_PAGES = "organization_pages"
 
 
 class ResumeLanguage(StrEnum):
     EN = "en"
     FR = "fr"
     DE = "de"
+
+
+class ApplicationPolicy(StrEnum):
+    """What a page says about unsolicited applications. Empty when it says nothing."""
+
+    EMAIL_OK = "email_ok"
+    PAGE_ONLY = "page_only"
+    NO_UNSOLICITED = "no_unsolicited"
+
+
+class SignalType(StrEnum):
+    """Why a startup or a group is worth writing to now."""
+
+    FUNDING = "funding"
+    LAUNCH = "launch"
+    GROWING_TEAM = "growing_team"
+    PUBLICATION = "publication"
+    PROJECT = "project"
+
+
+class WantedPosition(StrEnum):
+    """What the user asks for in a message that answers no advertisement."""
+
+    JUNIOR_JOB = "junior_job"
+    ANY_SOFTWARE = "any_software"
+    INTERNSHIP = "internship"
+    DOCTORATE = "doctorate"
+    RESEARCH_JOB = "research_job"
+    RESEARCH_STAY = "research_stay"

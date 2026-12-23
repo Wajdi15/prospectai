@@ -253,8 +253,8 @@ class ContactIntel:
     ) -> ImportSummary:
         self.require("cordis")
         profile = self._profile()
-        if kind == ProspectKind.JOB:
-            raise SourceError("CORDIS projects are research or client leads, not jobs.")
+        if kind not in (ProspectKind.CLIENT, ProspectKind.RESEARCH):
+            raise SourceError("CORDIS projects are research or client leads only.")
         countries = list(profile.target_countries or [])
         items = cordis.search_projects(
             self.paths, keywords=keywords, countries=countries, kind=kind.value, limit=limit

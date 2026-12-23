@@ -39,7 +39,7 @@ def test_demo_runs_the_whole_workflow_with_fictional_data(
     assert page["total"] == 7 and all(row["is_demo"] for row in page["items"])
     assert onboarded.get("/api/prospects", params={"include_demo": False}).json()["total"] == 0
     summary = onboarded.get("/api/research/summary").json()
-    assert summary["total"] == {"job": 3, "client": 2, "research": 2}
+    assert summary["total"] == {"job": 3, "client": 2, "research": 2, "startup": 0, "professor": 0}
     assert summary["demo_prospects"] == 7
 
     removed = onboarded.delete("/api/research/demo", params={"confirm": "DELETE"})

@@ -115,6 +115,8 @@ class KindCounts(BaseModel):
     job: int = 0
     client: int = 0
     research: int = 0
+    startup: int = 0
+    professor: int = 0
 
 
 class SummaryOut(BaseModel):
