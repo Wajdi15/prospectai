@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import email
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from email import policy
 from typing import Any
 
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from prospectai.db.models import ContactChannel, Organization, Prospect
+from prospectai.db.models import ContactChannel, Draft, Organization, Prospect
 from prospectai.services.outreach_rules import DEFAULT_RULES, CountryRule
 from tests.research_data import TODAY, make_item, make_result, new_run
 
@@ -407,6 +407,57 @@ def test_draft_lifecycle_and_eml(onboarded: TestClient, job: int, session: Sessi
         onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).status_code
         == 409
     )
+
+
+def local(days: int, clock: str) -> datetime:
+    """A time on the clock of this computer, some days from today."""
+    day = datetime.now().astimezone().date() + timedelta(days=days)
+    return datetime.combine(day, time.fromisoformat(clock)).astimezone()
+
+
+@pytest.mark.parametrize("written", ["00:10", "15:00", "23:50"])
+def test_day_of_sending_is_a_day_of_the_user(
+    onboarded: TestClient, session: Session, job: int, written: str
+) -> None:
+    """The page sends a day as noon of that day, whatever the time of writing was."""
+    channel = channel_id(onboarded, job, "jobs@acme.example.com")
+    draft = onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
+    url = f"/api/drafts/{draft['id']}"
+    onboarded.post(f"{url}/approve")
+    onboarded.post(f"{url}/export")
+    stored = session.get_one(Draft, draft["id"])
+    stored.created_at = local(-1, written)
+    session.commit()
+
+    def sent_on(when: datetime) -> tuple[int, str]:
+        response = onboarded.post(f"{url}/sent", json={"sent_at": when.isoformat()})
+        return response.status_code, response.json().get("detail") or response.json()["sent_at"]
+
+    assert sent_on(local(-2, "12:00")) == (
+        409,
+        "The sent date cannot be before the draft was written.",
+    )
+    assert sent_on(local(1, "12:00")) == (409, "The sent date cannot be in the future.")
+    # A date field sends every year that is typed.
+    for year, reason in ((1, "be before the draft was written"), (9999, "be in the future")):
+        typed = datetime(year, 6, 1, 12, tzinfo=UTC)
+        assert sent_on(typed) == (409, f"The sent date cannot {reason}.")
+    code, sent_at = sent_on(local(-1, "12:00"))
+    assert code == 200
+    # Never earlier than the text itself, so the timeline keeps its order.
+    assert datetime.fromisoformat(sent_at) == max(local(-1, "12:00"), local(-1, written))
+
+
+def test_sent_today_is_never_later_than_now(onboarded: TestClient, job: int) -> None:
+    channel = channel_id(onboarded, job, "jobs@acme.example.com")
+    draft = onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
+    url = f"/api/drafts/{draft['id']}"
+    onboarded.post(f"{url}/approve")
+    onboarded.post(f"{url}/export")
+    late = {"sent_at": local(0, "23:59:59.999999").isoformat()}
+    sent = onboarded.post(f"{url}/sent", json=late)
+    assert sent.status_code == 200, sent.text
+    assert datetime.fromisoformat(sent.json()["sent_at"]) <= datetime.now(UTC)
 
 
 def test_application_page_drafts_are_copied_not_emailed(onboarded: TestClient, job: int) -> None:

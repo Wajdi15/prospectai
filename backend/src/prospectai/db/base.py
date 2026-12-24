@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
 from typing import Any
 
@@ -22,6 +22,11 @@ NAMING_CONVENTION = {
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def local_day(value: datetime) -> date:
+    """The day on the user's calendar. The app runs on their computer, so its zone is theirs."""
+    return value.astimezone().date()
 
 
 class UTCDateTime(TypeDecorator[datetime]):

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 from enum import Enum
@@ -28,7 +28,7 @@ from enum import Enum
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from prospectai.db.base import utcnow
+from prospectai.db.base import local_day, utcnow
 from prospectai.db.enums import (
     DIRECT_KINDS,
     ActivityKind,
@@ -501,17 +501,25 @@ def mark_sent(
     draft: Draft,
     sent_at: datetime | None = None,
 ) -> Draft:
-    """Record that the user sent the message themselves."""
+    """Record that the user sent the message themselves.
+
+    They choose a day, not a time, so days are compared. The time of day is only what the page
+    fills in: it is moved to between the writing of the draft and now.
+    """
     if draft.status != DraftStatus.EXPORTED:
         raise DraftError("Copy or download the draft before marking it as sent.")
     if draft.sent_at is not None:
         raise DraftError("This draft is already marked as sent.")
-    now = utcnow()
-    when = sent_at.astimezone(UTC) if sent_at else now
-    if when > now:
-        raise DraftError("The sent date cannot be in the future.")
-    if when < draft.created_at:
-        raise DraftError("The sent date cannot be before the draft was written.")
+    when = now = utcnow()
+    if sent_at is not None:
+        # Windows knows no local time for years like 0202, which a date field can send.
+        near = timedelta(days=2)
+        day = local_day(min(max(sent_at, draft.created_at - near), now + near))
+        if day > local_day(now):
+            raise DraftError("The sent date cannot be in the future.")
+        if day < local_day(draft.created_at):
+            raise DraftError("The sent date cannot be before the draft was written.")
+        when = min(max(sent_at, draft.created_at), now).astimezone(UTC)
     prospect = session.get(Prospect, draft.prospect_id)
     if prospect is None:  # pragma: no cover - drafts are deleted with their prospect
         raise DraftNotFoundError("Prospect not found.")
