@@ -80,6 +80,19 @@ def with_university(organization: Organization | None) -> list[Organization]:
     return [organization, organization.parent] if organization.parent else [organization]
 
 
+def own_evidence(prospect: Prospect) -> sa.ColumnElement[bool]:
+    """Evidence about this startup or group itself.
+
+    Evidence of people and addresses is left out: it says nothing about the work, and the page may
+    be about an advertised job or, for a shared address, another group. Evidence that belongs only
+    to an organization is left out too, because a university's covers every group.
+    """
+    subject = Evidence.prospect_id == prospect.id
+    if prospect.opportunity_id is not None:
+        subject = sa.or_(Evidence.opportunity_id == prospect.opportunity_id, subject)
+    return sa.and_(subject, Evidence.contact_id.is_(None), Evidence.contact_channel_id.is_(None))
+
+
 def own_domain(organization: Organization) -> str | None:
     """A group has no domain of its own, so the host of its page stands in for it."""
     if organization.domain or organization.parent_id is None or not organization.website_url:

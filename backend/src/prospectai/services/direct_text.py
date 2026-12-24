@@ -16,7 +16,13 @@ import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
-from prospectai.db.enums import ProspectKind, QualificationKind, SignalType, WantedPosition
+from prospectai.db.enums import (
+    ProspectKind,
+    QualificationKind,
+    ResumeLanguage,
+    SignalType,
+    WantedPosition,
+)
 from prospectai.db.models import Contact, Prospect, UserProfile
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
 from prospectai.services.contact_order import is_professor
@@ -196,16 +202,35 @@ def _skills_sentence(prospect: Prospect, profile: UserProfile | None) -> str:
     return f"You work with {join_words(shared)}, which I also use." if shared else ""
 
 
-def direct_greeting(target: DraftTarget) -> str:
-    """The full name as published: no guessed gender, and "Professor" only for a professor."""
-    person: Contact | None = target.channel.greets
-    if person is not None:
-        name, role = person.full_name, person.role_title or ""
+# A person, the title of a professor, a team, and nobody known. No form tells a gender.
+_GREETINGS = {
+    ResumeLanguage.EN: ("Dear {},", "Professor", "Dear {} team,", "Hello,"),
+    ResumeLanguage.DE: ("Guten Tag {},", "Prof.", "Guten Tag an das Team von {},", "Guten Tag,"),
+    ResumeLanguage.FR: ("Bonjour {},", "Prof.", "Bonjour à l'équipe {},", "Bonjour,"),
+}
+
+
+def greeting_line(
+    language: ResumeLanguage, name: str | None, role: str | None, team: str | None
+) -> str:
+    """The full name as published: no guessed gender, and the title only for a professor."""
+    person, title, group, nobody = _GREETINGS[language]
+    if name:
         # The name may already carry the title.
-        titled = _PROF.search(role) and is_professor(role) and not _PROF.search(name)
-        return f"Dear {'Professor ' if titled else ''}{name},"
+        titled = _PROF.search(role or "") and is_professor(role) and not _PROF.search(name)
+        return person.format(f"{title} {name}" if titled else name)
+    return group.format(team) if team else nobody
+
+
+def direct_greeting(target: DraftTarget) -> str:
+    person: Contact | None = target.channel.greets
     organization = target.prospect.organization
-    return f"Dear {organization.name} team," if organization else "Hello,"
+    return greeting_line(
+        ResumeLanguage.EN,
+        person.full_name if person else None,
+        person.role_title if person else None,
+        organization.name if organization else None,
+    )
 
 
 def direct_template(target: DraftTarget) -> tuple[str, str]:
@@ -635,18 +660,14 @@ def _name_words(name: str) -> str:
     return " ".join(words)
 
 
-def _people(eligibility: ProspectEligibility) -> list[Contact]:
-    owners = (channel.contact for channel in eligibility.channels if channel.contact)
-    return [*owners, *eligibility.people]
-
-
 def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> str | None:
     """A person on the do-not-contact list whose full name is in the text, if any.
 
     A greeting is stored with the draft, so it can outlive the moment the person was listed.
     """
     text = f" {normalize_name(_INVISIBLE.sub('', f'{subject} {body}'))} "
-    for person in _people(eligibility):
+    owners = (channel.contact for channel in eligibility.channels if channel.contact)
+    for person in (*owners, *eligibility.people):
         if person.id in eligibility.do_not_contact:
             name = _name_words(person.full_name)
             if name and f" {name} " in text:
@@ -655,6 +676,8 @@ def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> st
 
 
 NAME_REMOVED = "(name removed)"
+# Shorter names without a space are part of other words: "Bo Li" of "symbolic".
+MIN_JOINED = 8
 
 
 def _folded(text: str) -> tuple[str, list[int]]:
@@ -672,56 +695,76 @@ def _folded(text: str) -> tuple[str, list[int]]:
 
 
 class ListedNames:
-    """Takes the people on the do-not-contact list out of texts from web pages.
+    """Finds the people on the do-not-contact list in texts from web pages, and takes them out.
 
-    What `listed_name` finds goes, and more: "@samsample", and a first or last name alone, as in
-    "Meet Sam, our CTO" or "Prof. Sample". A name alone stays inside the name of the organization
-    or of somebody else, who may well be the one to greet.
+    `listed` are the full names of everybody on the list. `own` are those at the organization that
+    is written to: of them a first or last name alone counts too, as in "Meet Sam, our CTO" or
+    "Prof. Sample". It stays inside the names in `kept`, those of the organization and of others.
     """
 
-    def __init__(self, eligibility: ProspectEligibility, organizations: Iterable[str]) -> None:
-        listed, others = set(), {normalize_name(name) for name in organizations}
-        for person in _people(eligibility):
-            if person.id in eligibility.do_not_contact:
-                listed.add(_name_words(person.full_name))
-            else:
-                others.add(normalize_name(person.full_name))
-        names = sorted(listed - {""}, key=len, reverse=True)
-        whole = [f"{name}s?" for name in names]
-        whole += [rf"\S*{name.replace(' ', '')}\S*" for name in names if " " in name]
-        kept = sorted(
-            (
-                other
-                for other in others
-                if other and not any(f" {n} " in f" {other} " for n in names)
-            ),
-            key=len,
-            reverse=True,
-        )
-        single = {word for name in names for word in (name.split()[0], name.split()[-1])}
+    def __init__(self, listed: Iterable[str], own: Iterable[str], kept: Iterable[str]) -> None:
+        near = {_name_words(name): name for name in own}
+        everybody = {_name_words(name): name for name in listed}
+        near.pop("", None)
+        # One word alone is not a full name.
+        people = {words: name for words, name in everybody.items() if " " in words} | near
+        names = sorted(people, key=len, reverse=True)
+        self._people = {words: people[words] for words in names}
+        self._single = {
+            word: name
+            for words, name in near.items()
+            for word in (words.split()[0], words.split()[-1])
+        }
+        joined = {name.replace(" ", "") for name in names if " " in name}
+        long = sorted(name for name in joined if len(name) >= MIN_JOINED)
+        whole = [f"{name}s?" for name in (*names, *sorted(joined.difference(long)))]
+        if long:
+            whole.append(rf"\S*(?:{'|'.join(long)})\S*")
+        others = {normalize_name(name) for name in kept} - {""}
+        others = {o for o in others if not any(f" {name} " in f" {o} " for name in names)}
         groups = (
             f"(?P<{group}>{'|'.join(words)})"
             for group, words in (
                 ("whole", whole),
-                ("kept", kept),
-                ("single", [f"{word}s?" for word in sorted(single)]),
+                ("kept", [f"{name}s?" for name in sorted(others, key=len, reverse=True)]),
+                ("single", [f"{word}s?" for word in sorted(self._single)]),
             )
             if words
         )
         # Names in this form have only letters and digits, so nothing needs to be escaped.
         self._pattern = re.compile(rf"(?<!\S)(?:{'|'.join(groups)})(?!\S)") if names else None
 
+    def _find(self, text: str, in_path: bool) -> Iterator[tuple[int, int, str]]:
+        """Start and end of each place in the text, and who is named there."""
+        if self._pattern is None:
+            return
+        folded, places = _folded(text)
+        for match in self._pattern.finditer(folded):
+            start, found = places[match.start()], match[0]
+            if match.lastgroup == "whole":
+                name = next(
+                    name
+                    for words, name in self._people.items()
+                    if words in found or words.replace(" ", "") in found
+                )
+            elif match.lastgroup == "single" and (in_path or text[start].isupper()):
+                name = self._single.get(found) or self._single[found[:-1]]
+            else:
+                continue
+            yield start, places[match.end() - 1] + 1, name
+
+    def named_in(self, text: str, *, in_path: bool = False) -> str | None:
+        """Who would be taken out of this text first, if anybody."""
+        found = self._find(_INVISIBLE.sub("", text), in_path)
+        return next((name for _, _, name in found), None)
+
     def removed_from(self, text: str, *, in_path: bool = False) -> str:
         """`in_path`: a name alone counts in lower case too, which in a sentence is a word."""
         if self._pattern is None:
             return text
         text = _INVISIBLE.sub("", text)
-        folded, places = _folded(text)
         parts, end = [], 0
-        for match in self._pattern.finditer(folded):
-            start, found = places[match.start()], match.lastgroup
-            if found == "kept" or (found == "single" and not in_path and not text[start].isupper()):
-                continue
+        for start, stop, _ in self._find(text, in_path):
             parts += [text[end:start], NAME_REMOVED]
-            end = places[match.end() - 1] + 1
+            end = stop
         return "".join((*parts, text[end:]))

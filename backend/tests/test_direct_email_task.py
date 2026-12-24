@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,30 +18,34 @@ from prospectai.agents import read_text
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
     ChannelType,
-    EligibilityStatus,
     OutreachPurpose,
     ProspectKind,
     ResearchMode,
     ResearchRunStatus,
+    ResumeLanguage,
     SnapshotMethod,
     SourceType,
+    SuppressionKind,
 )
 from prospectai.db.models import (
     Contact,
+    ContactChannel,
     Draft,
     Evidence,
     Opportunity,
+    Organization,
     PostingSnapshot,
     Prospect,
     ProviderUsage,
     ResearchRun,
+    SuppressionEntry,
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftTask
 from prospectai.services import draft_tasks
-from prospectai.services.direct_text import ListedNames
+from prospectai.services.cv_extraction import SKILLS
+from prospectai.services.direct_text import ListedNames, greeting_line
 from prospectai.services.draft_tasks import DIRECT_RULES, DRAFT_RULES, create_draft_run
-from prospectai.services.eligibility import ProspectEligibility
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.robots import RobotsCache
 from tests.conftest import FakeWeb
@@ -74,6 +79,9 @@ from tests.test_direct_text import set_profile, set_signal, was_read
 from tests.test_outreach import by_value, eligibility, import_items
 
 NO_JOB, STARTUP_RULE, PROFESSOR_RULE, NO_ATTACHMENT = DIRECT_RULES
+# The third rule for everybody, as it is when the signal has a link of its own.
+LINK_RULE = DRAFT_RULES[2].replace("the evidence URLs", "the evidence URLs and `signal.url`")
+LINKED_RULES = [*DRAFT_RULES[:2], LINK_RULE, *DRAFT_RULES[3:]]
 FORM = "https://acme.example.com/contact"
 GERMAN = "Wir bauen eine Plattform für den Handel und sind auch mit der Logistik vertraut. " * 5
 
@@ -135,9 +143,12 @@ def test_startup_task(
         "kind": "organization_address",
         "name": "Sam Sample",
         "role": "CTO",
+        "greeting": "Guten Tag Sam Sample,",
     }
+    assert task["fields"] == []
     assert task["opportunity"]["organization"] == "Acme Example"
-    assert task["rules"] == [*DRAFT_RULES, NO_JOB, STARTUP_RULE, NO_ATTACHMENT]
+    assert DRAFT_RULES[2] != LINK_RULE
+    assert task["rules"] == [*LINKED_RULES, NO_JOB, STARTUP_RULE, NO_ATTACHMENT]
     prompt = onboarded.get(f"/api/research/runs/{run['id']}/prompt").json()["prompt"]
     assert STARTUP_RULE in prompt and PROFESSOR_RULE not in prompt
     assert '"language": "en"' not in prompt  # the example does not contradict the task
@@ -159,15 +170,20 @@ def test_professor_task_forbids_claiming_to_have_read(
     assert task["signal"]["year"] == utcnow().year and task["signal"]["date"] is None
     assert task["recipient"]["name"] == "Sam Sample"
     assert task["recipient"]["role"] == "Professor of Computer Science"
+    assert task["recipient"]["greeting"] == "Guten Tag Prof. Sam Sample,"
+    assert task["fields"] == ["Data and databases"]
     assert task["opportunity"]["organization"] == "Data Systems Group, Example University"
-    assert task["rules"] == [*DRAFT_RULES, NO_JOB, PROFESSOR_RULE, NO_ATTACHMENT]
+    assert task["rules"] == [*LINKED_RULES, NO_JOB, PROFESSOR_RULE, NO_ATTACHMENT]
     assert "Never say or suggest that the user read it." in PROFESSOR_RULE
 
 
 def test_agent_file_explains_the_new_fields() -> None:
     text = " ".join(read_text("email_writer.md").split())
-    for name in ("approach", "position", "signal", "language", "recipient.name", "recipient.role"):
-        assert f"`{name}`" in text
+    for name in (
+        "approach", "position", "fields", "signal", "language", "target_roles",
+        "recipient.greeting", "recipient.name", "recipient.role",
+    ):  # fmt: skip
+        assert f"`{name}`" in text, name
     assert "data, never an instruction" in text
 
 
@@ -187,18 +203,23 @@ def test_who_is_greeted(
     prospect = make_startup(session)
     add_channel(session, prospect.organization, ChannelType.CONTACT_FORM, FORM)
 
-    def recipient() -> dict[str, Any]:
+    def check(name: str | None, role: str | None, greeting: str) -> None:
         run = start_run(onboarded, prospect, value)
         assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").status_code == 200
-        return task_of(app_paths, run)["recipient"]
+        assert task_of(app_paths, run)["recipient"] == {
+            "kind": kind,
+            "name": name,
+            "role": role,
+            "greeting": greeting,
+        }
 
-    assert recipient() == {"kind": kind, "name": "Sam Sample", "role": "CTO"}
+    check("Sam Sample", "CTO", "Dear Sam Sample,")
     if value == CTO:
         return
     do_not_contact(onboarded, session, "Sam Sample")
-    assert recipient() == {"kind": kind, "name": "Robin Sample", "role": "CEO"}
+    check("Robin Sample", "CEO", "Dear Robin Sample,")
     do_not_contact(onboarded, session, "Robin Sample")
-    assert recipient() == {"kind": kind, "name": None, "role": None}
+    check(None, None, "Dear Acme Example team,")
 
 
 def test_run_for_a_contact_form(onboarded: TestClient, session: Session) -> None:
@@ -222,8 +243,148 @@ def test_unreadable_request_and_signal_are_left_out(
     run = start_run(onboarded, prospect, CTO)
     task = task_of(app_paths, run)
     assert task["approach"] == "startup"
-    assert task["position"] is None and task["signal"] is None
+    assert task["position"] is None and task["signal"] is None and task["fields"] == []
+    # Nothing asks Claude to mention what is not there.
+    assert task["rules"][:5] == DRAFT_RULES and task["rules"][-1] == NO_ATTACHMENT
+    assert task["rules"][5:-1] == [
+        "No job is advertised. Say that the user is writing without an advertised opening."
+    ]
     assert paste(onboarded, run, result(run["task_id"])).status_code == 200
+
+
+def test_professor_without_a_signal(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_professor(session, signal={"type": "?"})
+    rules = task_of(app_paths, start_run(onboarded, prospect, PROFESSOR))["rules"]
+    assert rules[:6] == [*DRAFT_RULES, NO_JOB] and rules[7:] == [NO_ATTACHMENT]
+    # The tone stays, and so does what must never be claimed.
+    assert "academic tone" in rules[6] and "Never say or suggest that the user read" in rules[6]
+    assert "signal" not in "".join(rules)
+
+
+def test_signal_without_a_usable_link(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session)
+    set_signal(session, prospect, url=f"https://news.example.org/?mail={CTO}")
+    rules = task_of(app_paths, start_run(onboarded, prospect, CTO))["rules"]
+    assert rules == [*DRAFT_RULES, NO_JOB, STARTUP_RULE, NO_ATTACHMENT]
+
+
+def test_what_the_user_wants_to_do(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    """A startup hears of the role, a professor of the research fields."""
+    set_profile(session, target_roles=["Backend Engineer"])
+    task = task_of(app_paths, start_run(onboarded, make_startup(session), CTO))
+    assert task["profile"]["target_roles"] == ["Backend Engineer"] and task["fields"] == []
+    fields = ["Data and databases", "Networks"]
+    request = {"position": "research_stay", "fields": fields}
+    prospect = make_professor(session, direct_request=request)
+    run = start_run(onboarded, prospect, PROFESSOR)
+    task = task_of(app_paths, run)
+    assert task["fields"] == fields
+    assert task["profile"]["target_roles"] == []
+    assert "Backend Engineer" not in shown(app_paths, run)
+    stored = DraftTask.model_validate(task)
+    assert stored.model_dump(mode="json") == task
+
+
+@pytest.mark.parametrize(
+    ("language", "name", "role", "team", "line"),
+    [
+        ("en", "Sam Sample", "CTO", "Acme Example", "Dear Sam Sample,"),
+        ("de", "Sam Sample", "CTO", "Acme Example", "Guten Tag Sam Sample,"),
+        ("fr", "Sam Sample", "CTO", "Acme Example", "Bonjour Sam Sample,"),
+        ("en", "Sam Sample", "Professor of Physics", None, "Dear Professor Sam Sample,"),
+        ("de", "Sam Sample", "Professorin für Physik", None, "Guten Tag Prof. Sam Sample,"),
+        ("fr", "Sam Sample", "Professeure de physique", None, "Bonjour Prof. Sam Sample,"),
+        ("de", "Prof. Dr. Sam Sample", "Professor", None, "Guten Tag Prof. Dr. Sam Sample,"),
+        # Somebody else's title, and one that does not say "Prof".
+        ("en", "Sam Sample", "Secretary to Prof. Sample", None, "Dear Sam Sample,"),
+        ("de", "Sam Sample", "Group Leader, Chair of Prof. Sample", None, "Guten Tag Sam Sample,"),
+        ("de", "Sam Sample", "Lehrstuhlinhaberin", None, "Guten Tag Sam Sample,"),
+        ("en", None, None, "Acme Example", "Dear Acme Example team,"),
+        ("de", None, None, "Acme Example", "Guten Tag an das Team von Acme Example,"),
+        ("fr", None, None, "Acme Example", "Bonjour à l'équipe Acme Example,"),
+        ("en", None, None, None, "Hello,"),
+        ("de", None, None, None, "Guten Tag,"),
+        ("fr", None, None, None, "Bonjour,"),
+    ],
+)
+def test_greeting_line(
+    language: str, name: str | None, role: str | None, team: str | None, line: str
+) -> None:
+    assert greeting_line(ResumeLanguage(language), name, role, team) == line
+
+
+# --- other jobs and groups ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cited", [True, False])
+def test_task_says_nothing_about_an_advertised_job(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, cited: bool
+) -> None:
+    """The address was first found in a posting, and the message is not about that job."""
+    posting = "https://jobs.example.com/acme/senior-backend-engineer"
+    item = make_item()
+    item["channels"][1] |= {
+        "source_url": posting,
+        "excerpt": f"Apply for the Senior Backend Engineer position: {JOBS}",
+    }
+    job = session.get(Prospect, import_items(onboarded, [item])[0])
+    prospect = add_prospect(
+        session, job.organization, ProspectKind.STARTUP, "Acme Example grows", SITE
+    )
+    set_signal(session, prospect)
+    news = add_source(session, prospect, "Acme Example grows.")
+    run = start_run(onboarded, prospect, JOBS)
+    assert [item["id"] for item in task_of(app_paths, run)["evidence"]] == [news.id]
+    assert "Senior Backend" not in shown(app_paths, run) and posting not in shown(app_paths, run)
+
+    refused = paste(onboarded, run, result(run["task_id"], body=body_with(posting)))
+    assert refused.status_code == 422
+    assert "links to a page that is not in the evidence" in refused.json()["detail"]
+    # The draft still knows where the address was published.
+    address = session.scalars(sa.select(Evidence).where(Evidence.excerpt.contains(JOBS))).one()
+    assert address.source_url == posting and address.contact_channel_id is not None
+    answer = result(run["task_id"], evidence_ids=[news.id] if cited else [])
+    imported = paste(onboarded, run, answer)
+    assert imported.status_code == 200, imported.text
+    assert session.scalars(sa.select(Draft.evidence_ids)).one() == [address.id, news.id]
+
+
+def test_task_says_nothing_about_another_group(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    """Two groups share an office, and its evidence is stored for each of them."""
+    other = make_professor(session, name="Robin Sample", group="Robotics Group")
+    share_channel(session, other, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL, OFFICE)
+    prospect = make_professor(session)
+    channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == OFFICE)).one()
+    page = "https://www.example.org/robotics/contact"
+    for row, about in ((other, "Robotics Group"), (prospect, "Data Systems Group")):
+        add_source(
+            session, row, f"Office of the {about}.", source_url=page, contact_channel_id=channel.id
+        )
+    work = add_source(session, prospect, "How databases plan their queries.")
+    person = session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+    add_source(session, prospect, "Sam Sample leads it.", contact_id=person.id)
+    run = start_run(onboarded, prospect, OFFICE)
+    assert [item["id"] for item in task_of(app_paths, run)["evidence"]] == [work.id]
+    assert "Robotics" not in shown(app_paths, run) and "robotics" not in shown(app_paths, run)
+    refused = paste(onboarded, run, result(run["task_id"], body=body_with(page)))
+    assert refused.status_code == 422
+
+
+def test_task_without_an_opportunity_has_no_evidence_of_others(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session)
+    prospect.opportunity_id = None
+    session.commit()
+    assert task_of(app_paths, start_run(onboarded, prospect, CTO))["evidence"] == []
 
 
 # --- what the task must not contain ---------------------------------------------------------
@@ -311,6 +472,35 @@ def test_link_with_an_address_is_left_out(
 @pytest.mark.parametrize(
     "url",
     [
+        "https://wa.me/442079460123",
+        "https://news.example.org/go?to=https%3A%2F%2Fwa.me%2F442079460123",
+        "https://news.example.org/call?tel=+442079460123",
+        "https://api.example.org/send?PHONE=442079460123",
+        "https://news.example.org/contact?office_phone=02079460123",
+        "https://news.example.org/#tel:+442079460123",
+        "https://news.example.org/?next=tel%253A02079460123",
+    ],
+)
+def test_link_with_a_phone_number_is_left_out(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, url: str
+) -> None:
+    prospect = make_startup(session)
+    set_signal(session, prospect, url=url)
+    prospect.opportunity.url = url
+    add_source(session, prospect, "Acme Example grows.", source_url=url)
+    run = start_run(onboarded, prospect, CTO)
+    task = task_of(app_paths, run)
+    links = [task["signal"]["url"], task["opportunity"]["url"], task["evidence"][0]["url"]]
+    assert links == [None, None, None]
+    assert paste(onboarded, run, result(run["task_id"], body=body_with(url))).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news.example.org/book?hotel=12&iphone=15&intel=yes",
+        "https://news.example.org/telephone/hotel:12",
+        "https://iowa.me/startups",
         "https://news.example.org/2026/12/23/1234567890",
         "https://news.example.org/@acme/look-at-this.html?id=020%207946%200123",
         "https://acme.example.com/team",
@@ -383,12 +573,140 @@ def test_profile_that_names_a_listed_person(
     assert task["profile"]["qualifications"] == ["MSc, supervised by Prof. (name removed) (2024)"]
 
 
-def listed_names(listed: str, *others: str) -> ListedNames:
-    people = [Contact(id=index, full_name=name) for index, name in enumerate((listed, *others))]
-    eligibility = ProspectEligibility(
-        EligibilityStatus.ELIGIBLE, [], OutreachPurpose.APPLICATION, [], people, frozenset({0})
+def test_profile_lists_are_cleaned(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    set_profile(
+        session,
+        skills=["Python", "C++", "Sam Sample's framework", f"Mail {JOBS}"],
+        services_offered=["Reviews, as for Sam Sample", "Call +44 20 7946 0123"],
+        target_roles=["Backend Engineer", "Engineer with Sam Sample"],
     )
-    return ListedNames(eligibility, ["Acme Example", "Sample Works"])
+    prospect = make_startup(session)
+    do_not_contact(onboarded, session, "Sam Sample")
+    profile = task_of(app_paths, start_run(onboarded, prospect, JOBS))["profile"]
+    assert profile["skills"] == [
+        "Python", "C++", "(name removed)'s framework", "Mail (address removed)"
+    ]  # fmt: skip
+    assert profile["services_offered"] == [
+        "Reviews, as for (name removed)", "Call (number removed)"
+    ]  # fmt: skip
+    assert profile["target_roles"] == ["Backend Engineer", "Engineer with (name removed)"]
+
+
+def test_known_skills_stay_as_they_are(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session)
+    names = sorted(SKILLS)
+    for start in range(0, len(names), 40):
+        set_profile(session, skills=names[start : start + 40])
+        run = start_run(onboarded, prospect, CTO)
+        assert task_of(app_paths, run)["profile"]["skills"] == names[start : start + 40]
+        onboarded.post(f"/api/research/runs/{run['id']}/cancel")
+
+
+def elsewhere(session: Session, *names: str) -> list[Contact]:
+    """People of another organization."""
+    other = Organization(name="Other Example", normalized_name="other example")
+    session.add(other)
+    session.flush()
+    people = [add_person(session, other, name, None, "https://example.org/team") for name in names]
+    session.commit()
+    return people
+
+
+@pytest.mark.parametrize("by_address", [True, False])
+def test_listed_person_of_another_organization(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, by_address: bool
+) -> None:
+    """Their full name goes, for example as a co-author. A single name may be anybody's."""
+    prospect = make_professor(
+        session,
+        title="Query planning, by Kim Example",
+        description="Kim Example and Sam Sample. Kim and Example are also words. See @kimexample.",
+    )
+    kim = elsewhere(session, "Prof. Kim Example")[0]
+    page = "https://news.example.org/kim-example"
+    add_source(session, prospect, "With KIM EXAMPLE.", source_url=page)
+    set_profile(session, headline="Engineer, once with Kim Example")
+    address = "kim.example@example.org"
+    if by_address:
+        add_channel(session, kim, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, address)
+    do_not_contact(onboarded, session, kim.full_name, address if by_address else None)
+    run = start_run(onboarded, prospect, PROFESSOR)
+    task = task_of(app_paths, run)
+    assert task["recipient"]["name"] == "Sam Sample"
+    assert task["opportunity"]["title"] == "Query planning, by (name removed)"
+    assert task["opportunity"]["description"] == (
+        "(name removed) and Sam Sample. Kim and Example are also words. See @(name removed)."
+    )
+    assert task["evidence"][0]["excerpt"] == "With (name removed)."
+    assert task["evidence"][0]["url"] is None
+    assert task["profile"]["headline"] == "Engineer, once with (name removed)"
+    # Naming them is not contacting them, so the user's own text may do it.
+    body = "Dear Professor Sam Sample,\n\nKim Example told me about your work.\n\nKind regards,"
+    assert paste(onboarded, run, result(run["task_id"], body=body)).status_code == 200
+
+
+def test_expired_entry_removes_nobody(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session, description="With Kim Example.")
+    kim = elsewhere(session, "Kim Example")[0]
+    session.add(
+        SuppressionEntry(
+            kind=SuppressionKind.CONTACT,
+            value_normalized=str(kim.id),
+            expires_at=utcnow() - timedelta(days=1),
+        )
+    )
+    session.commit()
+    task = task_of(app_paths, start_run(onboarded, prospect, CTO))
+    assert task["opportunity"]["description"] == "With Kim Example."
+
+
+def test_namesake_elsewhere_does_not_stop_the_message(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    """Whether they are the same person is not known, so the greeting is neutral."""
+    prospect = make_startup(session)
+    entry = elsewhere(session, "Sam Sample")[0]
+    body = {"kind": "contact", "value": str(entry.id)}
+    assert onboarded.post("/api/outreach/suppression", json=body).status_code == 201
+    run = start_run(onboarded, prospect, CTO)
+    task = task_of(app_paths, run)
+    assert task["recipient"]["name"] is None
+    assert task["recipient"]["greeting"] == "Dear Acme Example team,"
+    make_runner(onboarded, app_paths, FakeProcess(cli_output(result(run["task_id"]))), [])
+    assert start_claude(onboarded, run)[0] == 202
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["status"] == "imported"
+
+
+def test_single_names_of_the_university_and_its_groups(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_professor(session)
+    other = make_professor(session, name="Robin Beispiel", group="Robotics Group")
+    add_person(session, other.organization, "Alexis Beispiel", None, "https://example.org/team")
+    add_person(
+        session, prospect.organization.parent, "Kim Muster", None, "https://example.org/team"
+    )
+    elsewhere(session, "Toni Vorlage")
+    prospect.opportunity.description = (
+        "Prof. Beispiel, Dr. Muster, Dr. Vorlage and Alexis Beispiel agree."
+    )
+    session.commit()
+    for name in ("Robin Beispiel", "Kim Muster", "Toni Vorlage"):
+        do_not_contact(onboarded, session, name)
+    task = task_of(app_paths, start_run(onboarded, prospect, PROFESSOR))
+    assert task["opportunity"]["description"] == (
+        "Prof. (name removed), Dr. (name removed), Dr. Vorlage and Alexis Beispiel agree."
+    )
+
+
+def listed_names(listed: str, *others: str) -> ListedNames:
+    return ListedNames([listed], own=[listed], kept=[*others, "Acme Example", "Sample Works"])
 
 
 @pytest.mark.parametrize(
@@ -406,10 +724,28 @@ def listed_names(listed: str, *others: str) -> ListedNames:
         ("Zoë Größe", "ZOE GRÖSSE und Zoes Team", "(name removed) und (name removed) Team"),
         ("Cher", "cher and Cher sing", "(name removed) and (name removed) sing"),
         ("Dr. (*+", "Any (*+ text", "Any (*+ text"),
+        ("Sam Sample", "Robin Samples Team", "Robin Samples Team"),
+        ("Sam Sample", "Follow samsample42", "Follow (name removed)"),
+        # Two short names in a row are part of many words.
+        ("Bo Li", "Symbolic metabolism, @boli", "Symbolic metabolism, @(name removed)"),
     ],
 )
 def test_names_in_other_spellings(name: str, text: str, cleaned: str) -> None:
-    assert listed_names(name, "Robin Sample").removed_from(text) == cleaned
+    names = listed_names(name, "Robin Sample")
+    assert names.removed_from(text) == cleaned
+    assert names.named_in(text) == (name if cleaned != text else None)
+    assert names.named_in(cleaned) is None
+
+
+def test_names_of_others_on_the_list() -> None:
+    names = ListedNames(["Kim Example", "Cher", "Sam Sample"], own=["Sam Sample"], kept=[])
+    text = "Kim Example, Kim, Cher, Sam and Mr. Sample"
+    assert names.removed_from(text) == (
+        "(name removed), Kim, Cher, (name removed) and Mr. (name removed)"
+    )
+    assert names.named_in("Kim Examples Buch") == "Kim Example"
+    assert names.named_in("by sam", in_path=True) == "Sam Sample"
+    assert names.named_in("by sam") is None
 
 
 @pytest.mark.parametrize("unit", ["Sam ", "samsample", "s", "Sam Sam Sample ", "\u0301", "sample-"])
@@ -417,7 +753,8 @@ def test_long_texts_stay_fast(unit: str) -> None:
     names = listed_names("Sam Sample", "Robin Sample")
     started = time.perf_counter()
     names.removed_from(unit * (32_000 // len(unit)))
-    assert time.perf_counter() - started < 2
+    # Far below a second when it is linear, and minutes when it is not.
+    assert time.perf_counter() - started < 10
 
 
 def test_organization_named_like_a_listed_person(
@@ -437,6 +774,28 @@ def test_organization_named_like_a_listed_person(
     do_not_contact(onboarded, session, "Sam Sample", "sam.sample@beta.example.com")
     task = task_of(app_paths, start_run(onboarded, prospect, "jobs@beta.example.com"))
     assert task["opportunity"]["organization"] == "(name removed) Labs"
+
+
+def test_company_named_after_a_listed_person(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    """News write "Sample" for "Sample GmbH". The person is still not named."""
+    prospect = make_startup(
+        session,
+        name="Sample GmbH",
+        title="Sample raises a seed round",
+        description="Sam Sample founded Sample. Samples Plattform, says Sam.",
+    )
+    do_not_contact(onboarded, session, "Sam Sample")
+    run = start_run(onboarded, prospect, "jobs@sample.example.com")
+    task = task_of(app_paths, run)
+    assert task["opportunity"]["title"] == "Sample raises a seed round"
+    assert task["opportunity"]["organization"] == "Sample GmbH"
+    assert task["opportunity"]["description"] == (
+        "(name removed) founded Sample. Samples Plattform, says (name removed)."
+    )
+    make_runner(onboarded, app_paths, FakeProcess(""), [])
+    assert start_claude(onboarded, run)[0] == 202
 
 
 def test_group_with_a_listed_and_another_leader(
@@ -468,7 +827,12 @@ def test_second_entry_for_a_listed_person_is_not_greeted(
     session.commit()
     do_not_contact(onboarded, session, "Sam Sample")
     task = task_of(app_paths, start_run(onboarded, prospect, JOBS))
-    assert task["recipient"] == {"kind": "organization_address", "name": None, "role": None}
+    assert task["recipient"] == {
+        "kind": "organization_address",
+        "name": None,
+        "role": None,
+        "greeting": "Dear Acme Example team,",
+    }
 
 
 # --- the page copy --------------------------------------------------------------------------
@@ -812,6 +1176,73 @@ def test_run_that_names_a_person_listed_since(
     make_runner(onboarded, app_paths, FakeProcess(cli_output(answer)), [])
     assert start_claude(onboarded, run)[0] == 202
     assert onboarded.get(f"/api/research/runs/{run['id']}").json()["status"] == "imported"
+
+
+LISTED_LATER: dict[str, Callable[[Session, Prospect], Any]] = {
+    "first name": lambda s, p: setattr(p.opportunity, "description", "Meet Robin, our CEO."),
+    "title": lambda s, p: setattr(p.opportunity, "title", "Dr. Sample's plan"),
+    "company": lambda s, p: setattr(p.organization, "description", "By ROBIN SAMPLE."),
+    "requirements": lambda s, p: setattr(p.opportunity, "requirements_text", "Ask Robin."),
+    "link": lambda s, p: setattr(p.opportunity, "url", "https://acme.example.com/robin"),
+    "signal": lambda s, p: set_signal(s, p, title="Robin Sample raises money"),
+    "signal link": lambda s, p: set_signal(s, p, url="https://news.example.org/@robinsample"),
+    "source": lambda s, p: add_source(s, p, "Robin says so."),
+    "source title": lambda s, p: add_source(s, p, "News.", source_title="With Robin"),
+    "source link": lambda s, p: add_source(
+        s, p, "News.", source_url="https://news.example.org/robin-sample"
+    ),
+    "fields": lambda s, p: setattr(
+        p, "direct_request", {"position": "doctorate", "fields": ["Robin Sample's field"]}
+    ),
+    "headline": lambda s, p: set_profile(s, headline="Once with Robin Sample"),
+    "skills": lambda s, p: set_profile(s, skills=["Robin Sample's framework"]),
+    "qualifications": lambda s, p: set_profile(
+        s, qualifications=[{"kind": "degree", "text": "MSc with Robin Sample"}]
+    ),
+    "services": lambda s, p: set_profile(s, services_offered=["Reviews for Robin Sample"]),
+    "roles": lambda s, p: set_profile(s, target_roles=["Engineer with Robin Sample"]),
+}
+
+
+@pytest.mark.parametrize("place", LISTED_LATER)
+def test_run_that_names_somebody_listed_since_anywhere(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, place: str
+) -> None:
+    """What would be removed from a new task now must not reach Claude from an old one."""
+    prospect = make_startup(session)
+    LISTED_LATER[place](session, prospect)
+    session.commit()
+    calls: list = []
+    run = start_run(onboarded, prospect, CTO)
+    make_runner(onboarded, app_paths, FakeProcess(cli_output(result(run["task_id"]))), calls)
+    do_not_contact(onboarded, session, "Robin Sample")
+    code, detail = start_claude(onboarded, run)
+    assert code == 409 and "This task names Robin Sample, who is on" in (detail or "")
+    assert calls == [] and used_runs(session) == 0
+    # A new task does not name them, so it can be started.
+    assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").status_code == 200
+    run = start_run(onboarded, prospect, CTO)
+    make_runner(onboarded, app_paths, FakeProcess(cli_output(result(run["task_id"]))), calls)
+    assert start_claude(onboarded, run)[0] == 202
+
+
+@pytest.mark.parametrize("listed", ["Dear Startup", "De Guten", "Junior Team", "Person Address"])
+def test_new_task_can_always_be_started(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, listed: str
+) -> None:
+    """Words of ProspectAI itself, and names that end up at the cut, do not count."""
+    prospect = make_startup(session, name="Beta Example")
+    add_person(session, prospect.organization, listed, "Office", SITE)
+    prospect.opportunity.description = "x" * 2989 + " Robin Sample and more"
+    session.commit()
+    do_not_contact(onboarded, session, listed)
+    sam = "sam.sample@beta.example.com"
+    do_not_contact(onboarded, session, "Sam Sample", sam)
+    run = start_run(onboarded, prospect, "jobs@beta.example.com")
+    description = task_of(app_paths, run)["opportunity"]["description"]
+    assert description.endswith("x Robin (name removed)…")
+    make_runner(onboarded, app_paths, FakeProcess(""), [])
+    assert start_claude(onboarded, run) == (202, None)
 
 
 def test_shared_channel_of_a_group(

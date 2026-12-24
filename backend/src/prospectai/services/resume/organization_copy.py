@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import ProspectKind, ResumeLanguage, SnapshotMethod
 from prospectai.db.models import Evidence, Opportunity, Organization, PostingSnapshot, Prospect
 from prospectai.schemas.direct import read_request, read_signal
-from prospectai.services.direct import organization_label
+from prospectai.services.direct import organization_label, own_evidence
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.html_extract import Page
 from prospectai.services.http_client import ALLOWED_PORTS, SafeHttpClient
@@ -395,20 +395,10 @@ def _plain_text(text: str) -> str:
 def _stored_text(
     session: Session, prospect: Prospect, opportunity: Opportunity, organization: Organization
 ) -> str:
-    """What is stored about this startup or group itself.
-
-    Evidence of people and addresses is left out: it says nothing about the work. Evidence that
-    belongs only to an organization is left out too, because a university's covers every group.
-    """
+    """What is stored about this startup or group itself."""
     signal = read_signal(opportunity)
     excerpts = session.scalars(
-        sa.select(Evidence.excerpt)
-        .where(
-            sa.or_(Evidence.opportunity_id == opportunity.id, Evidence.prospect_id == prospect.id),
-            Evidence.contact_id.is_(None),
-            Evidence.contact_channel_id.is_(None),
-        )
-        .order_by(Evidence.id)
+        sa.select(Evidence.excerpt).where(own_evidence(prospect)).order_by(Evidence.id)
     )
     parts = (
         opportunity.description,

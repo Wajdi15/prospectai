@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import SuppressionKind
-from prospectai.db.models import Contact, Organization, SuppressionEntry
+from prospectai.db.models import Contact, ContactChannel, Organization, SuppressionEntry
 from prospectai.services.normalize import domain_of, is_valid_email, normalize_email
 
 DOMAIN_PATTERN = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -81,6 +81,21 @@ def active_entries(session: Session, now: datetime | None = None) -> list[Suppre
             sa.select(SuppressionEntry)
             .where(sa.or_(SuppressionEntry.expires_at.is_(None), SuppressionEntry.expires_at > now))
             .order_by(SuppressionEntry.created_at.desc(), SuppressionEntry.id.desc())
+        )
+    )
+
+
+def listed_contacts(session: Session) -> list[Contact]:
+    """Everybody on the list, by name or by an exact address, as in `match_person`."""
+    entries = active_entries(session)
+    ids = [int(e.value_normalized) for e in entries if e.kind == SuppressionKind.CONTACT]
+    addresses = [e.value_normalized for e in entries if e.kind == SuppressionKind.EMAIL]
+    owners = sa.select(ContactChannel.contact_id).where(
+        ContactChannel.value_normalized.in_(addresses)
+    )
+    return list(
+        session.scalars(
+            sa.select(Contact).where(sa.or_(Contact.id.in_(ids), Contact.id.in_(owners)))
         )
     )
 

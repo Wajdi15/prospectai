@@ -30,15 +30,18 @@ Rules:
 When the task has an `approach` (`startup` or `professor`), no job is advertised and the user
 writes on their own initiative. Then the task has more fields, and these rules come first:
 
-* `position` is what the user is looking for.
+* `position` is what the user is looking for. If there is none, do not name a kind of position.
+* For a startup, name the role together with the `position`: take the one from `target_roles` in
+  the profile that fits the startup best.
+* For a professor, `fields` are the research fields the user wants to work in. Say what the user
+  asks for with `position` and `fields`, and do not name a job role.
 * `signal` is the published growth sign of the startup, or the publication or project of the
   professor, with its date or year and the page that reports it. You may link to its `url`. If
   there is no `signal`, do not write about one.
 * `language` is the two-letter code of the language to write in, with the greeting and the
   closing phrase. Set the `language` of your result to the same code.
-* `recipient.name` is the person to greet, also when the message goes to a shared address, an
-  application page or a contact form. Use the full name as it is written, after a word that
-  does not tell a gender, such as "Dear", "Bonjour" or "Guten Tag". Add the title "Professor"
-  only when `recipient.role` contains it. Without a name, greet the team.
+* `recipient.greeting` is the first line of the message. Copy it exactly as it is: add no title
+  and no form of address that tells a gender. `recipient.name` and `recipient.role` say who reads
+  the message, also when it goes to a shared address, an application page or a contact form.
 * "(address removed)", "(number removed)" and "(name removed)" show where ProspectAI took
   something out. Never repeat these marks and never guess what stood there.

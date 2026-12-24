@@ -52,6 +52,8 @@ class DraftTaskRecipient(BaseModel):
     # With an `approach`: the person to greet, who need not be the owner of the address.
     name: str | None = None
     role: str | None = None
+    # With an `approach`: the first line of the message, in the language of the task.
+    greeting: str | None = None
 
 
 class DraftTaskOpportunity(BaseModel):
@@ -70,7 +72,8 @@ class DraftTaskSignal(BaseModel):
 
     type: SignalType
     title: str
-    # None when the link contains an address: half a link would lead nowhere.
+    # None when the link contains an address, a phone number or a person who must not be
+    # contacted: half a link would lead nowhere.
     url: str | None = None
     date: dt.date | None = None
     year: int | None = None
@@ -100,7 +103,7 @@ class DraftTaskOutput(BaseModel):
     schema_file: str = DRAFT_RESULT_SCHEMA_FILE
 
 
-DIRECT_FIELDS = ("approach", "position", "signal", "language")
+DIRECT_FIELDS = ("approach", "position", "fields", "signal", "language")
 
 
 class DraftTask(BaseModel):
@@ -117,9 +120,11 @@ class DraftTask(BaseModel):
     opportunity: DraftTaskOpportunity
     evidence: list[DraftTaskEvidence]
     profile: DraftTaskProfile
-    # Set when no job is advertised, and then the next three belong to it.
+    # Set when no job is advertised, and then the next four belong to it.
     approach: Literal["startup", "professor"] | None = None
     position: str | None = None
+    # The research fields the user chose, for a professor.
+    fields: list[str] = []
     signal: DraftTaskSignal | None = None
     language: str | None = None
     rules: list[str]
@@ -132,6 +137,7 @@ class DraftTask(BaseModel):
         if self.approach is None:
             for name in DIRECT_FIELDS:
                 data.pop(name, None)
+            data["recipient"].pop("greeting", None)
         return data
 
 
