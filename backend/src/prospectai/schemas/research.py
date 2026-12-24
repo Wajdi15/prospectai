@@ -128,6 +128,23 @@ def _not_in_future(value: datetime) -> datetime:
     return value
 
 
+def _day(value: Any) -> Any:
+    """Accept a time where a day is expected, and read less than a day as no date.
+
+    The day is the one that is written there: a page says when something happened in its own
+    zone. Anything else is left for the normal check to refuse.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or re.fullmatch(r"\d{4}(-\d{2})?", text):
+        return None
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        return value
+
+
 def _source_type(value: Any) -> Any:
     return value if value in EVIDENCE_SOURCE_TYPES else "web_search"
 
@@ -280,7 +297,7 @@ class ResultSignal(_ResultModel):
     title: Name
     url: PublicUrl
     # Both are optional here, so that the import can say what is missing in plain words.
-    date: dt.date | None = None
+    date: Annotated[dt.date | None, BeforeValidator(_day)] = None
     year: Year | None = None
 
 

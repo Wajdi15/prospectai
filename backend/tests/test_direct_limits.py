@@ -143,6 +143,64 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     assert suggested(found) == JOBS and found["greets"] == "Sam Sample"
 
 
+LINKEDIN = "https://www.linkedin.com/in/kim-example"
+
+
+@pytest.mark.parametrize("has_address", [True, False])
+def test_person_known_from_linkedin_only(
+    onboarded: TestClient, session: Session, has_address: bool
+) -> None:
+    prospect = make_startup(session)
+    organization = prospect.organization
+    before = eligibility(onboarded, prospect.id)
+    kim = add_person(session, organization, "Kim Example", "CTO", LINKEDIN)
+    if has_address:
+        personal = ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+        add_channel(session, kim, personal, "kim.example@acme.example.com")
+    session.commit()
+    after = eligibility(onboarded, prospect.id)
+    for key in ("channels", "people", "suggested_channel_id", "greets", "status"):
+        assert after[key] == before[key]
+    detail = onboarded.get(f"/api/prospects/{prospect.id}").json()
+    assert {c["full_name"] for c in detail["contacts"]} == {"Robin Sample", "Sam Sample"}
+
+    # A client lead at the same company shows the person as before.
+    client = add_prospect(session, organization, ProspectKind.CLIENT, "Needs an API", LINKEDIN)
+    found = eligibility(onboarded, client.id)
+    names = {p["name"] for p in found["people"]} | {c["contact_name"] for c in found["channels"]}
+    assert "Kim Example" in names
+
+    # Found on their own page too: that page is the source, although LinkedIn came first.
+    add_person(session, organization, "Kim Example", "CTO", "https://acme.example.com/team")
+    session.commit()
+    found = eligibility(onboarded, prospect.id)
+    if has_address:
+        assert "kim.example@acme.example.com" in values(found)
+    else:
+        shown = {p["name"]: p["source_url"] for p in found["people"]}
+        assert shown["Kim Example"] == "https://acme.example.com/team"
+
+
+@pytest.mark.parametrize(
+    ("profile_url", "is_listed"), [(LINKEDIN, False), ("https://acme.example.com/kim", True)]
+)
+def test_person_without_evidence_has_the_profile(
+    onboarded: TestClient, session: Session, profile_url: str, is_listed: bool
+) -> None:
+    prospect = make_startup(session)
+    kim = Contact(
+        organization_id=prospect.organization_id,
+        full_name="Kim Example",
+        normalized_name="kim example",
+        role_title="CTO",
+        profile_url=profile_url,
+    )
+    session.add(kim)
+    session.commit()
+    people = {p["name"]: p["source_url"] for p in eligibility(onboarded, prospect.id)["people"]}
+    assert people.get("Kim Example") == (profile_url if is_listed else None)
+
+
 def test_phone_numbers_stand_with_their_person(onboarded: TestClient, session: Session) -> None:
     prospect = make_startup(session)
     phone = ChannelType.BUSINESS_PHONE
@@ -952,6 +1010,25 @@ def test_second_group_leader_keeps_the_group_open(
     do_not_contact(onboarded, session, "Kim Example")
     found = eligibility(onboarded, prospect.id)
     assert {c["status"] for c in found["channels"]} == {"ineligible"}
+
+
+@pytest.mark.parametrize("listed", ["Sam Sample", "Kim Example"])
+def test_leader_known_from_linkedin_only(
+    onboarded: TestClient, session: Session, listed: str
+) -> None:
+    """Such a leader is not named, but an entry on the list still protects the group."""
+    prospect = professor_with_office(session)
+    add_person(session, prospect.organization, "Kim Example", "Group Leader", LINKEDIN)
+    if listed == "Kim Example":  # then nobody else leads the group
+        sam = session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+        sam.role_title = "PhD student"
+    session.commit()
+    do_not_contact(onboarded, session, listed)
+    found = eligibility(onboarded, prospect.id)
+    assert "Kim Example" not in {p["name"] for p in found["people"]}
+    offices = [c for c in found["channels"] if c["contact_name"] is None]
+    assert [channel["reasons"] for channel in offices] == [[LISTED]] * 3
+    assert found["greets"] is None
 
 
 def test_listed_professor_without_an_address(onboarded: TestClient, session: Session) -> None:

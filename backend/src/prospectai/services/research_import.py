@@ -14,7 +14,9 @@ Deduplication:
 * contact channels by normalized value.
 
 Startups, where no job is advertised, are checked first (services/direct_import.py) and are
-identified by their website: each has one opportunity and one prospect in all campaigns.
+identified by their website: each has one opportunity and one prospect in all campaigns. A
+subdomain is the same website when the name is the same. Another startup on a host that is stored
+already is refused, because an organization is known by its host.
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.paths import AppPaths
-from prospectai.schemas.direct import DirectRequest, read_signal
+from prospectai.schemas.direct import DirectRequest
 from prospectai.schemas.research import (
     MAX_RESULT_BYTES,
     ResultChannel,
@@ -60,17 +62,19 @@ from prospectai.schemas.research import (
     ResultOrganization,
 )
 from prospectai.services import eligibility, scoring
-from prospectai.services.contact_order import person_rank
 from prospectai.services.contact_store import (
     find_or_create_contact,
     record_channel,
     record_evidence,
 )
+from prospectai.services.direct import main_contact
 from prospectai.services.direct_import import (
     DIRECT_CHECKS,
+    OTHER_OWNER,
     CheckedItem,
     DirectItemError,
-    is_newer,
+    is_same_organization,
+    replaces_stored,
 )
 from prospectai.services.normalize import (
     fingerprint,
@@ -80,6 +84,7 @@ from prospectai.services.normalize import (
 from prospectai.services.preferences import OutreachPreferences, load_preferences
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_tasks import run_task
+from prospectai.services.sources.websites import same_site
 
 logger = logging.getLogger(__name__)
 RESULT_FILE_PATTERN = re.compile(r"^([0-9a-f]{32})\.json$")
@@ -158,6 +163,30 @@ def _validation_reason(exc: ValidationError) -> str:
 def _raw_title(raw: Any) -> str | None:
     if isinstance(raw, dict) and isinstance(raw.get("title"), str):
         return raw["title"].strip()[:160] or None
+    return None
+
+
+# --- known organizations ------------------------------------------------------------------
+
+
+def _by_name(data: ResultOrganization, namesakes: list[Organization]) -> Organization | None:
+    """The first with the same name, unless its domain or country is known to be another one."""
+    for row in namesakes:
+        same_country = not data.country or not row.country or row.country == data.country
+        if same_country and (not data.domain or not row.domain):
+            return row
+    return None
+
+
+def _by_subdomain(data: ResultOrganization, namesakes: list[Organization]) -> Organization | None:
+    """The first with the same name on the same website, as "en.example.com" and "example.com"."""
+    for row in namesakes:
+        if (
+            data.domain
+            and row.domain
+            and (same_site(data.domain, row.domain) or same_site(row.domain, data.domain))
+        ):
+            return row
     return None
 
 
@@ -281,11 +310,15 @@ class ResearchImporter:
                     ItemOutcome(index, title, "duplicate", "Listed twice in this result.")
                 )
                 continue
-            seen_urls.add(url_key)
             if checked is None:
                 outcomes.append(self._store_item(index, item, run))
             else:
-                outcomes.append(self._store_direct_item(index, checked, run))
+                try:
+                    outcomes.append(self._store_direct_item(index, checked, run))
+                except DirectItemError as exc:
+                    outcomes.append(ItemOutcome(index, title, "rejected", str(exc)))
+                    continue
+            seen_urls.add(url_key)
         return outcomes
 
     def _store_item(self, index: int, item: ResultItem, run: ResearchRun) -> ItemOutcome:
@@ -321,6 +354,7 @@ class ResearchImporter:
 
         It is known by its organization first, because a result may give another page of the same
         website, and else by its page, because the user may have changed the website since.
+        Raises DirectItemError, before anything is stored, when the website is somebody else's.
         """
         item, demo = checked.item, run.is_demo
         outcome = ItemOutcome(index, item.title, "imported", warnings=list(checked.warnings))
@@ -333,8 +367,8 @@ class ResearchImporter:
         if opportunity is not None:
             same_page = Prospect.opportunity_id == opportunity.id
             known = self._direct_prospect(item.kind, demo, same_page)
-        organization = self._organization(
-            item.organization, demo, own_rows=True, known=known.organization if known else None
+        organization = self._direct_organization(
+            item.organization, demo, known.organization if known else None
         )
         same_organization = Prospect.organization_id == organization.id
         prospect = self._direct_prospect(item.kind, demo, same_organization) or known
@@ -352,6 +386,7 @@ class ResearchImporter:
         if prospect is not None:
             outcome.outcome = "duplicate"
             outcome.reason = "Already in your prospects."
+            prospect.opportunity = opportunity  # it may have lost its own
         else:
             dedupe_key = f"{item.kind.value}:{organization.id}"
             prospect = self._new_prospect(item, opportunity, organization, run, dedupe_key)
@@ -359,7 +394,9 @@ class ResearchImporter:
             if search.position_id is not None:
                 request = DirectRequest(position=search.position_id, fields=search.fields)
                 prospect.direct_request = request.model_dump(mode="json")
-        prospect.contact_id = self._best_person(item.kind, organization)
+        self.session.flush()
+        contact = main_contact(self.session, prospect)
+        prospect.contact_id = contact.id if contact else None
         self.session.flush()
         outcome.prospect_id = prospect.id
         return outcome
@@ -376,7 +413,7 @@ class ResearchImporter:
     def _update_direct(self, opportunity: Opportunity, checked: CheckedItem) -> None:
         """Take over a newer sign or work, and a policy unless only the stored one is quoted."""
         item = checked.item
-        if is_newer(checked.signal, read_signal(opportunity)):
+        if replaces_stored(checked, opportunity, utcnow().date()):
             opportunity.signal = checked.signal.model_dump(mode="json")
             opportunity.title = item.title
             opportunity.posted_at = item.posted_at
@@ -384,15 +421,6 @@ class ResearchImporter:
         if item.application_policy and (quote or not opportunity.application_policy_quote):
             opportunity.application_policy = item.application_policy
             opportunity.application_policy_quote = quote
-
-    def _best_person(self, kind: ProspectKind, organization: Organization) -> int | None:
-        people = self.session.scalars(
-            sa.select(Contact)
-            .where(Contact.organization_id == organization.id)
-            .order_by(Contact.id)
-        ).all()
-        best = min(people, key=lambda person: person_rank(kind, person.role_title), default=None)
-        return best.id if best else None
 
     def _sources_and_people(
         self,
@@ -452,51 +480,68 @@ class ResearchImporter:
 
     # --- entities --------------------------------------------------------------------------
 
-    def _organization(
-        self,
-        data: ResultOrganization,
-        demo: bool,
-        *,
-        own_rows: bool = False,
-        known: Organization | None = None,
-    ) -> Organization:
-        """With `own_rows`, demo and real data never share an organization.
+    def _organization(self, data: ResultOrganization, demo: bool) -> Organization:
+        organization = self._with_domain(data.domain)
+        if organization is None:
+            organization = _by_name(data, self._namesakes(data, demo))
+        return self._stored(organization, data, demo, data.domain)
 
-        `known` is taken when no organization has the domain.
+    def _direct_organization(
+        self, data: ResultOrganization, demo: bool, known: Organization | None
+    ) -> Organization:
+        """The organization of a startup, new or stored.
+
+        Demo and real data never share one, and a research group is never a startup. `known` is
+        that of a prospect with the same page. It is taken when nobody else has the domain.
         """
         domain = data.domain
-        normalized = normalize_name(data.name, strip_legal_suffix=True)
-        organization = None
-        domain_is_free = True
-        if domain:
-            organization = self.session.scalars(
-                sa.select(Organization).where(Organization.domain == domain)
-            ).first()
-            if own_rows and organization is not None and organization.is_demo != demo:
-                # A domain can be stored only once, so this organization goes without it.
-                organization, domain_is_free = None, False
+        holder = self._with_domain(domain)
+        organization = holder
+        if holder is not None and (holder.is_demo != demo or holder.parent_id is not None):
+            organization = None
+        elif holder is not None and not is_same_organization(data, holder):
+            if known is None:
+                raise DirectItemError(OTHER_OWNER)
+            organization = None
         organization = organization or known
         if organization is None:
-            candidates = self.session.scalars(
-                sa.select(Organization).where(
-                    Organization.normalized_name == normalized, Organization.is_demo == demo
-                )
-            ).all()
-            for candidate in candidates:
-                same_country = (
-                    not data.country or not candidate.country or (candidate.country == data.country)
-                )
-                compatible_domain = not domain or not candidate.domain
-                if same_country and compatible_domain:
-                    organization = candidate
-                    break
+            namesakes = [row for row in self._namesakes(data, demo) if row.parent_id is None]
+            organization = _by_subdomain(data, namesakes) or _by_name(data, namesakes)
+        # A domain can be stored only once, so this one may have to do without it.
+        return self._stored(organization, data, demo, None if holder else domain)
+
+    def _with_domain(self, domain: str | None) -> Organization | None:
+        if not domain:
+            return None
+        return self.session.scalars(
+            sa.select(Organization).where(Organization.domain == domain)
+        ).first()
+
+    def _namesakes(self, data: ResultOrganization, demo: bool) -> list[Organization]:
+        normalized = normalize_name(data.name, strip_legal_suffix=True)
+        return list(
+            self.session.scalars(
+                sa.select(Organization)
+                .where(Organization.normalized_name == normalized, Organization.is_demo == demo)
+                .order_by(Organization.id)
+            )
+        )
+
+    def _stored(
+        self,
+        organization: Organization | None,
+        data: ResultOrganization,
+        demo: bool,
+        domain: str | None,
+    ) -> Organization:
+        """The found organization with its gaps filled, or a new one."""
         if organization is None:
             organization = Organization(
                 name=data.name,
-                normalized_name=normalized,
+                normalized_name=normalize_name(data.name, strip_legal_suffix=True),
                 org_type=OrganizationType(data.org_type),
                 country=data.country,
-                domain=domain if domain_is_free else None,
+                domain=domain,
                 website_url=data.website,
                 description=data.description,
                 is_demo=demo,
@@ -507,8 +552,7 @@ class ResearchImporter:
             organization.country = organization.country or data.country
             organization.website_url = organization.website_url or data.website
             organization.description = organization.description or data.description
-            if domain and domain_is_free and not organization.domain:
-                organization.domain = domain
+            organization.domain = organization.domain or domain
         self.session.flush()
         return organization
 

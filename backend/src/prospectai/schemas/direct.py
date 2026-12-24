@@ -61,17 +61,21 @@ def read_signal(opportunity: Opportunity) -> DirectSignal | None:
     return _read(DirectSignal, opportunity.signal)
 
 
-def published_on(opportunity: Opportunity) -> dt.date | None:
-    """The day the signal was published, if its page says so.
+def is_undated(signal: DirectSignal, posted_at: dt.datetime | None) -> bool:
+    """Whether the date of the signal is only the day on which its page was read.
 
     The import accepts a page about a growing team without a date and stores the day it was
     read. `posted_at` stays empty then, and nothing may call that day the date of publication.
     """
+    return signal.type is SignalType.GROWING_TEAM and posted_at is None
+
+
+def published_on(opportunity: Opportunity) -> dt.date | None:
+    """The day the signal was published, if its page says so."""
     signal = read_signal(opportunity)
-    if signal is None:
+    if signal is None or is_undated(signal, opportunity.posted_at):
         return None
-    undated = signal.type is SignalType.GROWING_TEAM and opportunity.posted_at is None
-    return None if undated else signal.date
+    return signal.date
 
 
 def read_request(prospect: Prospect) -> DirectRequest | None:

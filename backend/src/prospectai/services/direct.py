@@ -46,6 +46,7 @@ from prospectai.services.contact_order import (
     person_rank,
 )
 from prospectai.services.normalize import domain_of
+from prospectai.services.sources.websites import is_denied_host
 from prospectai.services.suppression import SuppressionIndex
 
 FORMS_ARE_FOR_DIRECT = "Contact forms are used only for startups and professors."
@@ -140,27 +141,58 @@ def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel
     )
 
 
-def people_without_channel(session: Session, prospect: Prospect) -> list[Contact]:
-    """People to name although nothing was published to reach them, best first."""
+def people_at(session: Session, prospect: Prospect) -> list[Contact]:
+    """Everybody stored for the organization, best first, and of equals who can be reached.
+
+    For a startup or group some of them may not be named: see `unnamed`.
+    """
     if prospect.kind not in ORDERED_KINDS or prospect.organization_id is None:
         return []
     people = session.scalars(
         sa.select(Contact)
-        .where(Contact.organization_id == prospect.organization_id, ~Contact.channels.any())
-        .order_by(Contact.is_decision_maker.desc(), Contact.id)
+        .where(Contact.organization_id == prospect.organization_id)
+        .order_by(Contact.channels.any().desc(), Contact.is_decision_maker.desc(), Contact.id)
     )
     return sorted(people, key=lambda person: person_rank(prospect.kind, person.role_title))
 
 
-def person_source(session: Session, person: Contact) -> str | None:
-    """The page on which this person was found first."""
-    source = session.scalars(
-        sa.select(Evidence.source_url)
-        .where(Evidence.contact_id == person.id)
-        .order_by(Evidence.id)
-        .limit(1)
-    ).first()
-    return source or person.profile_url
+def _is_accepted(page: str) -> bool:
+    return not is_denied_host(domain_of(page) or "")
+
+
+def unnamed(session: Session, prospect: Prospect) -> frozenset[int]:
+    """Ids of the people whom a message to this startup or group must not go to or name.
+
+    Another agent may have found them only on LinkedIn or a similar site, which is not accepted
+    as a source here. The do-not-contact list and the removal of names must still know them.
+    """
+    if prospect.kind not in DIRECT_KINDS or prospect.organization_id is None:
+        return frozenset()
+    page = sa.func.coalesce(Evidence.source_url, Contact.profile_url)
+    found = session.execute(
+        sa.select(Contact.id, page)
+        .outerjoin(Evidence, Evidence.contact_id == Contact.id)
+        .where(Contact.organization_id == prospect.organization_id)
+    ).all()
+    accepted = {id_ for id_, url in found if url is None or _is_accepted(url)}
+    return frozenset(id_ for id_, _ in found) - accepted
+
+
+def main_contact(session: Session, prospect: Prospect) -> Contact | None:
+    """The best person to write to, with or without an address."""
+    hidden = unnamed(session, prospect)
+    return next((p for p in people_at(session, prospect) if p.id not in hidden), None)
+
+
+def person_source(session: Session, kind: ProspectKind, person: Contact) -> str | None:
+    """The page on which this person was found first, for a startup or group an accepted one."""
+    pages = session.scalars(
+        sa.select(Evidence.source_url).where(Evidence.contact_id == person.id).order_by(Evidence.id)
+    )
+    for page in (*pages, person.profile_url):
+        if page and (kind not in DIRECT_KINDS or _is_accepted(page)):
+            return page
+    return None
 
 
 def listed_people(

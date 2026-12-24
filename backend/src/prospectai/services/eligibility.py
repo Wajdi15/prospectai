@@ -241,10 +241,15 @@ class EligibilityChecker:
             policy = direct.policy_reason(opportunity)
 
         channels = self.channels_for(prospect)
-        people = direct.people_without_channel(self.session, prospect)
-        everyone = [contact for _, contact in channels if contact] + people
+        everyone = direct.people_at(self.session, prospect)
         listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
+        # Somebody who may not be named still counts when listed: a group is its leader.
+        hidden = direct.unnamed(self.session, prospect)
+        everyone = [p for p in everyone if p.id in listed or p.id not in hidden]
         whole_group = direct.group_entry(prospect.kind, everyone, listed)
+        channels = [entry for entry in channels if not (entry[1] and entry[1].id in hidden)]
+        reachable = {contact.id for _, contact in channels if contact}
+        people = [p for p in everyone if p.id not in hidden | reachable]
         best = person_to_greet(prospect.kind, [p for p in everyone if p.id not in listed])
 
         results = []

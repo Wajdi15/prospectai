@@ -51,6 +51,27 @@ DENIED_DOMAINS = (
 )  # fmt: skip
 
 
+# Sites where the path names the owner, as in "github.com/<name>". A page there is never an
+# organization's own website: its host says nothing about who they are. What belongs here are
+# whole hosts with pages of many owners, without "www.". Sites that give every owner a host of
+# their own do not belong here: "<name>.github.io" and "<name>.notion.site" are own websites.
+SHARED_HOSTS = frozenset({
+    # Code
+    "github.com", "gist.github.com", "gitlab.com", "bitbucket.org", "codeberg.org",
+    "sourceforge.net", "huggingface.co",
+    # Pages and lists of links
+    "notion.so", "linktr.ee", "beacons.ai", "bio.link", "about.me", "t.me",
+    # Articles and newsletters
+    "medium.com", "substack.com", "dev.to", "hashnode.com",
+    # Directories and crowdfunding
+    "producthunt.com", "wellfound.com", "angel.co", "f6s.com", "kickstarter.com",
+    "indiegogo.com", "patreon.com", "ko-fi.com",
+    # Career pages of many companies
+    "jobs.lever.co", "boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.ashbyhq.com",
+    "apply.workable.com", "careers.smartrecruiters.com", "join.com",
+})  # fmt: skip
+
+
 def is_denied_host(host: str) -> bool:
     host = host.lower().rstrip(".")
     return any(host == d or host.endswith("." + d) for d in DENIED_DOMAINS)

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    OrganizationType,
     ProspectKind,
     ProspectStatus,
     ResearchAgent,
@@ -46,6 +47,7 @@ from prospectai.services.drafts import target
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.research_tasks import RunRequest, create_run
 from tests.research_data import make_item, make_result, new_run
+from tests.test_outreach import eligibility
 
 TODAY = utcnow().date()
 NOW = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -65,6 +67,8 @@ IN_FUTURE = "The growth sign is dated in the future."
 NO_PROOF = "The page of the growth sign is not in the evidence."
 NO_WEBSITE = "No website is given."
 NO_WAY = "No published way to contact them."
+OTHER_OWNER = "The website is already stored for another organization."
+HUB = "https://incubator.example.org"  # one host with a page for every startup
 
 
 def days_ago(days: int) -> str:
@@ -148,6 +152,16 @@ def named(name: str, **changes: Any) -> dict[str, Any]:
         "channels": [email(f"jobs@{slug}.example.com")],
     }
     return startup(**{**values, **changes})
+
+
+def at(website: str, name: str, **changes: Any) -> dict[str, Any]:
+    """A startup with this website and a person and an address of its own."""
+    slug = name.split()[0].lower()
+    team = [person(f"Kim {name.split()[0]}", "CTO")]
+    organization = {"name": name, "website": website}
+    return named(name, **{"organization": organization, "contacts": team, **changes}) | {
+        "summary": f"Works on {slug}."
+    }
 
 
 def check(item: dict[str, Any], today: date = TODAY) -> CheckedItem:
@@ -249,6 +263,54 @@ def test_one_published_way_to_reach_them_is_enough(way: dict[str, Any]) -> None:
     assert check(startup(**{"channels": [], **way})).warnings == []
 
 
+@pytest.mark.parametrize(
+    "website",
+    [
+        "https://github.com/acme-example",
+        "https://www.GitHub.com/acme-example/",
+        "https://gitlab.com/acme-example",
+        "https://bitbucket.org/acme-example",
+        "https://www.notion.so/acme-example",
+        "https://linktr.ee/acme-example",
+        "https://medium.com/@acme-example",
+        "https://substack.com/@acme-example",
+        "https://github.com",
+    ],
+)
+def test_a_page_at_a_host_of_many_owners_is_no_website(website: str) -> None:
+    with pytest.raises(DirectItemError) as refused:
+        check(startup(organization={"name": "Acme Example", "website": website}))
+    assert str(refused.value) == NO_WEBSITE
+
+
+@pytest.mark.parametrize(
+    "website",
+    [
+        "https://acme-example.github.io",
+        "https://acme-example.notion.site/home",
+        "https://acme-example.medium.com",
+        "https://acme-example.substack.com",
+        f"{HUB}/startups/acme-example",
+    ],
+)
+def test_an_address_of_their_own_is_a_website(website: str) -> None:
+    item = startup(organization={"name": "Acme Example", "website": website})
+    assert check(item).item.url == website
+
+
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    [("2026-12", NO_DATE), ("", NO_DATE), (f"{days_ago(5)}T23:30:00-05:00", None)],
+)
+def test_date_that_is_not_a_plain_day(written: str, reason: str | None) -> None:
+    item = startup(signal={**SIGN, "date": written})
+    if reason is None:
+        assert check(item).signal.date == TODAY - timedelta(days=5)
+    else:
+        with pytest.raises(DirectItemError, match=reason):
+            check(item)
+
+
 def test_the_page_of_the_sign_may_be_written_differently() -> None:
     sign = {**SIGN, "url": "http://www.news.example.org/startups/seed-rounds/?utm_source=feed#top"}
     assert check(startup(signal=sign))
@@ -301,6 +363,15 @@ def test_growing_team_with_a_date_is_like_any_other_sign(
     prospect = only_prospect(session)
     assert prospect.opportunity.posted_at is not None
     assert prospect.opportunity.posted_at.date() == TODAY - timedelta(days=30)
+
+
+@pytest.mark.parametrize("written", ["", "2026-12"])
+def test_growing_team_with_less_than_a_day_has_no_date(written: str) -> None:
+    item = growing(days_ago(20))
+    item["signal"]["date"] = written
+    checked = check(item)
+    assert checked.signal.date == TODAY - timedelta(days=20)
+    assert checked.item.posted_at is None
 
 
 def test_reading_date_of_a_growing_team_has_the_same_limit() -> None:
@@ -437,7 +508,62 @@ def test_main_contact_is_the_best_person_to_write_to(
     assert only_prospect(session).contact.full_name == "Sam Sample"
 
 
+def test_of_two_equals_the_one_with_an_address_is_the_main_contact(
+    onboarded: TestClient, session: Session
+) -> None:
+    people = [
+        person("Robin Sample", "CTO", is_decision_maker=True),
+        person("Sam Sample", "CTO", channels=[email("sam@acme.example.com", TEAM)]),
+    ]
+    import_startups(onboarded, startup(contacts=people))
+    prospect = only_prospect(session)
+    # The same person as in the suggestion and in the greeting for a shared address.
+    assert prospect.contact.full_name == "Sam Sample"
+    assert eligibility(onboarded, prospect.id)["greets"] == "Sam Sample"
+
+
+def test_two_startups_with_the_same_person(onboarded: TestClient, session: Session) -> None:
+    sam = person("Sam Sample", "Co-founder & CTO")
+    reports = import_startups(
+        onboarded, startup(contacts=[sam]), named("Beta Example", contacts=[sam])
+    )
+    assert [(r["outcome"], r["warnings"]) for r in reports] == [("imported", [])] * 2
+    acme, beta = rows(session, Prospect)
+    assert acme.contact_id != beta.contact_id
+    for prospect in (acme, beta):
+        assert prospect.contact.full_name == "Sam Sample"
+        assert prospect.contact.organization_id == prospect.organization_id
+
+
+def test_two_startups_with_the_same_address(onboarded: TestClient, session: Session) -> None:
+    beta = named("Beta Example", channels=[email("jobs@acme.example.com")])
+    reports = import_startups(onboarded, startup(), beta)
+    assert [report["outcome"] for report in reports] == ["imported", "imported"]
+    assert reports[0]["warnings"] == []
+    (warning,) = reports[1]["warnings"]
+    assert "already recorded for someone else; it was not linked again" in warning
+    # It stays with the first one, so the second cannot be written to by mistake.
+    first, second = rows(session, Prospect)
+    (channel,) = rows(session, ContactChannel)
+    assert channel.organization_id == first.organization_id
+    assert eligibility(onboarded, second.id)["channels"] == []
+    assert second.eligibility_status.value != "eligible"
+
+
 # --- denied hosts and policies --------------------------------------------------------------
+
+
+def test_profile_link_to_linkedin_is_not_stored(onboarded: TestClient, session: Session) -> None:
+    people = [
+        person("Sam Sample", "CTO", profile_url="https://www.linkedin.com/in/sam-sample"),
+        person("Robin Sample", "CEO", profile_url=f"{TEAM}/robin-sample"),
+    ]
+    (report,) = import_startups(onboarded, startup(contacts=people))
+    assert (report["outcome"], report["warnings"]) == ("imported", [])
+    assert [contact.profile_url for contact in rows(session, Contact)] == [
+        None,
+        f"{TEAM}/robin-sample",
+    ]
 
 
 def test_linkedin_contact_is_dropped_with_a_warning(
@@ -599,12 +725,88 @@ def test_a_newer_sign_on_a_known_page_has_its_own_excerpt(
         assert len(rows(session, Evidence)) == before
 
 
-def test_undated_sign_replaces_an_older_one(onboarded: TestClient, session: Session) -> None:
+def funding(days: int) -> dict[str, Any]:
+    return startup(signal={**SIGN, "date": days_ago(days)})
+
+
+def dated_team(days: int) -> dict[str, Any]:
+    evidence = [proof(CAREERS, "Our team is growing.")]
+    return startup(signal={**HIRING, "date": days_ago(days)}, evidence=evidence)
+
+
+@pytest.mark.parametrize(
+    ("stored", "days_later", "found", "is_replaced"),
+    [
+        # A page about a growing team without a date says less than a sign with one.
+        (funding(10), 0, growing(days_ago(2)), False),
+        (funding(10), 173, growing(days_ago(2)), False),  # 183 days old by now
+        (funding(10), 174, growing(days_ago(2)), True),  # and 184
+        (dated_team(10), 0, growing(days_ago(2)), False),
+        (growing(days_ago(2)), 0, funding(100), True),
+        (growing(days_ago(2)), 0, dated_team(100), True),
+        # Two without a date: the page that was read last.
+        (growing(days_ago(20)), 0, growing(days_ago(2)), True),
+        (growing(days_ago(2)), 0, growing(days_ago(20)), False),
+        # Two with a date.
+        (funding(10), 0, dated_team(3), True),
+        (funding(10), 0, dated_team(30), False),
+    ],
+)
+def test_which_sign_stays(
+    onboarded: TestClient,
+    session: Session,
+    stored: dict[str, Any],
+    days_later: int,
+    found: dict[str, Any],
+    is_replaced: bool,
+) -> None:
+    import_startups(onboarded, stored)
+    opportunity = only_prospect(session).opportunity
+    if days_later:
+        earlier = date.fromisoformat(opportunity.signal["date"]) - timedelta(days=days_later)
+        opportunity.signal = {**opportunity.signal, "date": earlier.isoformat()}
+        opportunity.posted_at -= timedelta(days=days_later)
+        session.commit()
+    before = (opportunity.signal, opportunity.title, opportunity.posted_at)
+
+    (report,) = import_startups(onboarded, found)
+    assert report["outcome"] == "duplicate"
+    opportunity = only_prospect(session).opportunity
+    if not is_replaced:
+        assert (opportunity.signal, opportunity.title, opportunity.posted_at) == before
+        return
+    sign, day = found["signal"], found["signal"].get("date")
+    assert (opportunity.signal["type"], opportunity.title) == (sign["type"], sign["title"])
+    # Without a date on the page nothing says when it was published.
+    posted = opportunity.posted_at
+    assert (posted.date().isoformat() if posted else None) == day
+
+
+def test_an_unreadable_sign_is_replaced(onboarded: TestClient, session: Session) -> None:
     import_startups(onboarded, startup())
+    only_prospect(session).opportunity.signal = {"type": "funding"}
+    session.commit()
     import_startups(onboarded, growing(days_ago(2)))
     opportunity = only_prospect(session).opportunity
-    assert opportunity.signal["type"] == "growing_team"
-    assert opportunity.posted_at is None  # the date of the funding is not that of the team
+    assert opportunity.signal["type"] == "growing_team" and opportunity.posted_at is None
+
+
+@pytest.mark.parametrize("is_deleted", [True, False])
+def test_known_startup_without_its_opportunity_gets_one(
+    onboarded: TestClient, session: Session, is_deleted: bool
+) -> None:
+    import_startups(onboarded, startup())
+    prospect = only_prospect(session)
+    opportunity, prospect.opportunity = prospect.opportunity, None
+    if is_deleted:
+        session.delete(opportunity)
+    session.commit()
+    (report,) = import_startups(onboarded, startup())
+    prospect = only_prospect(session)
+    assert (report["outcome"], report["prospect_id"]) == ("duplicate", prospect.id)
+    (opportunity,) = rows(session, Opportunity)
+    assert prospect.opportunity_id == opportunity.id
+    assert read_signal(opportunity) is not None and opportunity.posted_at is not None
 
 
 def test_other_page_of_the_same_website_is_the_same_startup(
@@ -619,6 +821,243 @@ def test_other_page_of_the_same_website_is_the_same_startup(
     # Also when both are in one result.
     again = import_startups(onboarded, startup(), german)
     assert [report["prospect_id"] for report in again] == [only_prospect(session).id] * 2
+
+
+# --- several startups on one website --------------------------------------------------------
+
+
+@pytest.mark.parametrize("in_one_result", [True, False])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (f"{HUB}/startups/alpha", f"{HUB}/startups/beta"),
+        (f"{HUB}/startups/alpha", f"{HUB}/de/startups/beta/"),
+        (f"{HUB}/show?id=1", f"{HUB}/show?id=2"),
+        (HUB, f"{HUB}/startups/beta"),
+        (f"{HUB}/en", f"{HUB}/startups/beta"),
+        (f"{HUB}/startups/alpha", HUB),
+        (f"{HUB}/startups/alpha", f"{HUB}/de"),
+    ],
+)
+def test_another_startup_on_the_same_host_is_refused(
+    onboarded: TestClient, session: Session, first: str, second: str, in_one_result: bool
+) -> None:
+    alpha, beta = at(first, "Alpha Works GmbH"), at(second, "Beta Foods GmbH")
+    if in_one_result:
+        reports = import_startups(onboarded, alpha, beta)
+    else:
+        reports = [*import_startups(onboarded, alpha), *import_startups(onboarded, beta)]
+    assert [(r["outcome"], r["reason"]) for r in reports] == [
+        ("imported", None),
+        ("rejected", OTHER_OWNER),
+    ]
+    # Nothing of the second one is stored, least of all with the first one.
+    prospect = only_prospect(session)
+    assert [o.name for o in rows(session, Organization)] == ["Alpha Works GmbH"]
+    assert [c.full_name for c in rows(session, Contact)] == ["Kim Alpha"]
+    assert [c.value for c in rows(session, ContactChannel)] == ["jobs@alpha.example.com"]
+    assert len(rows(session, Opportunity)) == 1
+    assert prospect.opportunity.description == "Works on alpha."
+    assert eligibility(onboarded, prospect.id)["greets"] == "Kim Alpha"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "names"),
+    [
+        # The same page is the same startup, whatever it is called there.
+        (f"{HUB}/startups/alpha", f"{HUB}/startups/alpha/", ("Alpha Works", "Umbrella")),
+        (f"{HUB}/startups/alpha", f"{HUB}/de/startups/alpha", ("Alpha Works", "Umbrella")),
+        (HUB, f"{HUB}/en-gb/", ("Alpha Works", "Umbrella")),
+        (f"{HUB}/de/index.html", HUB, ("Alpha Works", "Umbrella")),
+        (f"{HUB}/?lang=de", HUB, ("Alpha Works", "Umbrella")),
+        # And so is another page of theirs, when the names share a word.
+        (f"{HUB}/startups/alpha", f"{HUB}/company", ("Alpha Works", "ALPHA GmbH")),
+        (HUB, f"{HUB}/company", ("Alpha Wörks", "Älpha")),
+        (HUB, f"{HUB}/company", ("Digital Labs", "Digital Labs GmbH")),
+    ],
+)
+def test_the_same_startup_on_the_same_host(
+    onboarded: TestClient, session: Session, first: str, second: str, names: tuple[str, str]
+) -> None:
+    items = [at(first, names[0]), at(second, names[1], contacts=[], channels=[page(CAREERS)])]
+    reports = [import_startups(onboarded, item)[0] for item in items]
+    assert [report["outcome"] for report in reports] == ["imported", "duplicate"]
+    assert reports[1]["prospect_id"] == only_prospect(session).id
+    assert len(rows(session, Organization)) == len(rows(session, Opportunity)) == 1
+
+
+@pytest.mark.parametrize(
+    "names",
+    [("Alpha Labs", "Beta Labs"), ("The Alpha AI", "The Beta AI"), ("Alpha & Co", "B & Co")],
+)
+def test_words_of_many_names_do_not_make_one_startup(
+    onboarded: TestClient, session: Session, names: tuple[str, str]
+) -> None:
+    items = [at(f"{HUB}/startups/{i}", name) for i, name in enumerate(names)]
+    reports = import_startups(onboarded, *items)
+    assert [report["reason"] for report in reports] == [None, OTHER_OWNER]
+
+
+def test_refused_startup_is_not_listed_twice(onboarded: TestClient, session: Session) -> None:
+    beta = at(f"{HUB}/startups/beta", "Beta Foods")
+    reports = import_startups(onboarded, at(HUB, "Alpha Works"), beta, beta)
+    assert [report["reason"] for report in reports] == [None, OTHER_OWNER, OTHER_OWNER]
+
+
+@pytest.mark.parametrize("website", [HUB, None])
+def test_host_of_a_stored_client(
+    onboarded: TestClient, session: Session, website: str | None
+) -> None:
+    session.add(
+        Organization(
+            name="Example Incubator",
+            normalized_name="example incubator",
+            domain="incubator.example.org",
+            website_url=website,
+        )
+    )
+    session.commit()
+    (report,) = import_startups(onboarded, at(f"{HUB}/startups/beta", "Beta Foods"))
+    assert (report["outcome"], report["reason"]) == ("rejected", OTHER_OWNER)
+    assert rows(session, Prospect) == []
+
+
+def test_known_startup_whose_old_host_has_another_one_now(
+    onboarded: TestClient, session: Session
+) -> None:
+    alpha, beta = (at(f"{HUB}/startups/{n.lower()}", f"{n} Works") for n in ("Alpha", "Beta"))
+    beta["organization"]["name"] = "Beta Foods"
+    import_startups(onboarded, alpha)
+    organization = only_prospect(session).organization
+    organization.domain, organization.website_url = "alpha.example.com", "https://alpha.example.com"
+    session.commit()
+    assert import_startups(onboarded, beta)[0]["outcome"] == "imported"
+
+    # The page of the first one is still known, so nothing of it goes to the second one.
+    alpha["contacts"] = [person("Sam Sample", "CTO")]
+    (report,) = import_startups(onboarded, alpha)
+    first, second = rows(session, Prospect)
+    assert (report["outcome"], report["prospect_id"]) == ("duplicate", first.id)
+    names = {c.full_name: c.organization_id for c in rows(session, Contact)}
+    assert names["Sam Sample"] == first.organization_id != second.organization_id
+    assert second.contact.full_name == "Kim Beta"
+    assert first.organization.domain == "alpha.example.com"
+
+
+ENGLISH = "https://en.acme.example.com"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "domain"),
+    [
+        (SITE, ENGLISH, "acme.example.com"),
+        (SITE, "https://app.acme.example.com/login", "acme.example.com"),
+        (ENGLISH, SITE, "en.acme.example.com"),
+    ],
+)
+def test_a_subdomain_is_the_same_startup(
+    onboarded: TestClient, session: Session, first: str, second: str, domain: str
+) -> None:
+    again = at(second, "ACME Example", contacts=[person("Sam Sample", "CTO")])
+    again["organization"]["country"] = "FR"  # their French site
+    import_startups(onboarded, at(first, "Acme Example GmbH"))
+    (report,) = import_startups(onboarded, again)
+    prospect = only_prospect(session)
+    assert (report["outcome"], report["prospect_id"]) == ("duplicate", prospect.id)
+    (organization,) = rows(session, Organization)
+    assert (organization.domain, organization.website_url) == (domain, first)
+    assert {c.full_name for c in rows(session, Contact)} == {"Kim Acme", "Sam Sample"}
+
+
+def test_other_hosts_stay_apart(onboarded: TestClient, session: Session) -> None:
+    items = [
+        # The same name, but neither lies below the other.
+        at("https://a.github.io", "Acme Example"),
+        at("https://b.github.io", "Acme Example", channels=[page(CAREERS)]),
+        # A name of its own below a known host.
+        at("https://beta.a.github.io", "Beta Foods"),
+    ]
+    reports = import_startups(onboarded, *items)
+    assert [report["outcome"] for report in reports] == ["imported"] * 3
+    assert [o.domain for o in rows(session, Organization)] == [
+        "a.github.io",
+        "b.github.io",
+        "beta.a.github.io",
+    ]
+
+
+@pytest.mark.parametrize("domain", [None, "acme.example.com", "en.acme.example.com"])
+def test_a_research_group_is_never_the_startup(
+    onboarded: TestClient, session: Session, domain: str | None
+) -> None:
+    university = Organization(name="Example University", normalized_name="example university")
+    session.add(university)
+    session.flush()
+    group = Organization(
+        name="Acme Example",
+        normalized_name="acme example",
+        org_type=OrganizationType.RESEARCH_GROUP,
+        parent_id=university.id,
+        domain=domain,
+    )
+    session.add(group)
+    session.commit()
+    for outcome in ("imported", "duplicate"):
+        (report,) = import_startups(onboarded, startup())
+        assert report["outcome"] == outcome
+    session.refresh(group)
+    found = only_prospect(session).organization
+    assert found.id != group.id and found.parent_id is None
+    assert (group.domain, group.website_url) == (domain, None)
+    assert found.domain == (None if domain == "acme.example.com" else "acme.example.com")
+    assert {c.organization_id for c in rows(session, Contact)} == {found.id}
+
+
+# --- people found by another agent on a site that is not accepted ---------------------------
+
+
+def lead_with_people(*people: dict[str, Any]) -> dict[str, Any]:
+    return make_item(
+        kind="client", title="Acme needs an API", url=SITE, channels=[], contacts=list(people)
+    )
+
+
+def test_people_from_linkedin_are_not_written_to(onboarded: TestClient, session: Session) -> None:
+    profile = "https://www.linkedin.com/in/sam-sample"
+    sam = person("Sam Sample", "CTO", source_url=profile, channels=[email("sam@acme.example.com")])
+    kim = person("Kim Example", "Head of Engineering", source_url=profile, profile_url=profile)
+    import_into(onboarded, new_run(onboarded, "client_hunter"), lead_with_people(sam, kim))
+    (client,) = rows(session, Prospect)
+    before = eligibility(onboarded, client.id)
+
+    import_startups(onboarded, startup(contacts=[]))
+    _, found = rows(session, Prospect)
+    assert found.organization_id == client.organization_id
+    assert found.contact_id is None
+    listed = eligibility(onboarded, found.id)
+    assert (listed["people"], listed["greets"]) == ([], None)
+    assert [channel["value"] for channel in listed["channels"]] == ["jobs@acme.example.com"]
+
+    import_startups(onboarded, startup())  # with Robin Sample, the CEO, from their team page
+    assert rows(session, Prospect)[1].contact.full_name == "Robin Sample"
+    listed = eligibility(onboarded, found.id)
+    assert [entry["name"] for entry in listed["people"]] == ["Robin Sample"]
+    assert listed["greets"] == "Robin Sample"
+
+    # Their own page names the CTO too: now everything about the person counts.
+    import_startups(onboarded, startup(contacts=[person("Sam Sample", "CTO")]))
+    assert rows(session, Prospect)[1].contact.full_name == "Sam Sample"
+    listed = eligibility(onboarded, found.id)
+    assert listed["greets"] == "Sam Sample"
+    assert listed["channels"][0]["value"] == "sam@acme.example.com"
+
+    # The client lead keeps everybody.
+    after = eligibility(onboarded, client.id)
+    known = {channel["value"] for channel in before["channels"]}
+    assert known == {"sam@acme.example.com"}
+    assert known < {channel["value"] for channel in after["channels"]}
+    assert [entry["name"] for entry in before["people"]] == ["Kim Example"]
+    assert {entry["name"] for entry in after["people"]} == {"Kim Example", "Robin Sample"}
 
 
 def test_startup_whose_website_the_user_changed_is_still_known(

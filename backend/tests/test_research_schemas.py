@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -202,6 +202,27 @@ def test_a_startup_has_a_growth_sign_and_a_policy() -> None:
     assert item.application_policy_quote == "Please apply only through our careers page."
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2026-12-01", date(2026, 12, 1)),
+        (" 2026-12-01 ", date(2026, 12, 1)),
+        # A time counts as the date that is written there, whatever the zone.
+        ("2026-12-01T10:00:00Z", date(2026, 12, 1)),
+        ("2026-12-01T23:30:00-05:00", date(2026, 12, 1)),
+        ("2026-12-01 10:00", date(2026, 12, 1)),
+        # Less than a day is no date. The import then says what that means.
+        ("", None),
+        ("  ", None),
+        ("2026-12", None),
+        ("2026", None),
+    ],
+)
+def test_date_of_a_sign(text: str, expected: date | None) -> None:
+    item = ResultItem.model_validate(startup_item() | {"signal": {**SIGNAL, "date": text}})
+    assert item.signal is not None and item.signal.date == expected
+
+
 def test_a_professor_has_a_group_and_work_from_a_year() -> None:
     work = {"type": "publication", "title": "Query planning", "url": SIGNAL["url"], "year": 2026}
     group = {"name": " Data Systems  Group", "url": "https://cs.example.org/data-systems"}
@@ -229,6 +250,9 @@ def test_all_of_it_is_optional() -> None:
         ({"signal": {**SIGNAL, "title": "x" * 301}}, "signal.title"),
         ({"signal": {**SIGNAL, "url": "http://localhost/news"}}, "signal.url"),
         ({"signal": {**SIGNAL, "date": "last week"}}, "signal.date"),
+        ({"signal": {**SIGNAL, "date": "2026-02-30"}}, "signal.date"),
+        ({"signal": {**SIGNAL, "date": "2026-02-30T10:00:00Z"}}, "signal.date"),
+        ({"signal": {**SIGNAL, "date": "2026-12-01 to 2026-12-03"}}, "signal.date"),
         ({"signal": {**SIGNAL, "year": 1899}}, "signal.year"),
         ({"signal": {**SIGNAL, "year": 20261}}, "signal.year"),
         ({"group": {"name": "Data Systems Group"}}, "group.url"),

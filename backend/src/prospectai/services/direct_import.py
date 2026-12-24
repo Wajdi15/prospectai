@@ -16,18 +16,34 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
 from prospectai.db.enums import ApplicationPolicy, ProspectKind, SignalType
-from prospectai.schemas.direct import DirectSignal
+from prospectai.db.models import Opportunity, Organization
+from prospectai.schemas.direct import DirectSignal, is_undated, read_signal
 from prospectai.schemas.research import (
     GROWTH_SIGNS,
     ResultChannel,
     ResultEvidence,
     ResultItem,
+    ResultOrganization,
 )
-from prospectai.services.normalize import domain_of, normalize_url
-from prospectai.services.sources.websites import is_denied_host, same_site
+from prospectai.services.normalize import (
+    LEGAL_SUFFIXES,
+    domain_of,
+    normalize_name,
+    normalize_url,
+)
+from prospectai.services.page_address import is_same_page
+from prospectai.services.sources.websites import SHARED_HOSTS, is_denied_host, same_site
 
 MAX_SIGN_AGE_DAYS = 183
 NOT_IN_EVIDENCE = "The page of the growth sign is not in the evidence."
+OTHER_OWNER = "The website is already stored for another organization."
+# Words of many names. That two names share one of these says nothing.
+FILLER_WORDS = LEGAL_SUFFIXES | {
+    "a", "the", "and", "of", "for", "der", "die", "das", "und", "le", "la", "de", "et",
+    "ai", "ki", "io", "app", "apps", "data", "digital", "software", "solutions", "systems",
+    "tech", "technologies", "technology", "group", "gruppe", "hub", "lab", "labs", "startup",
+    "studio", "studios", "ug",
+}  # fmt: skip
 # Policies that stop the user from writing, so they must be proven.
 RESTRICTIONS = frozenset({ApplicationPolicy.PAGE_ONLY, ApplicationPolicy.NO_UNSOLICITED})
 PAGE_CHANNELS = frozenset({"application_url", "contact_form"})
@@ -138,7 +154,10 @@ def allowed_item(item: ResultItem) -> tuple[ResultItem, list[str]]:
             warnings.append(_left_out(person.full_name, denied))
             continue
         channels = _allowed_channels(person.channels, warnings)
-        contacts.append(person.model_copy(update={"channels": channels}))
+        profile = person.profile_url
+        if profile and denied_host(profile):
+            profile = None  # no warning: the page that names the person is kept
+        contacts.append(person.model_copy(update={"channels": channels, "profile_url": profile}))
     channels = _allowed_channels(item.channels, warnings)
     policy, quote = _policy(item, warnings)
     page = item.application_policy_url if quote else None
@@ -173,7 +192,40 @@ def is_newer(signal: DirectSignal, stored: DirectSignal | None) -> bool:
     return (signal.known_year or 0) > (stored.known_year or 0)
 
 
+def replaces_stored(checked: CheckedItem, opportunity: Opportunity, today: date) -> bool:
+    """Whether the sign or work that was found takes the place of the stored one.
+
+    A sign with a date says more than a page about a growing team without one, which can be read
+    again any day. So the latter only follows a sign that is too old by now.
+    """
+    signal, stored = checked.signal, read_signal(opportunity)
+    if stored is None:
+        return True
+    undated = is_undated(signal, checked.item.posted_at)
+    if undated == is_undated(stored, opportunity.posted_at):
+        return is_newer(signal, stored)
+    return not undated or stored.date is None or is_too_old(stored.date, today)
+
+
+def is_same_organization(found: ResultOrganization, stored: Organization) -> bool:
+    """Whether the stored organization with the same host is the one that was found.
+
+    A host can have a page for every startup, such as that of an incubator. So another page
+    there is only theirs when the names share a word.
+    """
+    own_page = stored.website_url if domain_of(stored.website_url or "") == stored.domain else None
+    if is_same_page(found.website or "", own_page or f"https://{stored.domain}/"):
+        return True
+    one, other = (normalize_name(row.name, strip_legal_suffix=True) for row in (found, stored))
+    shared = set(one.split()) & set(other.split())
+    return one == other or bool(shared - FILLER_WORDS)
+
+
 # --- startups -------------------------------------------------------------------------------
+
+
+def is_too_old(day: date, today: date) -> bool:
+    return (today - day).days > MAX_SIGN_AGE_DAYS
 
 
 def _growth_sign(item: ResultItem, today: date) -> DirectSignal:
@@ -189,7 +241,7 @@ def _growth_sign(item: ResultItem, today: date) -> DirectSignal:
             raise DirectItemError(NOT_IN_EVIDENCE)
         # Claude's clock may be ahead, but nobody has read the page after today.
         day = min(read_at.date(), today)
-    if (today - day).days > MAX_SIGN_AGE_DAYS:
+    if is_too_old(day, today):
         raise DirectItemError("The growth sign is older than 6 months.")
     if day > today:
         raise DirectItemError("The growth sign is dated in the future.")
@@ -202,7 +254,7 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
     """Raises DirectItemError with the first reason that applies. `today` is the UTC date."""
     signal = _growth_sign(item, today)
     website = item.organization.website
-    if website is None or denied_host(website):
+    if website is None or denied_host(website) or domain_of(website) in SHARED_HOSTS:
         raise DirectItemError("No website is given.")
     allowed, warnings = allowed_item(item)
     if not can_be_reached(allowed):

@@ -572,6 +572,20 @@ def test_listed_person_is_not_in_the_task(
     assert paste(onboarded, run, answer).status_code == 200
 
 
+def test_listed_person_known_from_linkedin_only_is_not_in_the_task(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    # The person is not shown for a startup, but the name must still not reach Claude.
+    prospect = make_startup(session, description="Kim Example leads the platform team.")
+    organization = prospect.organization
+    add_person(session, organization, "Kim Example", "CTO", "https://www.linkedin.com/in/kim")
+    session.commit()
+    do_not_contact(onboarded, session, "Kim Example")
+    assert "Kim Example" not in str(eligibility(onboarded, prospect.id))
+    text = shown(app_paths, start_run(onboarded, prospect, JOBS))
+    assert "Kim" not in text and "leads the platform team" in text
+
+
 def test_profile_that_names_a_listed_person(
     onboarded: TestClient, session: Session, app_paths: AppPaths
 ) -> None:

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import chain, zip_longest
-from urllib.parse import parse_qsl, unquote, urldefrag, urlencode, urlsplit
+from urllib.parse import urldefrag, urlsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -31,8 +31,14 @@ from prospectai.schemas.direct import read_request, read_signal
 from prospectai.services.direct import organization_label, own_evidence
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.html_extract import Page
-from prospectai.services.http_client import ALLOWED_PORTS, SafeHttpClient
-from prospectai.services.normalize import normalize_name, normalize_url, sha256_text
+from prospectai.services.http_client import SafeHttpClient
+from prospectai.services.normalize import normalize_name, sha256_text
+from prospectai.services.page_address import (
+    PAGE_FILE,
+    PageAddress,
+    is_language_directory,
+    page_address,
+)
 from prospectai.services.resume.postings import PostingError
 from prospectai.services.resume.requirements import detect_language
 from prospectai.services.robots import RobotsCache
@@ -47,9 +53,7 @@ MAX_TRIES = 6
 # The user waits for the result, and one slow page can already take half a minute.
 MAX_SECONDS = 60.0
 MAX_LINKS = 2_000
-MAX_URL_CHARS = 2_048
 MAX_LINK_TEXT = 80
-MAX_DECODING = 4
 
 # Matched against names in the form of `normalize_name`: lower case, no accents, no punctuation.
 # One pattern per kind of page, the most telling kind first.
@@ -104,21 +108,6 @@ _FILES = re.compile(
     r"exe|msi|dmg|pkg|apk)$",
     re.IGNORECASE,
 )
-# Only known extensions: the last part of "/people/sam.sample" is a name.
-_PAGE_EXTENSION = r"\.(?:[xs]?html?|php\d?|phtml|aspx?|jspx?|jsf|cfm|cgi|pl|do)"
-_PAGE_FILE = re.compile(rf"{_PAGE_EXTENSION}$", re.IGNORECASE)
-_INDEX_FILE = re.compile(
-    rf"(?:index|default|home)(?:[._-][a-z]{{2}})?{_PAGE_EXTENSION}", re.IGNORECASE
-)
-
-_LANGUAGE_PARAMETERS = ("lang", "language", "hl", "locale")
-_LANGUAGE_VALUE = re.compile(r"[\w-]{0,12}")
-# Not any two letters: "/db/" or "/ml/" may well be a group. "cs" is Czech.
-_LANGUAGE_DIRECTORY = re.compile(
-    r"(?:ar|bg|ca|cs|cy|da|de|el|en|es|et|eu|fa|fi|fr|ga|gl|he|hi|hr|hu|id|is|it|ja|ko|lb|lt|lv|mk|mt|"
-    r"nb|nl|nn|no|pl|pt|ro|ru|sk|sl|sq|sr|sv|th|tr|uk|vi|zh)(?:[_-][a-z]{2,4})?",
-    re.IGNORECASE,
-)
 # Fragments every page may have. Any other one points at a part of the page.
 _PLAIN_FRAGMENTS = ("", "top", "content", "main")
 
@@ -126,59 +115,9 @@ _PLAIN_FRAGMENTS = ("", "top", "content", "main")
 # --- which pages belong to whom -------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _Address:
-    """What decides which page a URL is, however it is written."""
-
-    host: str  # without "www."
-    segments: tuple[str, ...]  # without an index file, which is the page of its directory
-    query: str  # without parameters that only choose a language
-
-
-def _is_language(name: str, value: str) -> bool:
-    # "L" is what TYPO3 calls it; "l" is often a letter of the alphabet to list people by.
-    known = name == "L" or name.lower() in _LANGUAGE_PARAMETERS
-    return known and _LANGUAGE_VALUE.fullmatch(value) is not None
-
-
-def _address(url: str) -> _Address | None:
-    """None for anything that is not a plain web address.
-
-    Servers and proxies disagree about "..", encoded or not, so a path that still has it is
-    refused instead of resolved. Relative links were already resolved when the page was parsed.
-    """
-    if len(url) > MAX_URL_CHARS:
-        return None
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").rstrip(".").removeprefix("www.")
-        port = parts.port
-        parameters = parse_qsl(urlsplit(normalize_url(url)).query, keep_blank_values=True)
-    except ValueError:
-        return None
-    if parts.scheme not in ALLOWED_PORTS or not host or "@" in parts.netloc:
-        return None
-    if port not in (None, ALLOWED_PORTS[parts.scheme]):
-        return None
-    query = urlencode(
-        [(name, value) for name, value in parameters if not _is_language(name, value)]
-    )
-    path = parts.path
-    for _ in range(MAX_DECODING):
-        path = unquote(path)
-    if unquote(path) != path:
-        return None
-    segments = [part for part in re.split(r"[/\\]+", path) if part.strip() not in ("", ".")]
-    if any(part.strip().startswith("..") for part in segments):
-        return None
-    if segments and _INDEX_FILE.fullmatch(segments[-1]):
-        segments.pop()
-    return _Address(host, tuple(segments), query)
-
-
 def _names(part: tuple[str, ...], text: str) -> list[str]:
     """The path segments and the link text, in the form the patterns are written for."""
-    return [*(normalize_name(_PAGE_FILE.sub("", name)) for name in part), normalize_name(text)]
+    return [*(normalize_name(PAGE_FILE.sub("", name)) for name in part), normalize_name(text)]
 
 
 @dataclass(frozen=True)
@@ -188,7 +127,7 @@ class _Site:
     domain: str
     kinds = _STARTUP_KINDS
 
-    def part(self, address: _Address) -> tuple[str, ...] | None:
+    def part(self, address: PageAddress) -> tuple[str, ...] | None:
         """What tells the page apart from the others here; None when it lies outside."""
         if not same_site(address.host, self.domain):
             return None
@@ -210,7 +149,7 @@ class _Site:
 class _GroupArea:
     """A group page and what lies in its directory on the same host."""
 
-    page: _Address
+    page: PageAddress
     directory: tuple[str, ...] | None  # None: nothing but the page itself
     kinds = _GROUP_KINDS
 
@@ -218,7 +157,7 @@ class _GroupArea:
     def domain(self) -> str:
         return self.page.host
 
-    def part(self, address: _Address) -> tuple[str, ...] | None:
+    def part(self, address: PageAddress) -> tuple[str, ...] | None:
         """As for a site."""
         if address == self.page:
             return ()
@@ -237,13 +176,13 @@ _Scope = _Site | _GroupArea
 
 def _is_shared_host(host: str, university: Organization | None) -> bool:
     """Whether this is the university's main host. Without a known host nobody can tell."""
-    website = _address(university.website_url or "") if university else None
+    website = page_address(university.website_url or "") if university else None
     known = [university.domain if university else None, website.host if website else None]
     # The university may be stored with a subdomain, so a host above it is the main one too.
     return not any(known) or any(same_site(name, host) for name in known if name)
 
 
-def _group_area(url: str, page: _Address, university: Organization | None) -> _GroupArea:
+def _group_area(url: str, page: PageAddress, university: Organization | None) -> _GroupArea:
     # "/people?id=12", "/index.php?id=12" and "/#sam-sample" are one person among many, and
     # nothing in the path tells which other pages are theirs.
     if page.query or urlsplit(url).fragment.lower() not in _PLAIN_FRAGMENTS:
@@ -253,8 +192,8 @@ def _group_area(url: str, page: _Address, university: Organization | None) -> _G
     # A page such as "/people/sam-sample.html" lies among those of colleagues, so only
     # "/people/sam-sample/" is its own.
     *above, name = page.segments
-    directory = (*above, _PAGE_FILE.sub("", name))
-    is_language = not above and _LANGUAGE_DIRECTORY.fullmatch(directory[0])
+    directory = (*above, PAGE_FILE.sub("", name))
+    is_language = not above and is_language_directory(directory[0])
     if is_language and _is_shared_host(page.host, university):
         return _GroupArea(page, None)
     return _GroupArea(page, directory)
@@ -267,9 +206,9 @@ def _candidates(page: Page, scope: _Scope) -> list[str]:
     """Links worth reading: the best one of every kind first, then the second best."""
     patterns = [re.compile(rf"\b(?:{kind})\b") for kind in scope.kinds]
     found: list[list[tuple[int, int, str]]] = [[] for _ in patterns]
-    listed: set[_Address] = set()
+    listed: set[PageAddress] = set()
     for link in page.links[:MAX_LINKS]:
-        address = _address(link.url)
+        address = page_address(link.url)
         part = scope.part(address) if address else None
         if address is None or part is None or address in listed:
             continue
@@ -294,20 +233,20 @@ class _Collector:
 
     reader: WebsiteReader
     clock: Callable[[], float]
-    pages: dict[_Address, tuple[str, str]] = field(default_factory=dict)
-    seen: set[_Address] = field(default_factory=set)
+    pages: dict[PageAddress, tuple[str, str]] = field(default_factory=dict)
+    seen: set[PageAddress] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.deadline = self.clock() + MAX_SECONDS
 
-    def read(self, url: str, domain: str, accepts: Callable[[_Address], bool]) -> Page | None:
+    def read(self, url: str, domain: str, accepts: Callable[[PageAddress], bool]) -> Page | None:
         """The page, or None when it cannot be read or a redirect ended somewhere else."""
-        address = _address(url)
+        address = page_address(url)
         if address is None or self.clock() >= self.deadline:
             return None
         self.seen.add(address)
         read = self.reader.read(url, domain=domain, visits=[])
-        final = _address(read.page.url) if read else None
+        final = page_address(read.page.url) if read else None
         if read is None or final is None or not accepts(final):
             return None
         self.seen.add(final)
@@ -324,14 +263,14 @@ def _read_pages(
 ) -> list[tuple[str, str]]:
     """Address and text of each page. The profile comes before the links, so that three pages
     about the group cannot push the professor out of the copy."""
-    home = _address(start)
+    home = page_address(start)
 
-    def accepts(address: _Address) -> bool:
+    def accepts(address: PageAddress) -> bool:
         part = scope.part(address)
         return address == home or (part is not None and not scope.skips(part))
 
     first = collector.read(start, scope.domain, accepts)
-    own = _address(profile) if profile else None
+    own = page_address(profile) if profile else None
     if profile and own is not None and own not in collector.seen:
         collector.read(profile, own.host, lambda address: address == own)
     tries = 0
@@ -339,7 +278,7 @@ def _read_pages(
         if len(collector.pages) >= MAX_PAGES or tries >= MAX_TRIES:
             break
         # Seen meanwhile, when a redirect of another link led there.
-        if _address(url) not in collector.seen:
+        if page_address(url) not in collector.seen:
             tries += 1
             collector.read(url, scope.domain, accepts)
     return list(collector.pages.values())
@@ -350,7 +289,7 @@ def _start_url(
 ) -> str | None:
     """The organization's page, or the one stored with the opportunity if that is unusable."""
     for url in (organization.website_url, opportunity.url):
-        address = _address(url) if url else None
+        address = page_address(url) if url else None
         if address is None:
             continue
         # A group has no domain of its own.
@@ -368,7 +307,7 @@ def _organization_pages(
     organization: Organization,
     start: str,
 ) -> list[tuple[str, str]]:
-    address = _address(start)
+    address = page_address(start)
     if address is None:
         return []
     if prospect.kind == ProspectKind.PROFESSOR:

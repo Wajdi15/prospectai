@@ -45,6 +45,7 @@ from prospectai.schemas.research_api import (
     ScoreOut,
     SummaryOut,
 )
+from prospectai.services.direct import unnamed
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.evidence_queries import like_pattern
 
@@ -252,10 +253,11 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         _evidence_for(session, Evidence.opportunity_id, opportunity.id) if opportunity else []
     )
     contacts = []
+    hidden = unnamed(session, prospect)
     if organization is not None:
         for contact in session.scalars(
             sa.select(Contact)
-            .where(Contact.organization_id == organization.id)
+            .where(Contact.organization_id == organization.id, Contact.id.not_in(hidden))
             .order_by(Contact.is_decision_maker.desc(), Contact.id)
         ):
             contacts.append(

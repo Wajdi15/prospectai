@@ -98,7 +98,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
             PersonOut(
                 name=person.full_name,
                 role=person.role_title,
-                source_url=direct.person_source(session, person),
+                source_url=direct.person_source(session, prospect.kind, person),
                 rank=ranks[person.id],
                 rank_label=rank_label(prospect.kind, ranks[person.id]),
                 do_not_contact=person.id in result.do_not_contact,
