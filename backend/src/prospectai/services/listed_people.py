@@ -2,8 +2,9 @@
 
 An entry on a person, on an address of theirs, or on the research group they lead is an entry on
 that person. At one company or university it counts for everybody there who can be the same person
-(services/identity.py): a later result may call Sam Sample "Dr. Sam Sample" or "Samuel Sample".
+(services/identity.py): a later result may call Sam Sample "Dr. Sam Sample" or "S. Sample, CFA".
 When in doubt somebody counts as listed, because a message to the wrong person cannot be undone.
+So a relative or a namesake there can be blocked as well, until the entry is removed.
 """
 
 from __future__ import annotations
@@ -25,12 +26,7 @@ from prospectai.db.models import (
 from prospectai.services.contact_store import users_by_channel
 from prospectai.services.direct import group_leaders, own_domain, with_university
 from prospectai.services.direct_text import ListedNames
-from prospectai.services.identity import (
-    Names,
-    can_be_address_of,
-    compare_names,
-    name_in_address,
-)
+from prospectai.services.identity import can_be_address_of, can_be_listed_as, name_in_address
 from prospectai.services.normalize import domain_of, normalize_name
 from prospectai.services.sources.websites import same_site
 from prospectai.services.suppression import SuppressionIndex
@@ -166,7 +162,7 @@ class ListedPeople:
                 continue
             name = person.full_name
             entry = next(
-                (e for p, e in listed if compare_names(p.full_name, name) != Names.DIFFERENT), None
+                (e for p, e in listed if can_be_listed_as(p.full_name, name)), None
             ) or next((e for value, e in addresses if can_be_address_of(value, name)), None)
             if entry is not None:
                 entries[person.id] = entry

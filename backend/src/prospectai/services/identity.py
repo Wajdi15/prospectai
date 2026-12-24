@@ -7,10 +7,12 @@ and the result is refused with a reason the user can read.
 `identify` is the only place that decides about professors. It compares the names, and `Clues` say
 what else the two have in common. `compare_addresses` finds out what their addresses say.
 
-The do-not-contact list needs the opposite: whoever can be a listed person counts as listed. For
-that `compare_names` is enough, and `can_be_address_of` does the same for an address.
+The do-not-contact list needs the opposite: whoever can be a listed person counts as listed.
+`can_be_listed_as` decides that with one broad rule, in which a word that nobody knows never tells
+two people apart. `can_be_address_of` does the same for an address.
 
-Everything here is pure, with one row for each rule in tests/test_identity.py.
+Everything here is pure, with one row for each rule in tests/test_identity.py and
+tests/test_listed_names.py.
 
 Names are folded here in a way of its own: "Müller" is "Mueller" and also "Muller". The keys of
 `normalize_name` are stored and used by every agent, so they do not follow these rules.
@@ -24,6 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache
+from itertools import pairwise
 
 from prospectai.services.contact_order import OFFICE_WORDS, is_office_address
 
@@ -433,6 +436,242 @@ def compare_names(name: str, other: str) -> Names:
 def can_be_one_name(name: str, other: str) -> bool:
     """Whether both can be the full name of one person, as it is or with initials."""
     return compare_names(name, other) in (Names.EQUAL, Names.POSSIBLE)
+
+
+# --- the do-not-contact list ----------------------------------------------------------------
+
+# Says nothing about who somebody is, on the list only: `identify` keeps to the words above.
+_SAYS_NOTHING = (
+    TITLES
+    | (DEGREES - {"meng"})  # also a last name
+    | {
+        "miss", "missus", "madam", "madame", "monsieur", "mlle", "mademoiselle", "messrs", "senor",
+        "senora", "senorita", "signor", "signora", "sig", "dhr", "mevr", "mevrouw", "rev",
+        "reverend", "hon", "univ", "di", "mag", "lic", "kfm", "kffr", "kaufmann", "wirtsch",
+        "betriebsw", "volksw", "inform", "oec", "oek", "psych", "soz", "geogr", "geol", "biol",
+        "phys", "chem", "math", "stat", "jur", "techn", "dott", "dottssa", "dottoressa", "eng",
+        "engr", "mgr", "bc", "mudr", "judr", "rndr", "csc", "docteur", "maitre",
+        "cfa", "cpa", "pmp", "acca", "fca", "aca", "frm", "emba", "llb", "edd", "psyd", "dba",
+        "jd", "bba", "bcom", "mcom", "mfa", "mpa", "mph", "mps", "msw", "rn", "pe",
+        "ceo", "cto", "cfo", "coo", "cio", "cmo", "cpo", "cso", "cro", "ciso", "chro", "svp",
+        "evp", "vp", "avp", "founder", "cofounder", "gruender", "grunder", "gruenderin",
+        "grunderin",
+    }
+)  # fmt: skip
+# "Robin Sample, M.S." has no other first names, but "Sample, M.S." has.
+_DOTTED_BEHIND = frozenset({"ma", "ba", "ms", "bs", "bsc", "msc", "md", "jd", "sj", "mm", "mps"})
+_ENDS_A_PART = re.compile(
+    r"[,;|/\u2022\u00b7&+()\[\]{}\"\u201c\u201d\u201e\u00ab\u00bb]|\s[-\u2013\u2014]+\s"
+)
+_IN_ONE_WORD = _PARTICLES | {"o", "d", "l"}  # "O Brien" is "O'Brien"
+_TITLES_AND_FIRST_NAMES = frozenset({"mag", "di"})
+_LONGEST_ACRONYM = 4  # "SAMPLE Sam" has a last name in capitals, and "CTO Sam Sample" a function
+_JOINED_WORDS = 3  # "van der Berg" is "Vanderberg"
+
+
+@dataclass(frozen=True)
+class _Listed:
+    """A word of a name, for the list."""
+
+    word: _Word
+    token: int  # "Hans-Peter" is one token with two words
+    tells: bool  # False for a title, a degree, a "von", and everything that looks like one
+    can_be_last: bool = False
+    can_be_first: bool = False  # it tells something, or it is "Mag" and not "Mag."
+
+
+def _is_initial(word: str) -> bool:
+    """One letter, but not a whole name in a script without capital letters."""
+    return len(word) == 1 and word.upper() != word.lower()
+
+
+def _for_the_list(word: _Word) -> _Word:
+    """Without the "e" of a written umlaut as well: "Mueller", "Müller" and "Muller" are one."""
+    shorter = {_WRITTEN_UMLAUT_IN_LAST.sub(r"\1", form).replace("aa", "a") for form in word.spelled}
+    is_whole = not any(map(_is_initial, word.spelled)) and max(map(len, word.spelled)) == 1
+    return _Word(word.spelled | shorter, short=word.short and not is_whole)
+
+
+def _silent_words(tokens: Sequence[str]) -> set[int]:
+    """The places of the titles and degrees in a part of a name, and of what belongs to them."""
+    silent: set[int] = set()
+    after_title = False
+    for place, token in enumerate(tokens):
+        words = _plain_words(token)
+        is_glued = any(f"{title}." in token.casefold() for title in words if title in TITLES)
+        is_title = _SAYS_NOTHING.issuperset(words) or _is_title(token) or _is_degree(token)
+        is_title = is_title or "".join(words) in _SAYS_NOTHING or (is_glued and "-" in token)
+        if not is_title and after_title:
+            is_title = len(words[0]) > 1 and token.endswith(".")  # "Dipl. Forstw."
+            for count in (1, 2):
+                if _plain_words(" ".join(tokens[place : place + count])) in HONORARY:
+                    silent.update(range(place, place + count))
+                    is_title = True
+        if is_title:
+            silent.add(place)
+            before = place - 1 if not TITLES.isdisjoint(words) else -1  # "Sample, Jun PhD"
+            while before >= 0 and BEFORE_A_TITLE.issuperset(_plain_words(tokens[before])):
+                silent.add(before)
+                before -= 1
+        after_title = place in silent
+    return silent
+
+
+def _last_names(
+    tokens: Sequence[str], silent: set[int], *, is_mixed: bool
+) -> tuple[int | None, set[int]]:
+    """Where the last name should be, and every place where it can be.
+
+    A name can be turned, and more can stand behind it.
+    """
+    names = [
+        place
+        for place, token in enumerate(tokens)
+        if place not in silent and not all(map(_is_initial, _plain_words(token)))
+    ]
+    end = len(tokens) - 1
+    is_title = end in silent and TITLES.issuperset(_plain_words(tokens[end]))
+    if (
+        is_title
+        and len(names) < 2
+        and len(silent) < len(tokens)
+        and tokens[end].isalpha()
+        and not tokens[end].islower()
+    ):
+        return end, {end}  # "Kim Ing"
+    found: set[int] = set()
+    last = None
+    while names and last is None:
+        *others, place = names
+        token = tokens[place]
+        if "".join(_plain_words(token)) in SURNAMES_TOO and others:
+            found.add(place)  # "Sam Sample Junior" and "Kim Senior"
+        elif _generation(token) is not None and others:
+            silent.add(place)
+        elif not (is_mixed and len(others) > 1 and (token.isupper() or token.islower())):
+            last = place  # everything else was behind the name, as in "Sam Sample ETH"
+            break
+        names = others
+    capitals = [place for place in names if is_mixed and tokens[place].isupper()]
+    found.update(p for p in capitals if len(tokens[p]) > _LONGEST_ACRONYM or len(names) <= 2)
+    return last, found if last is None else found | {last}
+
+
+@lru_cache(maxsize=4096)
+def _parse_for_list(name: str) -> tuple[_Listed, ...]:
+    text = "".join(char for char in name if unicodedata.category(char) != "Cf")
+    text = _APOSTROPHES.sub("", " ".join(text.split()))
+    is_mixed = not (text.isupper() or text.islower())
+    text = text if is_mixed else text.title()
+    for pattern, replacement in _PHRASES:
+        text = pattern.sub(replacement, text)
+    parts = [part.split() for part in _ENDS_A_PART.split(text)]
+    parts = [[t for t in part if _PIECES.search(t)] for part in parts]
+    silent = [_silent_words(part) for part in parts]
+    # The last name stands in the first part that has a name: "Sample, Sam".
+    names = [
+        [t for i, t in enumerate(part) if i not in quiet]
+        for part, quiet in zip(parts, silent, strict=True)
+    ]
+    with_names = [index for index, tokens in enumerate(names) if tokens]
+    first = next(
+        (i for i in with_names if not (is_mixed and all(map(_looks_like_a_remark, names[i])))),
+        with_names[0] if with_names else None,  # not the "(FH)" of "Dipl.-Ing. (FH) Sam Sample"
+    )
+    if first is None:
+        return ()
+    main, last = _last_names(parts[first], silent[first], is_mixed=is_mixed)
+    is_complete = len(names[first]) > 1
+    found: list[_Listed] = []
+    number = 0
+    for index, tokens in enumerate(parts):
+        for place, token in enumerate(tokens):
+            number += 1
+            can_be_last = index == first and place in last
+            joined = "".join(_plain_words(token))
+            is_behind = index > first or place == len(tokens) - 1
+            says_nothing = (
+                place in silent[index]
+                or joined in SURNAMES_TOO
+                or (is_complete and is_behind and "." in token and joined in _DOTTED_BEHIND)
+                or (is_mixed and (index, place) != (first, main) and _looks_like_a_remark(token))
+            )
+            for word in map(_for_the_list, _words_of(token)):
+                is_particle = not can_be_last and not _PARTICLES.isdisjoint(word.spelled)
+                tells = not says_nothing and not is_particle
+                can_be_first = tells or (
+                    token.istitle() and token.isalpha() and joined in _TITLES_AND_FIRST_NAMES
+                )
+                found.append(_Listed(word, number, tells, can_be_last, can_be_first))
+    return tuple(found)
+
+
+def _looks_like_a_remark(token: str) -> bool:
+    """ "founder" or "CTO" in a name that is not written like this as a whole."""
+    is_acronym = token.isupper() and token.isalpha() and len(token) <= _LONGEST_ACRONYM
+    return len(token) > 1 and (token.islower() or is_acronym)
+
+
+def _fits_on_the_list(one: _Word, two: _Word) -> bool:
+    return one.fits(two) or _is_short_form(one, two)
+
+
+def _joined(words: Sequence[_Listed]) -> _Word:
+    spelled = {""}
+    for word in words:
+        spelled = {start + form for start in spelled for form in word.word.spelled}
+    return _Word(frozenset(spelled))
+
+
+def _without(name: Sequence[_Listed], places: range) -> list[_Listed]:
+    """What is left of a name that can be a first name."""
+    tokens = {name[place].token for place in places}
+    return [word for word in name if word.can_be_first and word.token not in tokens]
+
+
+def _have_a_common_first_name(one: Sequence[_Listed], two: Sequence[_Listed]) -> bool:
+    """Whether any word of one fits any word of the other. Without a word nothing speaks for two."""
+    if not any(word.tells for word in one) or not any(word.tells for word in two):
+        return True
+
+    def forms(words: Sequence[_Listed]) -> list[_Word]:
+        # "Xiao Ming" is "Xiaoming".
+        pairs = [_joined(pair) for pair in pairwise(words)]
+        return [*(word.word for word in words), *pairs]
+
+    return any(_fits_on_the_list(a, b) for a in forms(one) for b in forms(two))
+
+
+def _shares_last_name(one: Sequence[_Listed], two: Sequence[_Listed]) -> bool:
+    """Whether the last name of the first is anywhere in the second, and the rest fits."""
+    for place, last in enumerate(one):
+        if not last.can_be_last or last.word.short:
+            continue
+        rest = _without(one, range(place, place + 1))
+        for start in range(len(two)):
+            for end in range(start + 1, min(start + _JOINED_WORDS, len(two)) + 1):
+                run = two[start:end]
+                if not last.word.equals(_joined(run)):
+                    continue
+                others = _without(two, range(start, end))
+                names = {w.token for w in run if _IN_ONE_WORD.isdisjoint(w.word.spelled)}
+                if len(names) > 1 and not others:
+                    continue  # "Sam Berg" is not "Anna Samberg"
+                if _have_a_common_first_name(rest, others):
+                    return True
+    return False
+
+
+def can_be_listed_as(listed: str, name: str) -> bool:
+    """Whether two names at one place can be one person, for the do-not-contact list.
+
+    They share a word that is the last name of at least one of them, and of the other words any
+    one fits any other: it is equal, an initial, or the beginning with at least three letters. So
+    a title or a function that nobody knows never hides somebody. Relatives and namesakes can
+    count as listed, which is better than a message to somebody who does not want one.
+    """
+    one, two = _parse_for_list(listed), _parse_for_list(name)
+    return _shares_last_name(one, two) or _shares_last_name(two, one)
 
 
 # --- people ---------------------------------------------------------------------------------

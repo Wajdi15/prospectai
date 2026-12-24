@@ -16,7 +16,13 @@ from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact, ContactChannel, Prospect
 from prospectai.paths import AppPaths
 from prospectai.services.identity import can_be_address_of
-from tests.direct_data import add_channel, make_professor, make_startup, share_channel
+from tests.direct_data import (
+    add_channel,
+    add_person,
+    make_professor,
+    make_startup,
+    share_channel,
+)
 from tests.research_data import approve_draft, edit_draft, make_item
 from tests.source_data import enable
 from tests.test_direct_email_task import shown
@@ -156,6 +162,42 @@ def test_listed_person_under_another_name(
     assert onboarded.delete(f"/api/outreach/suppression/{entry['id']}").status_code == 204
     assert set(statuses(onboarded, prospect).values()) == {"eligible"}
     assert email_file(onboarded, prospect, address)["To"] == address
+
+
+# Each has an address that says nothing about a name.
+OTHER_SPELLINGS = [
+    "Dipl.-Kfm. Sam Sample", "Miss Sam Sample", "Sam Sample, CFA", "Sample Samuel",
+    "Sample Sam Benjamin", "Dr. Sample", "S. Sample", "Sam Sample Jr.", "Benjamin Sam Sample",
+    "Our CTO Sam Sample",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", ["startup", "professor"])
+def test_listed_person_in_every_spelling(
+    onboarded: TestClient, session: Session, kind: str
+) -> None:
+    """The rule itself is tested in test_listed_names.py."""
+    if kind == "startup":
+        prospect = make_startup(session)
+    else:
+        prospect = make_professor(session, name="Kim Example")
+        add_person(session, prospect.organization, "Sam Sample", None, "https://example.org/team")
+    organization = prospect.organization
+    others = ["Robin Sample", "Dipl.-Kfm. Robin Sample", "Sam Berg", "Robin Sample, CFA"]
+    addresses = {}
+    for number, name in enumerate([*OTHER_SPELLINGS, *others]):
+        found = add_person(session, organization, name, None, "https://example.org/team")
+        value = f"mailbox{chr(97 + number)}@{organization.domain or 'example.org'}"
+        add_channel(session, found, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, value)
+        addresses[name] = value
+    before = statuses(onboarded, prospect)
+    assert {before[value] for value in addresses.values()} == {"eligible"}
+    do_not_contact(onboarded, session, "Sam Sample")
+    after = statuses(onboarded, prospect)
+    assert {name: after[value] for name, value in addresses.items()} == {
+        **dict.fromkeys(OTHER_SPELLINGS, "ineligible"),
+        **dict.fromkeys(others, "eligible"),
+    }
 
 
 @pytest.mark.parametrize("name", ["Dr. Sam Sample", "Samuel Sample"])
