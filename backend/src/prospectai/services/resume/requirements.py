@@ -14,6 +14,7 @@ import textwrap
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Literal
 
 from prospectai.db.enums import ResumeLanguage
@@ -238,6 +239,8 @@ _CITATION = re.compile(
     r"[,(] ?(?:19|20)\d\d[.)\]]*$|\bin: |\b(?:et al|proc|doi|pp)\b", re.IGNORECASE
 )
 MIN_SENTENCE_WORDS = 4
+# Not "+" and "#": "C++" is another word than "C".
+_AROUND_WORDS = "\"'“”„‟«»()[].,:;!?…"
 # Places kept for sentences, so that a list of tools or papers cannot take all of them.
 SENTENCE_PLACES = 8
 
@@ -279,6 +282,25 @@ def _is_sentence(clause: str) -> bool:
     return ends and len(clause.split()) >= MIN_SENTENCE_WORDS and not _CITATION.search(clause)
 
 
+def _without_beginnings(found: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Leaves out a clause that another one begins with: the title of a publication is stored, and
+    a quotation from its page often starts with that title. Short clauses such as "Python tools"
+    are the beginning of others by chance."""
+    words = [
+        "".join(f"{word.strip(_AROUND_WORDS)} " for word in clause.casefold().split())
+        for clause, _ in found
+    ]
+    # In this order whatever begins with a clause stands directly behind it.
+    order = sorted(range(len(found)), key=lambda index: (words[index], index))
+    repeated = {
+        index
+        for index, following in pairwise(order)
+        if words[following].startswith(words[index])
+        and words[index].count(" ") >= MIN_SENTENCE_WORDS
+    }
+    return [clause for index, clause in enumerate(found) if index not in repeated]
+
+
 def organization_topics(
     text: str, terms: Sequence[str] = (), known: Iterable[str] = ()
 ) -> list[Requirement]:
@@ -301,6 +323,7 @@ def organization_topics(
             words = "" if repeated else _own_words(clause)
             if len(words) >= MIN_CLAUSE_CHARS and (hits := _count_hits(words, wanted)):
                 found.append((clause, hits))
+    found = _without_beginnings(found)
 
     def on_several_pages(index: int) -> bool:
         return len(pages[found[index][0].casefold()]) > 1

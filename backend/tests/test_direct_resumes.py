@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,7 @@ from prospectai.db.enums import (
     ResumeLanguage,
     ResumeStatus,
     SnapshotMethod,
+    SourceType,
     SuppressionKind,
     WantedPosition,
 )
@@ -189,6 +191,75 @@ def test_hits_are_distinct() -> None:
     lines.append("We also use Docker with Python")
     found = texts(organization_topics("\n".join(lines), ["Python"]))
     assert found == [*lines[:14], lines[15]]
+
+
+TITLE = "Query planning for shared databases"
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        f"{TITLE}. Sam Sample shows how PostgreSQL can plan queries together.",
+        f"“{TITLE}” by Sam Sample was published this year.",
+        f"{TITLE.upper()}, a new paper of the group",
+    ],
+)
+def test_the_same_work_is_one_topic(excerpt: str) -> None:
+    """The title of the publication is stored, and so is a quotation that begins with it."""
+    lines = ["We build tools with Docker", TITLE, excerpt, "Our data is stored in PostgreSQL"]
+    kept = [lines[0], excerpt, lines[3]]
+    for text in (lines, [*lines[2:], *lines[:2]]):
+        found = texts(organization_topics("\n".join(text), title_terms(TITLE)))
+        assert sorted(found) == sorted(kept)
+
+
+def test_a_title_with_and_without_a_full_stop_is_one_topic() -> None:
+    (topic,) = organization_topics(f"{TITLE}\n“{TITLE}.”", title_terms(TITLE))
+    assert TITLE in topic.text
+
+
+def test_a_title_that_continues_in_a_word_or_name_is_another_one() -> None:
+    lines = [
+        "We write our tools in C",
+        "We write our tools in C++ and Rust",
+        "Our Python tools",
+        "Our Python tools for schools",
+        TITLE,
+        f"{TITLE}paces and more",
+    ]
+    assert texts(organization_topics("\n".join(lines), ["tools", *title_terms(TITLE)])) == lines
+
+
+def test_many_similar_topics_stay_fast() -> None:
+    lines = [f"{'We use Python here ' * 5}{i}" for i in range(3000)]
+    started = time.perf_counter()
+    organization_topics("\n".join(lines))
+    assert time.perf_counter() - started < 3
+
+
+def test_stored_work_of_a_professor_is_one_topic(
+    session: Session, app_paths: AppPaths, fake_web: FakeWeb, resume_ready
+) -> None:
+    """No page can be read, so the copy is made of the stored title and quotation."""
+    prospect = make_professor(session)
+    excerpt = (
+        f"{TITLE}. We plan the queries of many users of PostgreSQL together, so that a table is "
+        "read once for all of them. The paper describes the plans, the rules and the measurements "
+        "with four large tables."
+    )
+    session.add(
+        Evidence(
+            source_type=SourceType.OFFICIAL_WEBSITE,
+            source_url="https://cs.example.edu/news",
+            retrieved_at=NOW,
+            excerpt=excerpt,
+            opportunity_id=prospect.opportunity_id,
+        )
+    )
+    session.commit()
+    resume = start(session, app_paths, fake_web, prospect.id)
+    found = [row["text"] for row in resume.requirements if TITLE in row["text"]]
+    assert found == [excerpt]
 
 
 def test_repeated_clauses_count_once() -> None:
