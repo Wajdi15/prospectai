@@ -17,7 +17,13 @@ from prospectai.schemas.direct import read_signal
 from prospectai.services.contact_store import record_channel
 from prospectai.services.direct import own_evidence
 from tests.research_data import new_run
-from tests.test_direct_limits import LISTED, do_not_contact, suggested, values, write_to
+from tests.test_direct_limits import (
+    LISTED,
+    do_not_contact,
+    suggested,
+    values,
+    write_to,
+)
 from tests.test_outreach import by_value, eligibility, import_items
 from tests.test_professor_import import (
     GROUP,
@@ -306,6 +312,196 @@ def test_colleague_with_a_known_name_is_left_out(onboarded: TestClient, session:
     ]
     (prospect,) = prospects(session)
     assert values(eligibility(onboarded, prospect.id)) == [SAM, ROBIN, OFFICE]
+
+
+BOX = f"informatik@{HOST}"
+BOX_TYPES = ["published_organizational_email", "published_professional_email"]
+
+
+@pytest.mark.parametrize("type_", BOX_TYPES)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mailbox_of_the_institute_proves_nothing(
+    onboarded: TestClient, session: Session, type_: str, reverse: bool
+) -> None:
+    """Both pages show it. "S. Sample" is Sara, with an address of their own next to it."""
+    sams = named("S. Sample" if reverse else "Sam Sample", own(SAM), own(BOX, type=type_))
+    saras = robin(own(SARA, SARA_PAGE), own(BOX, SARA_PAGE, type=type_), source_url=SARA_PAGE)
+    saras |= dict.fromkeys(("full_name", "excerpt"), "Sara Sample" if reverse else "S. Sample")
+    import_professors(onboarded, professor(group=INSTITUTE, signal=LAST_YEAR, contacts=[sams]))
+    before = state(session)
+    (report,) = import_professors(onboarded, sara(contacts=[saras]))
+    assert (report["outcome"], report["reason"]) == ("rejected", NAMESAKE)
+    assert state(session) == before
+
+
+@pytest.mark.parametrize("group", [INSTITUTE, {"name": "Robotics Group", "url": ROBOTICS}])
+def test_two_people_with_one_surname_and_one_mailbox(
+    onboarded: TestClient, session: Session, group: dict[str, str]
+) -> None:
+    joerg = named("J\u00f6rg M\u00fcller", own(f"j@{HOST}"), email(BOX, PROFILE))
+    anna = robin(own(f"a@{HOST}", SARA_PAGE), email(BOX, SARA_PAGE), source_url=SARA_PAGE)
+    anna |= {"full_name": "Anna M\u00fcller", "excerpt": "Anna M\u00fcller"}
+    first, second = import_professors(
+        onboarded,
+        professor(group=INSTITUTE, contacts=[joerg]),
+        sara(group=group, contacts=[anna]),
+    )
+    assert first["outcome"] == "imported"
+    assert second["outcome"] == ("duplicate" if group == INSTITUTE else "imported")
+    assert [TAKEN in warning for warning in second["warnings"]] == [True]
+    names = [contact.full_name for contact in rows(session, Contact)]
+    assert names == ["J\u00f6rg M\u00fcller", "Anna M\u00fcller"]
+
+
+@pytest.mark.parametrize(
+    ("name", "address", "outcome"),
+    [
+        ("S. Sample", SARA, "rejected"),
+        ("Sam A. Sample", SARA, "rejected"),
+        ("S. Sample", SAM, "duplicate"),
+        ("Sam Sample", SARA, "duplicate"),
+    ],
+)
+def test_staff_list_as_the_page(
+    onboarded: TestClient, session: Session, name: str, address: str, outcome: str
+) -> None:
+    """The page of both results is the list on which everybody stands."""
+    staff = f"https://{HOST}/people"
+    entry = sam(own(SAM, staff), source_url=staff)
+    joerg = named("J\u00f6rg M\u00fcller", own(f"j@{HOST}", staff), source_url=staff)
+    import_professors(
+        onboarded,
+        elsewhere(professor(signal=LAST_YEAR), staff, entry),
+        elsewhere(other_professor(), staff, joerg),
+    )
+    before = state(session)
+    other = named(name, own(address, staff), source_url=staff)
+    (report,) = import_professors(onboarded, elsewhere(sara(), staff, other, signal=WALKED))
+    assert report["outcome"] == outcome
+    assert report["reason"] == (NAMESAKE if outcome == "rejected" else KNOWN)
+    if outcome == "rejected":
+        assert state(session) == before
+
+
+CLOSE_NAMES = [
+    ("Maria Garcia Lopez", "Maria Garcia"),
+    ("Robin Example-Sample", "Robin Sample"),
+    ("J\u00f6rg Muller", "Joerg Mueller"),
+]
+WITH_ENDINGS = [
+    ("Robert Smith Jr.", "Robert Smith"),
+    ("Sam Sample FRS", "Sam Sample"),
+    ("Sam Sample, FRS", "Sam Sample"),
+]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("names", "proof_"),
+    [
+        *((names, proof_) for names in CLOSE_NAMES for proof_ in ("both", "address", "page")),
+        (("Robin Sample", "Robin Example"), "address"),
+    ],
+)
+def test_close_name_with_proof_is_refused(
+    onboarded: TestClient, session: Session, names: tuple[str, str], proof_: str, reverse: bool
+) -> None:
+    """A shorter name, or a name after marriage. The list must not be left through the office."""
+    first, second = reversed(names) if reverse else names
+    address, moved = f"m.g@{HOST}", f"https://{HOST}/en/7"
+    import_professors(onboarded, professor(contacts=[named(first, own(address))]))
+    do_not_contact(onboarded, session, first)
+    before = state(session)
+    url = moved if proof_ == "address" else PROFILE
+    other = f"other@{HOST}" if proof_ == "page" else address
+    entry = named(second, own(other, url), source_url=url)
+    (report,) = import_professors(onboarded, elsewhere(professor(), url, entry, group=None))
+    assert (report["outcome"], report["reason"]) == ("rejected", NAMESAKE)
+    assert state(session) == before
+    (prospect,) = prospects(session)
+    refused = write_to(onboarded, prospect, OFFICE)
+    assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names", WITH_ENDINGS)
+def test_ending_is_no_part_of_the_name(
+    onboarded: TestClient, session: Session, names: tuple[str, str], reverse: bool
+) -> None:
+    first, second = reversed(names) if reverse else names
+    address, moved = f"m.g@{HOST}", f"https://{HOST}/en/7"
+    import_professors(onboarded, professor(contacts=[named(first, own(address))]))
+    do_not_contact(onboarded, session, first)
+    entry = named(second, own(address, moved), source_url=moved)
+    (report,) = import_professors(onboarded, elsewhere(professor(), moved, entry, group=None))
+    assert (report["outcome"], report["warnings"]) == ("duplicate", [])
+    (prospect,) = prospects(session)
+    assert names_in(session, prospect) == [first]
+    assert write_to(onboarded, prospect, OFFICE).status_code == 409
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names", CLOSE_NAMES)
+def test_close_name_without_proof_is_another_person_but_listed(
+    onboarded: TestClient, session: Session, names: tuple[str, str], reverse: bool
+) -> None:
+    first, second = reversed(names) if reverse else names
+    entry = robin(own(ROBIN, SARA_PAGE), source_url=SARA_PAGE)
+    entry |= {"full_name": second, "excerpt": second}
+    robotics = {"name": "Robotics Group", "url": ROBOTICS}
+    reports = import_professors(
+        onboarded,
+        professor(contacts=[named(first, own(f"m.g@{HOST}"))]),
+        sara(group=robotics, contacts=[entry]),
+    )
+    assert [report["outcome"] for report in reports] == ["imported", "imported"]
+    do_not_contact(onboarded, session, first)
+    for prospect, address in zip(prospects(session), (f"m.g@{HOST}", ROBIN), strict=True):
+        for value in (address, OFFICE):
+            refused = write_to(onboarded, prospect, value)
+            assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+
+
+def test_colleague_with_a_close_name_and_the_same_address(
+    onboarded: TestClient, session: Session
+) -> None:
+    address = f"m.g@{HOST}"
+    people = [sam(own(SAM)), kim(own(address, GROUP), full_name="Maria Garcia Lopez")]
+    people[1]["excerpt"] = "Maria Garcia Lopez"
+    import_professors(onboarded, professor(contacts=people))
+    people[1] |= {"full_name": "Maria Garcia", "excerpt": "Maria Garcia"}
+    (report,) = import_professors(onboarded, professor(contacts=people))
+    assert report["warnings"] == [
+        "Maria Garcia was left out: another person with this name is already stored."
+    ]
+    assert names_in(session, prospects(session)[0]) == ["Sam Sample", "Maria Garcia Lopez"]
+
+
+@pytest.mark.parametrize("addresses", [(SAM, None), (None, SAM), (SAM, SAM), (SAM, SARA)])
+@pytest.mark.parametrize("title", ["Prof. Dr. Sam Sample", "Sam Sample FRS"])
+def test_professor_named_twice_is_one_person(
+    onboarded: TestClient, session: Session, addresses: tuple[str | None, ...], title: str
+) -> None:
+    """The first entry is from a staff list, and only the second is from the page of the item."""
+    first, second = ([own(value)] if value else [] for value in addresses)
+    item = professor(
+        contacts=[named(title, *first, source_url=GROUP), sam(*second)],
+    )
+    (report,) = import_professors(onboarded, item)
+    assert (report["outcome"], report["warnings"]) == ("imported", [])
+    (prospect,) = prospects(session)
+    (contact,) = rows(session, Contact)
+    assert prospect.contact is contact and contact.full_name == "Sam Sample"
+    found = eligibility(onboarded, prospect.id)
+    assert found["greets"] == "Sam Sample"
+    given = {value for value in addresses if value}
+    assert {c["value"]: c["contact_name"] for c in found["channels"]} == {
+        **dict.fromkeys(given, "Sam Sample"),
+        OFFICE: None,
+    }
+    draft = write_to(onboarded, prospect, SAM).json()
+    assert draft["body"].startswith("Dear Professor Sam Sample,")
+    assert "You work with Python" in draft["body"]
 
 
 # --- the do-not-contact list ----------------------------------------------------------------
@@ -615,6 +811,34 @@ def test_restriction_of_a_colleague_wins(
         assert opportunity.application_policy_quote == quote
         assert suggested(eligibility(onboarded, report["prospect_id"])) is None
         import_professors(onboarded, main)
+
+
+def says(policy: str, quote: str) -> dict[str, str]:
+    return {
+        "application_policy": policy,
+        "application_policy_quote": quote,
+        "application_policy_url": GROUP,
+    }
+
+
+@pytest.mark.parametrize("main_quote", ["Use the form.", "Please do not write."])
+@pytest.mark.parametrize("main_first", [False, True])
+def test_restriction_of_a_colleague_survives_one_of_the_professor(
+    onboarded: TestClient, session: Session, main_first: bool, main_quote: str
+) -> None:
+    """The professor restricts too, and lifts it later. Only their own page has changed."""
+    both = [
+        colleague(**says("no_unsolicited", "Please do not write.")),
+        professor(**says("page_only", main_quote)),
+    ]
+    import_professors(onboarded, professor())
+    for item in reversed(both) if main_first else both:
+        import_professors(onboarded, item)
+        assert prospects(session)[0].opportunity.application_policy != "email_ok"
+    import_professors(onboarded, professor(**says("email_ok", "Write!")))
+    opportunity = prospects(session)[0].opportunity
+    assert opportunity.application_policy == "no_unsolicited"
+    assert opportunity.application_policy_quote == "Please do not write."
 
 
 def test_own_restriction_can_be_lifted(onboarded: TestClient, session: Session) -> None:

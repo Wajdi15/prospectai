@@ -5,15 +5,18 @@ from __future__ import annotations
 import pytest
 
 from prospectai.services.identity import (
+    Address,
     Clues,
     Identity,
     Names,
+    compare_addresses,
     compare_names,
     identify,
     is_private_address,
 )
 
-EQUAL, POSSIBLE, OTHER = Names.EQUAL, Names.POSSIBLE, Names.DIFFERENT
+EQUAL, POSSIBLE, CLOSE = Names.EQUAL, Names.POSSIBLE, Names.CLOSE
+OTHER = Names.DIFFERENT
 SAME, DIFFERENT, UNCLEAR = Identity.SAME, Identity.DIFFERENT, Identity.UNCLEAR
 
 NAMES = [
@@ -45,6 +48,32 @@ NAMES = [
     ("Sam Sample PhD", "Sam Sample", EQUAL),
     ("Prof. Sam Sample, M.Sc., MBA", "Sam Sample", EQUAL),
     ("Sam Sample, M.A.", "Sam Sample", EQUAL),
+    ("Dame Wendy Sample", "Wendy Sample", EQUAL),
+    # Endings, which say nothing about who it is.
+    ("Robert Smith Jr.", "Robert Smith", EQUAL),
+    ("Robert Smith, Jr.", "Robert Smith", EQUAL),
+    ("Smith Jr., Robert", "Robert Smith", EQUAL),
+    ("Robert Smith jun.", "Robert Smith Jr", EQUAL),
+    ("Robert Smith Sr.", "Prof. Robert Smith", EQUAL),
+    ("Robert Smith III", "Robert Smith", EQUAL),
+    ("ROBERT SMITH III", "Robert Smith", EQUAL),
+    ("Robert Smith IV, PhD", "Robert Smith", EQUAL),
+    ("Sam Sample FRS", "Sam Sample", EQUAL),
+    ("Sam Sample, FRS", "Sam Sample", EQUAL),
+    ("Sir Sam Sample OBE FRS", "Sam Sample", EQUAL),
+    ("Sam Sample, FREng, FIEEE", "Sam Sample", EQUAL),
+    ("Sam Sample (she/her)", "Sam Sample", EQUAL),
+    ("Sam Sample (they/them), PhD", "Sam Sample", EQUAL),
+    ("R. Smith Jr.", "Robert Smith", POSSIBLE),
+    # But a father and a child are two people.
+    ("Robert Smith Jr.", "Robert Smith Sr.", OTHER),
+    ("Robert Smith II", "Robert Smith III", OTHER),
+    ("Robert Smith Jr.", "Robert Smith III", OTHER),
+    # Names that look like endings.
+    ("Naoki Ii", "Naoki", OTHER),
+    ("Sam Obe", "Sam Example", OTHER),
+    ("Kim Sung Jun", "Kim Sung", CLOSE),
+    ("Anil Kumar Sen", "Anil Sen", POSSIBLE),
     # Words that are titles elsewhere, but are names here.
     ("Dr. Phil Sample", "Phil Sample", EQUAL),
     ("Jun Sample", "Sam Sample", OTHER),
@@ -79,6 +108,25 @@ NAMES = [
     ("Robin van der Sample", "Robin Sample", POSSIBLE),
     ("Prof. Sample", "Sam Sample", POSSIBLE),
     ("Sample Sam", "Sam Sample", POSSIBLE),
+    # The last name of one is among the words of the other: another person or not.
+    ("Maria Garcia Lopez", "Maria Garcia", CLOSE),
+    ("M. Garcia Lopez", "Maria Garcia", CLOSE),
+    ("Maria Garcia-Lopez", "Prof. Maria Garcia", CLOSE),
+    ("Maria Garcia Lopez", "Garcia", CLOSE),
+    ("Robin Example-Sample", "Robin Sample", CLOSE),
+    ("Robin Example-Sample", "Robin Example", CLOSE),
+    ("Robin Example Sample", "R. Example", CLOSE),
+    ("Robin Example-Sample", "Robin Kim Example", CLOSE),
+    ("Maria Garcia Lopez", "Maria Lopez", POSSIBLE),
+    ("Maria Garcia Lopez", "Ana Garcia", OTHER),
+    ("Robin Example-Sample", "Sam Sample", OTHER),
+    ("Robin Example-Sample", "Robin Sample-Other", OTHER),
+    ("Sam Thomas", "Thomas Sample", OTHER),
+    # Umlauts that somebody forgot in one place.
+    ("J\u00f6rg Muller", "Joerg Mueller", CLOSE),
+    ("Jorg M\u00fcller", "Joerg Mueller", CLOSE),
+    ("J. Muller", "J\u00f6rg Mueller", CLOSE),
+    ("Anna Muller", "Joerg Mueller", OTHER),
     # Contradictions.
     ("Robin Sample", "Sam Sample", OTHER),
     ("Sara Sample", "Sam Sample", OTHER),
@@ -89,10 +137,10 @@ NAMES = [
     ("Sam A. Sample", "A. Sample", OTHER),
     ("Hans Peter Sample", "Peter Sample", OTHER),
     ("J. Robin Sample", "R. Sample", OTHER),
-    ("Robin Example-Sample", "Robin Sample", OTHER),
     ("Sam Example", "Sam Sample", OTHER),
     ("Sam Baur", "Sam Bauer", OTHER),
     ("Michal Sample", "Michael Sample", OTHER),
+    ("Robin van Sample", "Kim van Example", OTHER),
     ("", "Sam Sample", OTHER),
 ]
 
@@ -132,10 +180,36 @@ RULES = [
     ("Robin Sample", "Sam Sample", {"group": True}, DIFFERENT),
     ("Robin Sample", "Sam Sample", {"page": True}, DIFFERENT),
     ("Sam A. Sample", "Sam B. Sample", {"group": True, "page": True}, DIFFERENT),
-    ("Sam Example", "Sam Sample", {"address": True}, DIFFERENT),
-    # But one address with two first names cannot be explained.
+    ("Robin Example", "Sam Sample", {"address": True}, DIFFERENT),
+    ("Robin van Sample", "Kim van Example", {"address": True}, DIFFERENT),
+    # But one address of two people with a common name cannot be explained.
     ("Robin Sample", "Sam Sample", {"address": True}, UNCLEAR),
+    ("Robin Example", "Robin Sample", {"address": True}, UNCLEAR),
+    ("Robin Sample", "R. Example", {"address": True}, DIFFERENT),
     ("Sam A. Sample", "Sam B. Sample", {"address": True, "group": True}, UNCLEAR),
+    ("Robert Smith Jr.", "Robert Smith Sr.", {"address": True}, UNCLEAR),
+    # A staff list is the page of everybody on it. Each has an address there.
+    ("S. Sample", "Sam Sample", {"page": True, "address": False}, UNCLEAR),
+    ("Sam A. Sample", "Sam Sample", {"page": True, "address": False}, UNCLEAR),
+    # A mailbox that is named after neither can be that of a unit.
+    ("Sam Sample", "Sam Sample", {"address": True, "named": False}, SAME),
+    ("S. Sample", "Sam Sample", {"address": True, "named": False}, UNCLEAR),
+    ("S. Sample", "Sam Sample", {"address": True, "named": False, "page": True}, SAME),
+    ("Robin Sample", "Sam Sample", {"address": True, "named": False}, UNCLEAR),
+    # Close names are two people, until something else connects them.
+    ("Maria Garcia Lopez", "Maria Garcia", {}, DIFFERENT),
+    ("Maria Garcia Lopez", "Maria Garcia", {"group": True}, DIFFERENT),
+    ("Maria Garcia Lopez", "Maria Garcia", BOTH_DIFFER, DIFFERENT),
+    ("Maria Garcia Lopez", "Maria Garcia", {"address": True}, UNCLEAR),
+    ("Maria Garcia Lopez", "Maria Garcia", {"address": True, "page": True}, UNCLEAR),
+    ("Maria Garcia Lopez", "Maria Garcia", {"page": True}, UNCLEAR),
+    ("Maria Garcia Lopez", "Maria Garcia", {"page": True, "address": False}, UNCLEAR),
+    ("Robin Example-Sample", "Robin Sample", {"address": True}, UNCLEAR),
+    ("J\u00f6rg Muller", "Joerg Mueller", {"address": True}, UNCLEAR),
+    ("J\u00f6rg Muller", "Joerg Mueller", {"page": True}, UNCLEAR),
+    # Endings are no contradiction.
+    ("Robert Smith Jr.", "Robert Smith", {"address": True}, SAME),
+    ("Sam Sample FRS", "Sam Sample", {"group": True}, SAME),
 ]
 
 
@@ -143,6 +217,67 @@ RULES = [
 def test_identity(name: str, other: str, clues: dict[str, bool], expected: Identity) -> None:
     assert identify(name, other, Clues(**clues)) == expected
     assert identify(other, name, Clues(**clues)) == expected
+
+
+# Of each address: whether it was published as that of a person.
+PERSONAL, SHARED = True, False
+ADDRESSES = [
+    # One address in common that is a person's own.
+    ("Sam Sample", {"sam.sample": PERSONAL}, "Sam Sample", {"sam.sample": PERSONAL}, True, True),
+    ("Sam Sample", {"sam.sample": SHARED}, "S. Sample", {"sam.sample": SHARED}, True, True),
+    ("Sam Sample", {"sam": PERSONAL}, "S. Sample", {"sam": PERSONAL}, True, True),
+    ("Maria Garcia Lopez", {"m.g": PERSONAL}, "Maria Garcia", {"m.g": PERSONAL}, True, False),
+    ("Sam Sample", {"x12": PERSONAL}, "S. Sample", {"x12": PERSONAL}, True, False),
+    (
+        "Sam Sample", {"sam.sample": PERSONAL, "info-ai": SHARED},
+        "Sam Sample", {"sam.sample": PERSONAL, "sample": PERSONAL}, True, True,
+    ),
+    # Nothing in common.
+    ("Sam Sample", {"sam.sample": PERSONAL}, "S. Sample", {"sara.sample": SHARED}, False, True),
+    ("Sam Sample", {"x12": PERSONAL}, "Sam Sample", {"x13": PERSONAL}, False, True),
+    # The mailbox of the unit is nobody's own, whatever its type, when both have one by name.
+    (
+        "Sam Sample", {"sam.sample": PERSONAL, "informatik": SHARED},
+        "S. Sample", {"sara.sample": PERSONAL, "informatik": SHARED}, False, True,
+    ),
+    (
+        "Sam Sample", {"sam.sample": PERSONAL, "informatik": PERSONAL},
+        "S. Sample", {"sara.sample": PERSONAL, "informatik": PERSONAL}, False, True,
+    ),
+    (
+        "J\u00f6rg M\u00fcller", {"j": PERSONAL, "informatik": SHARED},
+        "Anna M\u00fcller", {"a": PERSONAL, "informatik": SHARED}, False, True,
+    ),
+    # Without one by name it is not known whose it is, which proves nothing for "S. Sample".
+    (
+        "Sam Sample", {"sam.sample": PERSONAL, "informatik": PERSONAL},
+        "S. Sample", {"informatik": PERSONAL}, True, False,
+    ),
+    # Offices never count, also when they are named after somebody.
+    ("Sam Sample", {"dbis-office": PERSONAL}, "S. Sample", {"dbis-office": PERSONAL}, None, True),
+    ("Sam Sample", {"sample-lab": PERSONAL}, "S. Sample", {"sample-lab": PERSONAL}, None, True),
+    ("Sam Sample", {"samplelab": SHARED}, "S. Sample", {"samplelab": SHARED}, None, True),
+    ("Sam Sample", {"samplegroup": SHARED}, "S. Sample", {"samplegroup": SHARED}, None, True),
+    ("Sam Sample", {"informatik": SHARED}, "S. Sample", {"informatik": SHARED}, None, True),
+    ("Sam Sample", {"data.systems": SHARED}, "S. Sample", {"data.systems": SHARED}, None, True),
+    # Only one of them has an address of their own.
+    ("Sam Sample", {"sam.sample": PERSONAL}, "Sam Sample", {"informatik": SHARED}, None, True),
+    ("Sam Sample", {}, "Sam Sample", {"sam.sample": PERSONAL}, None, True),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "mine", "other", "theirs", "address", "named"), ADDRESSES)
+def test_addresses(
+    name: str, mine: dict[str, bool], other: str, theirs: dict[str, bool],
+    address: bool | None, named: bool,
+) -> None:  # fmt: skip
+    one, two = (
+        [Address(f"{local}@uni.example.org", personal) for local, personal in found.items()]
+        for found in (mine, theirs)
+    )
+    expected = Clues(address=address, named=named)
+    assert compare_addresses(name, one, other, two) == expected
+    assert compare_addresses(other, two, name, one) == expected
 
 
 @pytest.mark.parametrize(
@@ -163,6 +298,9 @@ def test_identity(name: str, other: str, clues: dict[str, bool], expected: Ident
         ("office.sample@uni.example.org", False),
         ("sekretariat-mueller@uni.example.org", False),
         ("sample-lab@uni.example.org", False),
+        ("samplelab@uni.example.org", False),
+        ("samsample@uni.example.org", True),
+        ("samplegroup2@uni.example.org", False),
         ("info@uni.example.org", False),
         ("jobs.berlin@uni.example.org", False),
         ("dbis@uni.example.org", False),

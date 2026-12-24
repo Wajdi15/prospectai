@@ -5,7 +5,8 @@ means a real email that praises somebody else's work, so when in doubt the answe
 and the result is refused with a reason the user can read.
 
 `identify` is the only place that decides. It compares the names, and `Clues` say what else the
-two have in common. Everything here is pure, with one row for each rule in tests/test_identity.py.
+two have in common. `compare_addresses` finds out what their addresses say. Everything here is
+pure, with one row for each rule in tests/test_identity.py.
 
 Names are folded here in a way of its own: "Müller" is "Mueller" and also "Muller". The keys of
 `normalize_name` are stored and used by every agent, so they do not follow these rules.
@@ -19,7 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from prospectai.services.contact_order import is_office_address
+from prospectai.services.contact_order import OFFICE_WORDS, is_office_address
 
 # Titles in front of a name. Of "Jun.-Prof." and "Dipl.-Ing." each word is looked up.
 TITLES = frozenset(
@@ -30,7 +31,7 @@ TITLES = frozenset(
         "universitatsprofessorin", "assistenzprofessor", "assistenzprofessorin", "dr", "drs",
         "dres", "doctor", "doktor", "docteur", "docteure", "pd", "privatdozent",
         "privatdozentin", "doz", "dozent", "dozentin", "docent", "emeritus", "emerita", "ir",
-        "ing", "dipl", "mag", "mcf", "mr", "mrs", "ms", "mx", "mme", "herr", "frau", "sir",
+        "ing", "dipl", "mag", "mcf", "mr", "mrs", "ms", "mx", "mme", "herr", "frau", "sir", "dame",
     }
 )  # fmt: skip
 # Part of a title only when one of those follows: "Jun. Prof. Sam Sample", but not "Jun Sample".
@@ -52,13 +53,19 @@ AFTER_A_TITLE = frozenset(
     }
 )  # fmt: skip
 HONORARY = (["h", "c"], ["e", "h"])  # "Dr. h. c.", "Dr. E. h."
-# Behind a name, without their dots.
+# Behind a name, without their dots. The second half are fellowships and orders.
 DEGREES = frozenset(
     {
         "phd", "dphil", "msc", "bsc", "mba", "meng", "beng", "mphil", "llm", "md", "dsc", "mres",
-        "msci", "habil", "hdr",
+        "msci", "habil", "hdr", "esq",
+        "frs", "frse", "fba", "freng", "fmedsci", "frsc", "fras", "finstp", "fiet", "fima", "frcp",
+        "fieee", "facm", "faaas", "fhea", "sfhea", "pfhea", "mrcp", "ceng", "cphys", "obe", "mbe",
+        "cbe", "kbe", "dbe",
     }
 )  # fmt: skip
+# "Robert Smith Jr." is also called Robert Smith, but he is not Robert Smith Sr.
+GENERATIONS = {"sr": 1, "senior": 1, "jr": 2, "junior": 2, "ii": 2, "iii": 3, "iv": 4}
+DOTTED_GENERATIONS = {"sen": 1, "jun": 2}  # "Hans Smith jun.", but "Kim Sung Jun"
 DOTTED_DEGREES = frozenset({"ma", "ba"})  # "Sam Sample, M.A.", but "Sam Ma"
 _PHRASES = (
     (re.compile(r"\bph\.? ?d\b\.?", re.I), "PhD"),
@@ -67,6 +74,7 @@ _PHRASES = (
     (re.compile(r"\bma[iî]tre(?:sse)? de conf[eé]rences\b", re.I), "Dr."),
     (re.compile(r"\b(dr|prof)\.(?=[^\W\d_]{2})", re.I), r"\1. "),
 )
+_REMARK = re.compile(r"\s*\([^()]*\)(?=\s*(?:,|$))")  # "(she/her)"
 _APOSTROPHES = re.compile(r"['\u2019\u2018`\u00b4\u02bc]")
 _POSSESSIVE = re.compile(r"['\u2019\u00b4]s\b", re.I)
 _PIECES = re.compile(r"[^\W_]+")
@@ -80,12 +88,23 @@ _PLAIN = str.maketrans(
 )
 # "sam.sample", "s.sample" and "sam.sample2"
 _FIRST_AND_LAST = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*\.[^\W\d_]{2,}(?:-[^\W\d_]+)*\d*")
+# Two people share these without being related: "van Example" and "van Sample".
+_PARTICLES = frozenset(
+    {
+        "van", "von", "vom", "zu", "zur", "der", "den", "de", "di", "da", "do", "dos", "del",
+        "della", "la", "le", "du", "ten", "ter", "el", "al", "bin", "ibn",
+    }
+)  # fmt: skip
+# "Mueller" where another page forgot the umlaut and has "Muller", but not "Bauer" and "Baur".
+_WRITTEN_UMLAUT = re.compile(r"(o|(?<![aeq])u)e")
+_WRITTEN_UMLAUT_IN_LAST = re.compile(r"(a|o|(?<![aeq])u)e")  # "Michael" is not "Michal"
 _LONG_ENOUGH = 4  # shorter names are part of other words: "Li" of "library"
 
 
 class Names(StrEnum):
     EQUAL = "equal"
     POSSIBLE = "possible"  # one of them has an initial, or a middle name more
+    CLOSE = "close"  # one of them has a last name more, or an umlaut less
     DIFFERENT = "different"
 
 
@@ -103,9 +122,19 @@ class Clues:
     said.
     """
 
-    address: bool | None = None  # a published address of the person, never one of an office
+    address: bool | None = None  # a published address of their own, never one of an office
     page: bool | None = None  # `item.url` and the page of the stored professor
     group: bool = False  # the same named group
+    # Whether the common address is named after one of them. "informatik@" can be that of a unit.
+    named: bool = True
+
+
+@dataclass(frozen=True)
+class Address:
+    """A published email address of a person."""
+
+    value: str
+    is_personal: bool  # by its type: "published_professional_email"
 
 
 # --- names ----------------------------------------------------------------------------------
@@ -130,7 +159,12 @@ class _Word:
 class _Name:
     given: tuple[_Word, ...]
     last: _Word  # "Example-Sample" as one word
-    words: tuple[_Word, ...]
+    last_words: tuple[_Word, ...]
+    generation: int | None = None
+
+    @property
+    def words(self) -> tuple[_Word, ...]:
+        return (*self.given, *self.last_words)
 
 
 def _fold(word: str, letters: Mapping[int, str]) -> str:
@@ -162,6 +196,13 @@ def _is_degree(token: str) -> bool:
     return (joined in DEGREES and is_marked) or (joined in DOTTED_DEGREES and "." in token)
 
 
+def _generation(token: str) -> int | None:
+    word = "".join(_plain_words(token))
+    if "." in token and word in DOTTED_GENERATIONS:
+        return DOTTED_GENERATIONS[word]
+    return GENERATIONS.get(word)
+
+
 def _title_length(tokens: Sequence[str], *, after_title: bool) -> int:
     """How many words at the start belong to a title. The last word never does."""
     for token in tokens[:-1]:
@@ -182,16 +223,28 @@ def _title_length(tokens: Sequence[str], *, after_title: bool) -> int:
     return 0
 
 
-def _without_titles(text: str) -> list[str]:
+def _is_ending(tokens: Sequence[str]) -> bool:
+    """Whether the last of these words is no part of the name.
+
+    "Naoki Ii" and "Sam Junior" have such a last name, so a first and a last name must be left.
+    """
+    last = tokens[-1]
+    if _is_degree(last) or ("." in last and _is_title(last)):
+        return True
+    is_never_a_name = "".join(_plain_words(last)) in ("jr", "sr")
+    return _generation(last) is not None and (is_never_a_name or len(tokens) > 2)
+
+
+def _without_titles(text: str) -> tuple[list[str], list[str]]:
+    """The words of a name, and what stood behind them."""
     tokens = [token for token in text.split() if _PIECES.search(token)]
     after_title = False
     while len(tokens) > 1 and (count := _title_length(tokens, after_title=after_title)):
         tokens, after_title = tokens[count:], True
-    while len(tokens) > 1 and (
-        _is_degree(tokens[-1]) or ("." in tokens[-1] and _is_title(tokens[-1]))
-    ):
-        tokens.pop()
-    return tokens
+    endings = []
+    while len(tokens) > 1 and _is_ending(tokens):
+        endings.append(tokens.pop())
+    return tokens, endings
 
 
 def _words_of(token: str) -> list[_Word]:
@@ -202,16 +255,18 @@ def _words_of(token: str) -> list[_Word]:
 
 
 def _parse(name: str) -> _Name | None:
-    text = _APOSTROPHES.sub("", " ".join(name.split()))
+    text = _REMARK.sub("", _APOSTROPHES.sub("", " ".join(name.split())))
     text = text.title() if text.isupper() else text
     for pattern, replacement in _PHRASES:
         text = pattern.sub(replacement, text)
-    parts = [
-        tokens
-        for part in text.split(",")
-        if (tokens := _without_titles(part))
-        and not all(_is_title(token) or _is_degree(token) for token in tokens)
-    ]
+    parts, endings = [], []
+    for part in text.split(","):
+        tokens, removed = _without_titles(part)
+        endings += removed
+        if all(_is_title(t) or _is_degree(t) or _generation(t) for t in tokens):
+            endings += tokens  # "Sam Sample, Prof. Dr." and "Sam Sample, Jr."
+        else:
+            parts.append(tokens)
     if not parts:
         return None
     first, *others = parts
@@ -219,7 +274,8 @@ def _parse(name: str) -> _Name | None:
     return _Name(
         given=tuple(word for token in given for word in _words_of(token)),
         last=_Word(_spellings("".join(_PIECES.findall(last)))),
-        words=tuple(word for token in (*given, last) for word in _words_of(token)),
+        last_words=tuple(_words_of(last)),
+        generation=next(filter(None, map(_generation, endings)), None),
     )
 
 
@@ -247,7 +303,45 @@ def _can_be_one(one: Sequence[_Word], two: Sequence[_Word]) -> bool:
     return False
 
 
+def _without_umlauts(words: Iterable[_Word], pattern: re.Pattern[str]) -> list[_Word]:
+    """ "Mueller" and "Müller" as "muller"."""
+    return [
+        _Word(frozenset(pattern.sub(r"\1", spelled) for spelled in word.spelled), word.short)
+        for word in words
+    ]
+
+
+def _are_close(shorter: _Name, longer: _Name) -> bool:
+    """Whether the last name of one is part of the full name of the other, and the rest fits.
+
+    "Maria Garcia" is "Maria Garcia Lopez" on another page, or "Robin Sample" was married.
+    """
+    last = _without_umlauts(shorter.last_words, _WRITTEN_UMLAUT_IN_LAST)
+    given = _without_umlauts(longer.given, _WRITTEN_UMLAUT_IN_LAST)
+    # The first word is the first name: "Sam Thomas" is not close to "Thomas Sample".
+    others = [*given[1:], *_without_umlauts(longer.last_words, _WRITTEN_UMLAUT_IN_LAST)]
+    if any(word.short or not any(word.equals(other) for other in others) for word in last):
+        return False
+    rest = [
+        word
+        for index, (word, as_last) in enumerate(zip(longer.given, given, strict=True))
+        if index == 0 or not any(as_last.equals(taken) for taken in last)
+    ]
+    return _can_be_one(
+        _without_umlauts(shorter.given, _WRITTEN_UMLAUT), _without_umlauts(rest, _WRITTEN_UMLAUT)
+    )
+
+
 def _compare(one: _Name, two: _Name) -> Names:
+    if one.generation and two.generation and one.generation != two.generation:
+        return Names.DIFFERENT
+    names = _compare_words(one, two)
+    if names == Names.DIFFERENT and (_are_close(one, two) or _are_close(two, one)):
+        return Names.CLOSE
+    return names
+
+
+def _compare_words(one: _Name, two: _Name) -> Names:
     if _are_equal(one.words, two.words) and len(one.words) > 1 and not one.words[0].short:
         return Names.EQUAL
     if one.last.equals(two.last):
@@ -260,9 +354,14 @@ def _compare(one: _Name, two: _Name) -> Names:
 
 
 def compare_names(name: str, other: str) -> Names:
-    """Last names must agree, and first and middle names must not contradict each other."""
+    """How well two names go together. First and middle names must never contradict each other."""
     one, two = _parse(name), _parse(other)
     return _compare(one, two) if one and two else Names.DIFFERENT
+
+
+def can_be_one_name(name: str, other: str) -> bool:
+    """Whether both can be the full name of one person, as it is or with initials."""
+    return compare_names(name, other) in (Names.EQUAL, Names.POSSIBLE)
 
 
 # --- people ---------------------------------------------------------------------------------
@@ -274,21 +373,86 @@ def identify(name: str, other: str, clues: Clues) -> Identity:
     The same address or page is proof when the names allow it. A page that is merely among the
     evidence is not, because it can list both. Without proof only the full name in the same
     group counts, and not when page and address both speak against it.
+
+    "S. Sample" can be Sam and Sara. So for such a name an address must be named after one of
+    them, and on one page nobody may have another address: it can be the list of the staff.
     """
     one, two = _parse(name), _parse(other)
     if one is None or two is None:
         return Identity.DIFFERENT
     names = _compare(one, two)
     if names == Names.DIFFERENT:
-        # Two first names with one address: a relative, a mistake, or a name that has changed.
-        is_unexplained = clues.address and one.last.equals(two.last)
+        # One address of two people: a relative, a mistake, or a name that has changed.
+        is_unexplained = clues.address and _have_a_common_word(one, two)
         return Identity.UNCLEAR if is_unexplained else Identity.DIFFERENT
+    if names == Names.CLOSE:
+        return Identity.UNCLEAR if clues.address or clues.page else Identity.DIFFERENT
+    if names == Names.POSSIBLE:
+        is_proven = clues.page or (clues.address and clues.named)
+        is_one = is_proven and clues.address is not False
+        return Identity.SAME if is_one else Identity.UNCLEAR
     if clues.address or clues.page:
         return Identity.SAME
     is_contradicted = clues.address is False and clues.page is False
-    if names == Names.EQUAL and clues.group and not is_contradicted:
-        return Identity.SAME
-    return Identity.UNCLEAR
+    return Identity.SAME if clues.group and not is_contradicted else Identity.UNCLEAR
+
+
+def _have_a_common_word(one: _Name, two: _Name) -> bool:
+    """Whether they share a first or last name, not only an initial or a "van"."""
+    return any(
+        word.equals(other) and not word.short and _PARTICLES.isdisjoint(word.spelled)
+        for word in one.words
+        for other in two.words
+    )
+
+
+def _is_named_after(value: str, name: _Name | None) -> bool:
+    """ "sam@", "s.sample@" and "samsample2@" for Sam Sample."""
+    if name is None or is_office_address(value):
+        return False
+    words = re.split(r"[\W\d_]+", value.partition("@")[0].casefold())
+    if any(not word.short and not word.spelled.isdisjoint(words) for word in name.words):
+        return True
+    return _has_last_name(value, name)
+
+
+def _has_last_name(value: str, name: _Name) -> bool:
+    words = re.split(r"[\W\d_]+", value.partition("@")[0].casefold())
+    joined = "".join(words)
+    for spelled in name.last.spelled:
+        if spelled in words:
+            return True
+        _, found, rest = joined.partition(spelled)
+        # "samplelab@" is that of the lab, but "golab@" is that of Lukasz Golab.
+        if found and len(spelled) >= _LONG_ENOUGH and rest not in OFFICE_WORDS:
+            return True
+    return False
+
+
+def compare_addresses(
+    name: str, addresses: Iterable[Address], other: str, others: Iterable[Address]
+) -> Clues:
+    """What the published addresses of two people say about whether they are one.
+
+    Only their own count: those that were published as a person's, and those named after them.
+    Everybody at an institute can have "informatik@" next to it. So when each of them has an
+    address with the own name, and not the same one, nothing else they share is proof.
+    """
+    one, two = _parse(name), _parse(other)
+    addresses, others = list(addresses), list(others)
+    named = [
+        {a.value for a in given if _is_named_after(a.value, person)}
+        for given, person in ((addresses, one), (others, two))
+    ]
+    own = [
+        {a.value for a in given if a.is_personal and not is_office_address(a.value)} | by_name
+        for given, by_name in zip((addresses, others), named, strict=True)
+    ]
+    if all(named) and named[0].isdisjoint(named[1]):
+        return Clues(address=False)
+    if common := own[0] & own[1]:
+        return Clues(address=True, named=not common.isdisjoint(named[0] | named[1]))
+    return Clues(address=False if all(own) else None)
 
 
 def is_private_address(value: str, names: Iterable[str]) -> bool:
@@ -298,14 +462,8 @@ def is_private_address(value: str, names: Iterable[str]) -> bool:
     local = value.partition("@")[0].casefold()
     if _FIRST_AND_LAST.fullmatch(local):
         return True
-    words = re.split(r"[\W\d_]+", local)
-    joined = "".join(words)
     people = (parsed for name in names if (parsed := _parse(name)))
-    return any(
-        spelled in words or (len(spelled) >= _LONG_ENOUGH and spelled in joined)
-        for person in people
-        for spelled in person.last.spelled
-    )
+    return any(_has_last_name(value, person) for person in people)
 
 
 def words_beyond_name(text: str, name: str) -> set[str]:
