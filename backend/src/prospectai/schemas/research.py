@@ -103,22 +103,28 @@ def _country(value: Any) -> Any:
     return code
 
 
-def _aware_datetime(value: Any) -> Any:
-    """Accept a date or a datetime. Naive values are read as UTC."""
+def _date_as_time(value: Any) -> Any:
+    """Accept a date where a time is expected. It means the start of the day."""
     if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
         value = date.fromisoformat(value.strip())
     if isinstance(value, date) and not isinstance(value, datetime):
         return datetime(value.year, value.month, value.day, tzinfo=UTC)
-    if isinstance(value, datetime) and value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
     return value
 
 
-def _not_in_future(value: datetime | None) -> datetime | None:
-    if value is not None:
-        aware = value if value.tzinfo else value.replace(tzinfo=UTC)
-        if aware > datetime.now(UTC) + timedelta(days=1):
-            raise ValueError("Retrieval date is in the future.")
+def _in_utc(value: datetime) -> datetime:
+    """The database refuses a time without a zone, and that would undo the whole import."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("This time is outside the calendar.") from exc
+
+
+def _not_in_future(value: datetime) -> datetime:
+    if value > datetime.now(UTC) + timedelta(days=1):
+        raise ValueError("Retrieval date is in the future.")
     return value
 
 
@@ -132,8 +138,9 @@ PublicUrl = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=2048), AfterValidator(_public_url)
 ]
 Country = Annotated[str | None, BeforeValidator(_country)]
-When = Annotated[datetime, BeforeValidator(_aware_datetime)]
-RetrievedAt = Annotated[datetime, BeforeValidator(_aware_datetime), AfterValidator(_not_in_future)]
+# Always in UTC, whatever zone the result gives. Without one it is read as UTC.
+When = Annotated[datetime, BeforeValidator(_date_as_time), AfterValidator(_in_utc)]
+RetrievedAt = Annotated[When, AfterValidator(_not_in_future)]
 Year = Annotated[int, Field(ge=1900, le=2100)]
 
 

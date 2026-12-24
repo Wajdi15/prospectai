@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -89,6 +90,51 @@ def test_future_retrieval_dates_are_rejected() -> None:
     item["evidence"][0]["retrieved_at"] = "2999-01-01"
     with pytest.raises(ValidationError, match="future"):
         ResultItem.model_validate(item)
+
+
+def with_time(where: str, value: Any) -> dict[str, Any]:
+    """An item with this time in one of the four places that have one."""
+    item = make_item()
+    if where in ("posted_at", "deadline_at"):
+        item[where] = value
+    else:
+        item[where][0]["retrieved_at"] = value
+    return item
+
+
+def time_in(item: ResultItem, where: str) -> datetime | None:
+    if where in ("posted_at", "deadline_at"):
+        return getattr(item, where)
+    return getattr(item, where)[0].retrieved_at
+
+
+TIMES = ["posted_at", "deadline_at", "evidence", "contacts"]
+
+
+@pytest.mark.parametrize("where", TIMES)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2026-12-01", datetime(2026, 12, 1, tzinfo=UTC)),
+        # Claude sometimes leaves out the zone.
+        ("2026-12-01T10:00:00", datetime(2026, 12, 1, 10, tzinfo=UTC)),
+        ("2026-12-01 10:00", datetime(2026, 12, 1, 10, tzinfo=UTC)),
+        ("2026-12-01T10:00:00Z", datetime(2026, 12, 1, 10, tzinfo=UTC)),
+        ("2026-12-01T23:30:00-05:00", datetime(2026, 12, 2, 4, 30, tzinfo=UTC)),
+        # ProspectAI's own sources pass objects.
+        (datetime(2026, 12, 1, 10), datetime(2026, 12, 1, 10, tzinfo=UTC)),
+    ],
+)
+def test_every_time_is_read_as_utc(where: str, text: Any, expected: datetime) -> None:
+    found = time_in(ResultItem.model_validate(with_time(where, text)), where)
+    assert found == expected
+    assert found is not None and found.tzinfo is UTC
+
+
+@pytest.mark.parametrize("where", TIMES)
+def test_a_time_that_utc_cannot_express_is_a_normal_error(where: str) -> None:
+    with pytest.raises(ValidationError, match="outside the calendar"):
+        ResultItem.model_validate(with_time(where, "0001-01-01T00:00:00+14:00"))
 
 
 def test_long_text_is_truncated_not_rejected() -> None:

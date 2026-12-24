@@ -378,6 +378,16 @@ def test_times_without_a_zone_are_utc(onboarded: TestClient, session: Session) -
     assert report["outcome"] == "imported"
 
 
+def test_an_impossible_time_refuses_only_its_startup(
+    onboarded: TestClient, session: Session
+) -> None:
+    impossible = growing("0001-01-01T00:00:00+14:00")
+    reports = import_startups(onboarded, impossible, named("Beta Example"))
+    assert [report["outcome"] for report in reports] == ["rejected", "imported"]
+    assert "outside the calendar" in reports[0]["reason"]
+    assert only_prospect(session).organization.name == "Beta Example"
+
+
 def test_two_startups_on_one_news_page(onboarded: TestClient, session: Session) -> None:
     reports = import_startups(onboarded, startup(), named("Beta Example"))
     assert [report["outcome"] for report in reports] == ["imported", "imported"]

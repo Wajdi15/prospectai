@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -190,6 +191,48 @@ def test_unexpected_error_rolls_back_the_whole_file(
         paste(onboarded, run, make_result(run["task_id"], items))
     for model in (Organization, Opportunity, Prospect, Evidence, ContactChannel):
         assert count(session, model) == 0
+
+
+@pytest.mark.parametrize(
+    ("agent", "kind"),
+    [("job_hunter", "job"), ("client_hunter", "client"), ("research_hunter", "research")],
+)
+def test_times_without_a_zone_are_utc(
+    onboarded: TestClient, session: Session, agent: str, kind: str
+) -> None:
+    item = make_item(kind=kind, posted_at="2026-12-01T10:00:00", deadline_at="2027-01-31 23:59")
+    item["evidence"][0]["retrieved_at"] = "2026-12-20T10:00:00"
+    item["contacts"][0]["retrieved_at"] = "2026-12-21T10:00:00"
+    run = new_run(onboarded, agent)
+    response = paste(onboarded, run, make_result(run["task_id"], [item]))
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["imported_count"] == 1
+    opportunity = session.scalars(sa.select(Opportunity)).one()
+    assert opportunity.posted_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert opportunity.deadline_at == datetime(2027, 1, 31, 23, 59, tzinfo=UTC)
+    read = {
+        evidence.retrieved_at
+        for evidence in session.scalars(sa.select(Evidence))
+        if evidence.opportunity_id or evidence.contact_id
+    }
+    assert read >= {
+        datetime(2026, 12, 20, 10, tzinfo=UTC),
+        datetime(2026, 12, 21, 10, tzinfo=UTC),
+    }
+
+
+@pytest.mark.parametrize("time", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_an_impossible_time_refuses_only_its_item(
+    onboarded: TestClient, session: Session, time: str
+) -> None:
+    run = new_run(onboarded)
+    other = make_item(url="https://jobs.example.com/acme/other", title="Other", deadline_at=time)
+    response = paste(onboarded, run, make_result(run["task_id"], [other, make_item()]))
+    assert response.status_code == 200, response.text
+    refused, stored = response.json()["run"]["import_report"]
+    assert (refused["outcome"], stored["outcome"]) == ("rejected", "imported")
+    assert refused["reason"] == "deadline_at: This time is outside the calendar."
+    assert count(session, Prospect) == 1
 
 
 def test_channel_owned_by_someone_else_is_not_relinked(

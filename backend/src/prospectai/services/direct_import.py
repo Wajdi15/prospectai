@@ -69,16 +69,11 @@ def denied_host(url: str) -> str | None:
     return host if host and is_denied_host(host) else None
 
 
-def _as_utc(moment: datetime) -> datetime:
-    """Claude sometimes leaves out the time zone."""
-    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
-
-
 def _read_at(item: ResultItem, url: str) -> datetime | None:
     """When this page was read, or None if it is not in the evidence."""
     page = normalize_url(url)
     found = (e.retrieved_at for e in item.evidence if normalize_url(e.source_url) == page)
-    return max(map(_as_utc, found), default=None)
+    return max(found, default=None)
 
 
 def _left_out(what: str, host: str) -> str:
@@ -136,22 +131,18 @@ def allowed_item(item: ResultItem) -> tuple[ResultItem, list[str]]:
     Fields of an advertised job are dropped without one: the agent is told to leave them out.
     """
     warnings: list[str] = []
-    evidence = [
-        e.model_copy(update={"retrieved_at": _as_utc(e.retrieved_at)}) for e in item.evidence
-    ]
-    item = item.model_copy(update={"evidence": evidence})
     contacts = []
     for person in item.contacts:
         denied = denied_host(person.source_url)
         if denied is not None:
             warnings.append(_left_out(person.full_name, denied))
             continue
-        read_at = _as_utc(person.retrieved_at) if person.retrieved_at else None
         channels = _allowed_channels(person.channels, warnings)
-        contacts.append(person.model_copy(update={"channels": channels, "retrieved_at": read_at}))
+        contacts.append(person.model_copy(update={"channels": channels}))
     channels = _allowed_channels(item.channels, warnings)
     policy, quote = _policy(item, warnings)
     page = item.application_policy_url if quote else None
+    evidence = item.evidence
     if quote and page:
         evidence = [*evidence, _policy_evidence(item, page, quote)]
     kept = {
