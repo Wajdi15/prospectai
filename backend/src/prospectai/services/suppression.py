@@ -7,7 +7,6 @@ a person. Nothing is ever removed automatically except entries whose end date ha
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -16,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import SuppressionKind
-from prospectai.db.models import Contact, ContactChannel, Organization, SuppressionEntry
+from prospectai.db.models import Contact, Organization, SuppressionEntry
 from prospectai.services.normalize import domain_of, is_valid_email, normalize_email
 
 DOMAIN_PATTERN = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -85,21 +84,6 @@ def active_entries(session: Session, now: datetime | None = None) -> list[Suppre
     )
 
 
-def listed_contacts(session: Session) -> list[Contact]:
-    """Everybody on the list, by name or by an exact address, as in `match_person`."""
-    entries = active_entries(session)
-    ids = [int(e.value_normalized) for e in entries if e.kind == SuppressionKind.CONTACT]
-    addresses = [e.value_normalized for e in entries if e.kind == SuppressionKind.EMAIL]
-    owners = sa.select(ContactChannel.contact_id).where(
-        ContactChannel.value_normalized.in_(addresses)
-    )
-    return list(
-        session.scalars(
-            sa.select(Contact).where(sa.or_(Contact.id.in_(ids), Contact.id.in_(owners)))
-        )
-    )
-
-
 def entry_label(session: Session, entry: SuppressionEntry) -> str:
     if entry.kind == SuppressionKind.ORGANIZATION:
         organization = session.get(Organization, int(entry.value_normalized))
@@ -129,21 +113,6 @@ class SuppressionIndex:
             if entry is not None:
                 return entry
         return None
-
-    @property
-    def lists_people(self) -> bool:
-        """Whether anybody can be listed: by name, by an exact address, or as the one who leads a
-        research group. A domain says nothing about people."""
-        return any(kind != SuppressionKind.DOMAIN for kind, _ in self.entries)
-
-    def match_person(self, contact_id: int, addresses: Iterable[str]) -> SuppressionEntry | None:
-        """An entry on the person or on one of their exact addresses.
-
-        A blocked domain covers the addresses there, but it says nothing about the person.
-        """
-        keys = [(SuppressionKind.CONTACT, str(contact_id))]
-        keys.extend((SuppressionKind.EMAIL, normalize_email(address)) for address in addresses)
-        return next((self.entries[key] for key in keys if key in self.entries), None)
 
     def match(
         self,

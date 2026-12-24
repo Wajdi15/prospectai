@@ -108,6 +108,16 @@ NAMES = [
     ("Robin van der Sample", "Robin Sample", POSSIBLE),
     ("Prof. Sample", "Sam Sample", POSSIBLE),
     ("Sample Sam", "Sam Sample", POSSIBLE),
+    # So is a short form of the first name, which has at least three letters.
+    ("Sam Sample", "Samuel Sample", POSSIBLE),
+    ("Prof. Alex Sample", "Alexander Sample", POSSIBLE),
+    ("Chris Sample", "Christopher A. Sample", POSSIBLE),
+    ("J. Sam Sample", "Samuel Sample", POSSIBLE),
+    ("Paul Sample", "Paula Sample", POSSIBLE),
+    ("Sam Sample", "Samuel Sample-Example", CLOSE),
+    ("Jo Sample", "Johanna Sample", OTHER),
+    ("Robin Sam Sample", "Robin Samuel Sample", OTHER),
+    ("Sam Berg", "Sam Bergmann", OTHER),
     # The last name of one is among the words of the other: another person or not.
     ("Maria Garcia Lopez", "Maria Garcia", CLOSE),
     ("M. Garcia Lopez", "Maria Garcia", CLOSE),
@@ -172,6 +182,10 @@ RULES = [
     ("J. Robin Sample", "Robin Sample", {"page": True}, UNCLEAR),
     ("Prof. Sample", "Sam Sample", {"page": True}, UNCLEAR),
     ("Sample S.", "S. Sample", {"page": True}, UNCLEAR),
+    ("Sam Sample", "Samuel Sample", {"page": True}, UNCLEAR),
+    ("Sam Sample", "Samuel Sample", {"address": True}, SAME),
+    ("Sam Sample", "Samuel Sample", {"group": True}, UNCLEAR),
+    ("Sam Sample", "Samuel Sample", {}, UNCLEAR),
     ("Sam A. Sample", "Sam Sample", {"address": True}, SAME),
     ("J. Robin Sample", "Robin Sample", {"address": True}, SAME),
     ("Joerg Mueller", "Prof. Dr. J\u00f6rg M\u00fcller", {"address": True}, SAME),
@@ -322,6 +336,14 @@ def test_addresses(
         ("dbis@uni.example.org", False),
         ("li@uni.example.org", True),
         ("library@uni.example.org", False),
+        # A first name alone, but not a subject that begins with it.
+        ("sam@uni.example.org", True),
+        ("sales@uni.example.org", False),
+        ("samuel@uni.example.org", False),
+        # Subjects that are written like a name.
+        ("human.resources@uni.example.org", False),
+        ("computer.science@uni.example.org", False),
+        ("sam.press@uni.example.org", True),
     ],
 )
 def test_private_addresses(address: str, expected: bool) -> None:

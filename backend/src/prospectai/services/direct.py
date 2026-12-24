@@ -9,7 +9,7 @@ is imported here, so all of them can import this.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -47,7 +47,6 @@ from prospectai.services.contact_order import (
     person_rank,
 )
 from prospectai.services.contact_store import (
-    channels_by_user,
     for_the_owner,
     is_personal_address,
     is_shared_office,
@@ -57,7 +56,6 @@ from prospectai.services.contact_store import (
 from prospectai.services.identity import Names, compare_names
 from prospectai.services.normalize import domain_of
 from prospectai.services.sources.websites import is_denied_host
-from prospectai.services.suppression import SuppressionIndex
 
 POLICY_TEXTS = {
     ApplicationPolicy.PAGE_ONLY: "They ask for applications through their page only",
@@ -349,26 +347,6 @@ def person_source(session: Session, kind: ProspectKind, person: Contact) -> str 
     return None
 
 
-def listed_people(
-    suppression: SuppressionIndex,
-    kind: ProspectKind,
-    people: Sequence[Contact],
-    channels: Iterable[tuple[ContactChannel, Contact | None]],
-) -> dict[int, SuppressionEntry]:
-    """Who is on the do-not-contact list, by name or by any exact address of theirs.
-
-    An address that never gets a draft counts too: the user may have listed just that one.
-    """
-    if kind not in ORDERED_KINDS:
-        return {}
-    addresses: dict[int, list[str]] = {person.id: [] for person in people}
-    for channel, contact in channels:
-        if contact is not None and channel.channel_type in EMAIL_TYPES:
-            addresses[contact.id].append(channel.value)
-    entries = ((id_, suppression.match_person(id_, own)) for id_, own in addresses.items())
-    return {id_: entry for id_, entry in entries if entry is not None}
-
-
 def group_leaders(session: Session, university_id: int) -> dict[int, list[Contact]]:
     """Who stands for each research group of a university, by the id of the group.
 
@@ -392,63 +370,6 @@ def group_leaders(session: Session, university_id: int) -> dict[int, list[Contac
     for person in people:
         if leads_group(person.role_title) or person.id in mains:
             found.setdefault(person.organization_id, []).append(person)
-    return found
-
-
-def leaders_of_listed_groups(
-    session: Session, suppression: SuppressionIndex, university_id: int
-) -> list[tuple[Contact, SuppressionEntry]]:
-    """An entry on a group is one on everybody who leads it, wherever their address is shown."""
-    if not suppression.lists_people:
-        return []
-    return [
-        (leader, entry)
-        for group_id, leaders in group_leaders(session, university_id).items()
-        if (entry := suppression.match(organization_ids=(group_id,))) is not None
-        for leader in leaders
-    ]
-
-
-def listed_names(
-    session: Session, suppression: SuppressionIndex, university_id: int
-) -> list[tuple[str, SuppressionEntry]]:
-    """Everybody on the do-not-contact list at a university or in one of its groups.
-
-    A person can be stored at several of these places, and the user listed the one they saw, or
-    the group that this person leads.
-    """
-    if not suppression.lists_people:
-        return []
-    here = sa.or_(Organization.id == university_id, Organization.parent_id == university_id)
-    people = session.scalars(
-        sa.select(Contact)
-        .join(Organization, Contact.organization_id == Organization.id)
-        .where(here)
-        .order_by(Contact.id)
-    ).all()
-    used = channels_by_user(session, [person.id for person in people])
-    of_groups = leaders_of_listed_groups(session, suppression, university_id)
-    entries = {leader.id: entry for leader, entry in of_groups}
-    listed = []
-    for person in people:
-        channels = used.get(person.id, [])
-        addresses = [c.value for c in channels if c.channel_type in EMAIL_TYPES]
-        entry = suppression.match_person(person.id, addresses) or entries.get(person.id)
-        if entry is not None:
-            listed.append((person.full_name, entry))
-    return listed
-
-
-def listed_by_name(
-    names: Sequence[tuple[str, SuppressionEntry]], people: Iterable[Contact]
-) -> dict[int, SuppressionEntry]:
-    """Who can be one of the `listed_names`. "S. Sample" can be Sam, so it counts as listed."""
-    found = {}
-    for person in people:
-        for name, entry in names:
-            if compare_names(person.full_name, name) != Names.DIFFERENT:
-                found[person.id] = entry
-                break
     return found
 
 

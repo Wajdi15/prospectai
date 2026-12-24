@@ -16,7 +16,9 @@ Deduplication:
 Startups, where no job is advertised, are checked first (services/direct_import.py) and are
 identified by their website: each has one opportunity and one prospect in all campaigns. A
 subdomain is the same website when the name is the same. Another startup on a host that is stored
-already is refused, because an organization is known by its host.
+already is refused, because an organization is known by its host. A person of a startup is found
+again under a name with a title or another spelling, and under a short form of it with the same
+address or page of their own. Anybody else is stored as somebody new.
 
 Professors are checked first too, but all professors of a university share its website. So each
 belongs to a research group, an organization below the university without a domain, which has one
@@ -456,9 +458,13 @@ class ResearchImporter:
         if opportunity is not None:
             same_page = Prospect.opportunity_id == opportunity.id
             known = self._direct_prospect(item.kind, demo, same_page)
-        organization = self._direct_organization(
+        found, domain = self._find_startup(
             item.organization, demo, known.organization if known else None
         )
+        item, private = self._without_private_addresses(item, found)
+        checked = replace(checked, item=item)
+        outcome.warnings += private
+        organization = self._stored(found, item.organization, demo, domain)
         same_organization = Prospect.organization_id == organization.id
         prospect = self._direct_prospect(item.kind, demo, same_organization) or known
         if prospect is not None:
@@ -470,7 +476,7 @@ class ResearchImporter:
             opportunity.last_seen_at = utcnow()
             opportunity.description = opportunity.description or item.summary
         self._update_direct(opportunity, checked)
-        self._sources_and_people(item, opportunity, organization, run, outcome, each_excerpt=True)
+        self._sources_and_people(item, opportunity, organization, run, outcome)
 
         if prospect is not None:
             outcome.outcome = "duplicate"
@@ -484,6 +490,61 @@ class ResearchImporter:
         self.session.flush()
         outcome.prospect_id = prospect.id
         return outcome
+
+    def _under_stored_name(
+        self, data: ResultContact, team: Sequence[ResultContact], organization: Organization
+    ) -> ResultContact:
+        """A person of a startup with the name they are stored with, so that "Dr. Sam Sample" is
+        not a second person. Anybody who is not found again is new, which never refuses the item.
+        """
+        person = self._stored_team_member(data, team, self._people_of(organization))
+        return data.model_copy(update={"full_name": person.full_name}) if person else data
+
+    def _stored_team_member(
+        self, data: ResultContact, team: Sequence[ResultContact], stored: Sequence[Contact]
+    ) -> Contact | None:
+        written_so = normalize_name(data.full_name)
+        for person in stored:
+            if person.normalized_name == written_so:
+                return person  # a name is stored only once
+        fits = {person.id: compare_names(data.full_name, person.full_name) for person in stored}
+        for person in stored:
+            if fits[person.id] == Names.EQUAL:
+                return person
+        possible = [person for person in stored if fits[person.id] == Names.POSSIBLE]
+        if not possible:
+            return None
+        used = channels_by_user(self.session, [person.id for person in possible])
+        page = self._own_page(data, team, stored)
+        found = []
+        for person in possible:
+            clues = compare_addresses(
+                data.full_name, _addresses(data.channels),
+                person.full_name, _addresses(used.get(person.id, [])),
+            )  # fmt: skip
+            is_same_page = page is not None and page == normalize_url(person.profile_url or "")
+            if is_same_page or (clues.address and clues.named):
+                found.append(person)
+        return found[0] if len(found) == 1 else None  # "S. Sample" can be Sam or Sara
+
+    def _own_page(
+        self, data: ResultContact, team: Sequence[ResultContact], stored: Sequence[Contact]
+    ) -> str | None:
+        """The profile of a person of a startup, unless it shows others too, as a team page does."""
+        if data.profile_url is None:
+            return None
+        page = normalize_url(data.profile_url)
+        others = [person for person in team if person is not data]
+        shown = [url for person in others for url in (person.source_url, person.profile_url)]
+        rows = self.session.execute(
+            sa.select(Contact.full_name, Contact.profile_url, Evidence.source_url)
+            .outerjoin(Evidence, Evidence.contact_id == Contact.id)
+            .where(Contact.id.in_([person.id for person in stored]))
+        )
+        for name, *urls in rows:
+            if compare_names(name, data.full_name) == Names.DIFFERENT:
+                shown += urls
+        return None if page in {normalize_url(url) for url in shown if url} else page
 
     def _new_direct_prospect(
         self, item: ResultItem, opportunity: Opportunity, organization: Organization,
@@ -612,17 +673,16 @@ class ResearchImporter:
         return outcome
 
     def _without_private_addresses(
-        self, item: ResultItem, university: Organization | None
+        self, item: ResultItem, organization: Organization | None
     ) -> tuple[ResultItem, list[str]]:
-        """Compared with everybody who is stored at the university, too."""
-        if university is None or not item.channels:
+        """Compared with everybody who is stored at the startup or university, too."""
+        if organization is None or not item.channels:
             return item, []
+        id_ = organization.id
         names = self.session.scalars(
             sa.select(Contact.full_name)
             .join(Organization, Contact.organization_id == Organization.id)
-            .where(
-                sa.or_(Organization.id == university.id, Organization.parent_id == university.id)
-            )
+            .where(sa.or_(Organization.id == id_, Organization.parent_id == id_))
         )
         item, warnings = without_private_addresses(item, names)
         if not can_be_reached(item):
@@ -999,9 +1059,8 @@ class ResearchImporter:
         organization: Organization,
         run: ResearchRun,
         outcome: ItemOutcome,
-        *,
-        each_excerpt: bool = False,
     ) -> list[Contact]:
+        is_startup = item.kind == ProspectKind.STARTUP
         for evidence in item.evidence:
             self._evidence(
                 evidence.source_url,
@@ -1011,16 +1070,17 @@ class ResearchImporter:
                 source_type=evidence.source_type,
                 retrieved_at=evidence.retrieved_at,
                 excerpt=evidence.excerpt,
-                each_excerpt=each_excerpt,
+                each_excerpt=is_startup,
                 opportunity_id=opportunity.id,
                 organization_id=organization.id,
             )
 
         retrieved_at = max(e.retrieved_at for e in item.evidence)
-        contacts = [
-            self._contact(contact, organization, run, retrieved_at, outcome)
-            for contact in item.contacts
-        ]
+        contacts = []
+        for data in item.contacts:
+            if is_startup:
+                data = self._under_stored_name(data, item.contacts, organization)
+            contacts.append(self._contact(data, organization, run, retrieved_at, outcome))
         for channel in item.channels:
             self._channel(channel, run, retrieved_at, outcome, organization=organization)
         return contacts
@@ -1058,10 +1118,10 @@ class ResearchImporter:
             organization = _by_name(data, self._namesakes(data, demo))
         return self._stored(organization, data, demo, None if is_group else data.domain)
 
-    def _direct_organization(
+    def _find_startup(
         self, data: ResultOrganization, demo: bool, known: Organization | None
-    ) -> Organization:
-        """The organization of a startup, new or stored.
+    ) -> tuple[Organization | None, str | None]:
+        """The stored organization of a startup, and the domain it can still take.
 
         Demo and real data never share one, and a research group is never a startup. `known` is
         that of a prospect with the same page. It is taken when nobody else has the domain.
@@ -1080,7 +1140,7 @@ class ResearchImporter:
             namesakes = self._namesakes(data, demo)
             organization = _by_subdomain(data, namesakes) or _by_name(data, namesakes)
         # A domain can be stored only once, so this one may have to do without it.
-        return self._stored(organization, data, demo, None if holder else domain)
+        return organization, None if holder else domain
 
     def _with_domain(self, domain: str | None) -> Organization | None:
         if not domain:

@@ -51,8 +51,9 @@ For each startup, return one item with:
   3. head of product, AI or data lead, engineering manager, team lead, or the person in charge
      of hiring.
 
-  `role_title` is the published title, copied exactly and in its own language: do not
-  translate, shorten or improve it. Set `is_decision_maker` to true for the first two groups.
+  `full_name` is the name without titles. `role_title` is the published title, copied exactly
+  and in its own language: do not translate, shorten or improve it. Set `is_decision_maker` to
+  true for the first two groups.
   Add a person's own email address to their `channels` only when a page prints it. When no page
   names anybody, leave `contacts` out.
 * `channels`: the published ways to reach the startup. Each result needs at least one, here or

@@ -73,6 +73,7 @@ ROBOTICS = f"https://{HOST}/robotics"
 SAM = f"sam.sample@{HOST}"
 ROBIN = f"robin.sample@{HOST}"
 OFFICE = f"cs-office@{HOST}"
+DBIS = f"dbis@{HOST}"  # can be that of a group or of its professor
 LINKEDIN = "https://www.linkedin.com/in/sam-sample"
 
 NO_WORK = "No publication or project with a source."
@@ -618,7 +619,9 @@ def test_an_office_address_given_to_two_professors(onboarded: TestClient, sessio
     reports = import_professors(
         onboarded,
         professor(contacts=[sam(own(OFFICE))], channels=[]),
-        other_professor(contacts=[robin(own(OFFICE, ROBIN_PROFILE))], channels=[email(ROBIN)]),
+        other_professor(
+            contacts=[robin(own(OFFICE, ROBIN_PROFILE), own(ROBIN, ROBIN_PROFILE))], channels=[]
+        ),
     )
     assert [r["outcome"] for r in reports] == ["imported", "imported"]
     assert len(reports[1]["warnings"]) == 1
@@ -635,13 +638,14 @@ def test_address_of_another_professor_as_an_office(onboarded: TestClient) -> Non
 
 
 def test_office_that_turns_out_to_be_another_professor(onboarded: TestClient) -> None:
-    """Robin's page named Sam's address. Since Sam is stored with it, it is nobody's office."""
-    (first,) = import_professors(onboarded, other_professor(channels=[email(SAM, ROBOTICS)]))
-    (second,) = import_professors(onboarded, professor())
+    """Robin's page named an address of Sam. Since Sam is stored with it, it is nobody's office."""
+    (first,) = import_professors(onboarded, other_professor(channels=[email(DBIS, ROBOTICS)]))
+    assert values(eligibility(onboarded, first["prospect_id"])) == [ROBIN, DBIS]
+    (second,) = import_professors(onboarded, professor(contacts=[sam(own(DBIS))]))
     assert second["warnings"] == [
         "An address is no longer shown for Robotics Group, because it belongs to Sam Sample."
     ]
-    assert values(eligibility(onboarded, second["prospect_id"])) == [SAM, OFFICE]
+    assert values(eligibility(onboarded, second["prospect_id"])) == [DBIS, OFFICE]
     assert values(eligibility(onboarded, first["prospect_id"])) == [ROBIN]
     row = onboarded.get("/api/prospects", params={"q": "robotics"}).json()["items"][0]
     assert row["eligibility_status"] == "eligible"
@@ -656,12 +660,12 @@ def test_own_address_repeated_as_the_office(onboarded: TestClient) -> None:
 
 def test_office_address_that_turns_out_to_be_the_professors(onboarded: TestClient) -> None:
     (report,) = import_professors(
-        onboarded, professor(contacts=[sam()], channels=[email(SAM, GROUP)])
+        onboarded, professor(contacts=[sam()], channels=[email(DBIS, GROUP)])
     )
-    import_professors(onboarded, professor())
+    import_professors(onboarded, professor(contacts=[sam(own(DBIS))]))
     found = eligibility(onboarded, report["prospect_id"])
     assert [(c["value"], c["contact_name"]) for c in found["channels"]] == [
-        (SAM, "Sam Sample"),
+        (DBIS, "Sam Sample"),
         (OFFICE, None),
     ]
 

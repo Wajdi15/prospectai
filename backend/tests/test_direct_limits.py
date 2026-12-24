@@ -903,7 +903,7 @@ def test_one_listed_address_covers_the_person(
     assert found["greets"] == ("Robin Sample" if kind == ProspectKind.STARTUP else None)
 
 
-def test_listed_address_leaves_job_prospects_as_before(
+def test_listed_address_counts_for_job_prospects_too(
     onboarded: TestClient, session: Session
 ) -> None:
     startup = make_startup(session)
@@ -915,8 +915,8 @@ def test_listed_address_leaves_job_prospects_as_before(
     add_channel(session, cto, ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, second)
     do_not_contact(onboarded, session, "Sam Sample", second)
     found = statuses(onboarded, job)
-    assert found.pop(second) == "ineligible"
-    assert set(found.values()) == {"eligible"}
+    assert {found.pop(second), found.pop(CTO)} == {"ineligible"}
+    assert found and set(found.values()) == {"eligible"}
 
 
 def test_blocked_domain_does_not_list_the_person(onboarded: TestClient, session: Session) -> None:

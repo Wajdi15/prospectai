@@ -20,6 +20,7 @@ from prospectai.db.enums import ApplicationPolicy, ProspectKind, SignalType
 from prospectai.db.models import Opportunity, Organization
 from prospectai.schemas.direct import DirectSignal, is_undated, read_signal
 from prospectai.schemas.research import (
+    EMAIL_CHANNEL_TYPES,
     GROWTH_SIGNS,
     RESEARCH_WORK,
     ResultChannel,
@@ -229,6 +230,28 @@ def allowed_item(item: ResultItem) -> tuple[ResultItem, list[str]]:
     return item.model_copy(update=kept), warnings
 
 
+def without_private_addresses(
+    item: ResultItem, names: Iterable[str]
+) -> tuple[ResultItem, list[str]]:
+    """The item without addresses of people among those of the organization, and a warning for each.
+
+    Claude may put the address of a person there, whose it does not know, and call it that of an
+    office. It would greet the CTO or the professor and reach somebody else. One that a contact
+    has too is given twice.
+    """
+    names = list(names)
+    known = {normalize_email(c.value) for person in item.contacts for c in person.channels}
+    offices = [
+        channel
+        for channel in item.channels
+        if channel.type not in EMAIL_CHANNEL_TYPES
+        or normalize_email(channel.value) in known
+        or not is_private_address(channel.value, names)
+    ]
+    warnings = [NOT_AN_OFFICE] * (len(item.channels) - len(offices))
+    return item.model_copy(update={"channels": offices}), warnings
+
+
 def can_be_reached(item: ResultItem) -> bool:
     channels = [*item.channels, *(c for person in item.contacts for c in person.channels)]
     return any(channel.type in WAYS_TO_WRITE for channel in channels)
@@ -348,6 +371,8 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
     if website is None or denied_host(website) or domain_of(website) in SHARED_HOSTS:
         raise DirectItemError("No website is given.")
     allowed, warnings = allowed_item(item)
+    # Compared with people who are left out, too: their addresses are not those of an office.
+    allowed, private = without_private_addresses(allowed, [p.full_name for p in item.contacts])
     if not can_be_reached(allowed):
         raise DirectItemError(NO_WAY_TO_WRITE)
     published = item.signal.date if item.signal else None
@@ -357,7 +382,7 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
         "title": signal.title,
         "posted_at": datetime.combine(published, time(), UTC) if published else None,
     }
-    return CheckedItem(allowed.model_copy(update=stored), signal, warnings)
+    return CheckedItem(allowed.model_copy(update=stored), signal, [*warnings, *private])
 
 
 # --- professors -----------------------------------------------------------------------------
@@ -420,27 +445,6 @@ def _named_group(item: ResultItem) -> ResultGroup | None:
     return group.model_copy(update={"url": item.url}) if denied_host(group.url) else group
 
 
-def without_private_addresses(
-    item: ResultItem, names: Iterable[str]
-) -> tuple[ResultItem, list[str]]:
-    """The item without addresses of people among those of the group, and a warning for each.
-
-    Claude may put the address of a person there, whose it does not know. As an office it would
-    greet the professor and reach somebody else. One that a contact has too is given twice.
-    """
-    names = list(names)
-    known = {normalize_email(c.value) for person in item.contacts for c in person.channels}
-    offices = [
-        channel
-        for channel in item.channels
-        if channel.type != "published_professional_email"
-        or normalize_email(channel.value) in known
-        or not is_private_address(channel.value, names)
-    ]
-    warnings = [NOT_AN_OFFICE] * (len(item.channels) - len(offices))
-    return item.model_copy(update={"channels": offices}), warnings
-
-
 def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
     """Raises DirectItemError with the first reason that applies. `today` is the UTC date."""
     signal = _research_work(item, today)
@@ -450,8 +454,7 @@ def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
         raise DirectItemError("The page of the publication or project is not in the evidence.")
     allowed, warnings = allowed_item(item)
     professor_of(allowed)  # refuses an item that does not say who it is about
-    names = [person.full_name for person in allowed.contacts]
-    allowed, private = without_private_addresses(allowed, names)
+    allowed, private = without_private_addresses(allowed, [p.full_name for p in item.contacts])
     if not can_be_reached(allowed):
         raise DirectItemError(NO_WAY_TO_WRITE)
     group = _named_group(allowed)

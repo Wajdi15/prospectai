@@ -49,7 +49,7 @@ from prospectai.services.drafts import target
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.research_tasks import RunRequest, create_run
 from tests.research_data import make_item, make_result, new_run
-from tests.test_outreach import eligibility
+from tests.test_outreach import eligibility, import_items
 
 TODAY = utcnow().date()
 NOW = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1283,3 +1283,114 @@ def test_is_newer_compares_days_and_else_years() -> None:
 
 def test_every_channel_type_has_a_name_for_the_warning() -> None:
     assert set(CHANNEL_NAMES) == set(get_args(ResultChannelType))
+
+
+# --- the same person under another name -----------------------------------------------------
+
+SAM_ACME = "sam.sample@acme.example.com"
+SAM_PAGE = "https://acme.example.com/team/sam"
+
+
+def own_email(value: str) -> dict[str, Any]:
+    return email(value, TEAM, type="published_professional_email")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "people"),
+    [
+        # Without titles and spelling the name is the same.
+        ({}, {"name": "Dr. Sam Sample"}, 1),
+        ({"name": "Prof. Dr. Sam Sample"}, {}, 1),
+        ({}, {"name": "Sample, Sam"}, 1),
+        ({"name": "J\u00f6rg M\u00fcller"}, {"name": "Joerg Mueller"}, 1),
+        # A short form needs the address or a page of their own.
+        ({}, {"name": "Samuel Sample"}, 2),
+        ({"channels": [own_email(SAM_ACME)]},
+         {"name": "Samuel Sample", "channels": [own_email(SAM_ACME)]}, 1),
+        ({"channels": [own_email(SAM_ACME)]}, {"name": "Samuel Sample"}, 2),
+        ({"profile_url": TEAM}, {"name": "S. Sample", "profile_url": TEAM}, 2),
+        ({"profile_url": SAM_PAGE}, {"name": "Samuel Sample"}, 2),
+        # A mailbox that is named after neither can be that of anybody.
+        ({"channels": [own_email("x7@acme.example.com")]},
+         {"name": "Samuel Sample", "channels": [own_email("x7@acme.example.com")]}, 2),
+        # Somebody else, also with the address of the first one.
+        ({}, {"name": "Robin Sample"}, 2),
+        ({"channels": [own_email(SAM_ACME)]},
+         {"name": "Robin Sample", "channels": [own_email(SAM_ACME)]}, 2),
+        ({"name": "S. Sample"}, {"name": "S. Sample"}, 1),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("in_one_result", [True, False])
+def test_person_of_a_startup_is_found_again(
+    onboarded: TestClient, session: Session, first: dict[str, Any], second: dict[str, Any],
+    people: int, in_one_result: bool,
+) -> None:  # fmt: skip
+    kim = person("Kim Example", "CEO")
+    found = [
+        person(entry.get("name", "Sam Sample"), "CTO",
+               **{key: value for key, value in entry.items() if key != "name"})
+        for entry in (first, second)
+    ]  # fmt: skip
+    if in_one_result:
+        (report,) = import_startups(onboarded, startup(contacts=[kim, *found]))
+    else:
+        import_startups(onboarded, startup(contacts=[kim, found[0]]))
+        (report,) = import_startups(onboarded, startup(contacts=[found[1], kim]))
+    assert report["outcome"] != "rejected"
+    names = [contact.full_name for contact in rows(session, Contact)]
+    assert len(names) == people + 1 and names[:2] == ["Kim Example", found[0]["full_name"]]
+
+
+@pytest.mark.parametrize(("in_one_result", "people"), [(False, 1), (True, 2)])
+def test_page_of_their_own_finds_a_person_again(
+    onboarded: TestClient, session: Session, in_one_result: bool, people: int
+) -> None:
+    """A page that one result gives for two names is not the page of one person."""
+    first = person("Sam Sample", "CTO", profile_url=SAM_PAGE)
+    second = person("S. Sample", "CTO", profile_url=SAM_PAGE)
+    for contacts in ([first, second],) if in_one_result else ([first], [second]):
+        (report,) = import_startups(onboarded, startup(contacts=contacts))
+        assert report["outcome"] != "rejected"
+    assert len(rows(session, Contact)) == people
+
+
+def test_short_name_that_fits_two_people_is_nobody_known(
+    onboarded: TestClient, session: Session
+) -> None:
+    pages = [f"https://acme.example.com/team/{name}" for name in ("sam", "sara")]
+    team = [person("Sam Sample", "CTO", channels=[own_email("s.sample@acme.example.com")]),
+            person("Sara Sample", "CEO", profile_url=pages[1])]  # fmt: skip
+    import_startups(onboarded, startup(contacts=team))
+    short = person(
+        "S. Sample", "CTO", profile_url=pages[1], channels=[own_email("s.sample@acme.example.com")]
+    )
+    (report,) = import_startups(onboarded, startup(contacts=[short]))
+    assert report["outcome"] != "rejected"
+    names = [contact.full_name for contact in rows(session, Contact)]
+    assert names == ["Sam Sample", "Sara Sample", "S. Sample"]
+
+
+def test_older_contacts_with_one_name_stay_two(onboarded: TestClient, session: Session) -> None:
+    """Stored before the title was left out. The name as it is written leads to its own row."""
+    import_items(onboarded, [make_item()])
+    organization = rows(session, Organization)[0]
+    row = Contact(
+        organization_id=organization.id, full_name="Dr. Sam Sample", normalized_name="dr sam sample"
+    )
+    session.add(row)
+    session.commit()
+    for name, role in (("Dr. Sam Sample", "CTO"), ("Sam Sample", "CEO")):
+        (report,) = import_startups(onboarded, startup(contacts=[person(name, role)]))
+        assert report["outcome"] != "rejected"
+    assert len(rows(session, Contact)) == 2
+
+
+@pytest.mark.parametrize("agent", ["job_hunter", "client_hunter", "research_hunter"])
+def test_other_agents_store_people_as_before(
+    onboarded: TestClient, session: Session, agent: str
+) -> None:
+    import_startups(onboarded, startup(contacts=[person("Sam Sample", "CTO")]))
+    item = make_item(kind=agent.partition("_")[0])
+    item["contacts"][0]["full_name"] = "Dr. Sam Sample"
+    import_items(onboarded, [item], agent=agent)
+    assert [c.full_name for c in rows(session, Contact)] == ["Sam Sample", "Dr. Sam Sample"]

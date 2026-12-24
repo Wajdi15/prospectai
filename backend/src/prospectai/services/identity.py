@@ -1,12 +1,16 @@
-"""Whether two published names belong to one professor.
+"""Whether two published names belong to one person, and whose an address can be.
 
 All professors of a university share its website, its offices and often a surname. A wrong match
 means a real email that praises somebody else's work, so when in doubt the answer is "unclear",
 and the result is refused with a reason the user can read.
 
-`identify` is the only place that decides. It compares the names, and `Clues` say what else the
-two have in common. `compare_addresses` finds out what their addresses say. Everything here is
-pure, with one row for each rule in tests/test_identity.py.
+`identify` is the only place that decides about professors. It compares the names, and `Clues` say
+what else the two have in common. `compare_addresses` finds out what their addresses say.
+
+The do-not-contact list needs the opposite: whoever can be a listed person counts as listed. For
+that `compare_names` is enough, and `can_be_address_of` does the same for an address.
+
+Everything here is pure, with one row for each rule in tests/test_identity.py.
 
 Names are folded here in a way of its own: "Müller" is "Mueller" and also "Muller". The keys of
 `normalize_name` are stored and used by every agent, so they do not follow these rules.
@@ -19,6 +23,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 
 from prospectai.services.contact_order import OFFICE_WORDS, is_office_address
 
@@ -99,11 +104,28 @@ _PARTICLES = frozenset(
 _WRITTEN_UMLAUT = re.compile(r"(o|(?<![aeq])u)e")
 _WRITTEN_UMLAUT_IN_LAST = re.compile(r"(a|o|(?<![aeq])u)e")  # "Michael" is not "Michal"
 _LONG_ENOUGH = 4  # shorter names are part of other words: "Li" of "library"
+_SHORT_FORM = 3  # letters: "Sam" is short for "Samuel", but "Jo" can be too many names
+# What a mailbox is about. "human.resources@" and "robotics@" are neither written after somebody
+# nor after Rob.
+_SUBJECTS = frozenset(
+    {
+        "accounting", "accounts", "affairs", "billing", "business", "care", "client", "clients",
+        "communication", "communications", "community", "compliance", "computer", "computing",
+        "customer", "customers", "data", "desk", "developer", "developers", "development",
+        "engineering", "events", "finance", "front", "human", "innovation", "investor",
+        "investors", "legal", "marketing", "media", "network", "new", "news", "open",
+        "operations", "orders", "partner", "partners", "partnerships", "people", "press",
+        "privacy", "procurement", "product", "products", "protection", "public", "relations",
+        "research", "resources", "robotics", "robotik", "sales", "science", "sciences",
+        "security", "software", "source", "startup", "startups", "student", "students",
+        "systems", "technology", "ventures", "web",
+    }
+)  # fmt: skip
 
 
 class Names(StrEnum):
     EQUAL = "equal"
-    POSSIBLE = "possible"  # one of them has an initial, or a middle name more
+    POSSIBLE = "possible"  # one of them has an initial, a short form, or a middle name more
     CLOSE = "close"  # one of them has a last name more, or an umlaut less
     DIFFERENT = "different"
 
@@ -254,6 +276,7 @@ def _words_of(token: str) -> list[_Word]:
     ]
 
 
+@lru_cache(maxsize=4096)  # one check compares a list of people with every listed one
 def _parse(name: str) -> _Name | None:
     text = _REMARK.sub("", _APOSTROPHES.sub("", " ".join(name.split())))
     text = text.title() if text.isupper() else text
@@ -289,16 +312,24 @@ def _is_within(few: Sequence[_Word], many: Sequence[_Word]) -> bool:
     return all(any(word.fits(other) for other in rest) for word in few)
 
 
+def _is_short_form(one: _Word, two: _Word) -> bool:
+    """Whether one first name is the beginning of the other, as "Sam" of "Samuel"."""
+    pairs = (sorted((a, b), key=len) for a in one.spelled for b in two.spelled)
+    return any(len(short) >= _SHORT_FORM and long.startswith(short) for short, long in pairs)
+
+
 def _can_be_one(one: Sequence[_Word], two: Sequence[_Word]) -> bool:
     """Whether first and middle names do not contradict each other."""
     if not one or not two:
         return True
-    if one[0].fits(two[0]):
+    if one[0].fits(two[0]) or _is_short_form(one[0], two[0]):
         few, many = sorted((one[1:], two[1:]), key=len)
         return _is_within(few, many)
     # "J. Robin Sample" is known as Robin.
     for names, others in ((one, two), (two, one)):
-        if names[0].short and len(names) > 1 and not others[0].short and names[1].equals(others[0]):
+        if not names[0].short or len(names) == 1 or others[0].short:
+            continue
+        if names[1].equals(others[0]) or _is_short_form(names[1], others[0]):
             return _can_be_one(names[1:], others)
     return False
 
@@ -470,15 +501,99 @@ def compare_addresses(
     return Clues(address=False if all(own) else None)
 
 
+def _local_words(value: str) -> list[str]:
+    return [word for word in re.split(r"[\W\d_]+", value.partition("@")[0].casefold()) if word]
+
+
+def _is_first_name(word: str, person: _Name) -> bool:
+    """Whether "sam@" is that of Sam Sample or of Samuel Sample."""
+    if any(not own.short and word in own.spelled for own in person.given):
+        return True
+    is_long_enough = len(word) >= _SHORT_FORM and word not in _SUBJECTS
+    return is_long_enough and any(
+        long.startswith(word) for own in person.given[:1] for long in own.spelled
+    )
+
+
 def is_private_address(value: str, names: Iterable[str]) -> bool:
     """Whether an email address looks like that of one person: by its form, or by these names."""
     if is_office_address(value):
         return False
-    local = value.partition("@")[0].casefold()
-    if _FIRST_AND_LAST.fullmatch(local):
+    words = _local_words(value)
+    is_subject = _SUBJECTS.issuperset(words)
+    if not is_subject and _FIRST_AND_LAST.fullmatch(value.partition("@")[0].casefold()):
         return True
-    people = (parsed for name in names if (parsed := _parse(name)))
-    return any(_has_last_name(value, person) for person in people)
+    people = [parsed for name in names if (parsed := _parse(name))]
+    return any(
+        _has_last_name(value, person) or (len(words) == 1 and _is_first_name(words[0], person))
+        for person in people
+    )
+
+
+def _is_made_of(text: str, names: Sequence[_Word]) -> bool:
+    """Whether it consists of the beginnings of these names, in order: "s", "sam" or "hp"."""
+    if not text or not names:
+        return not text
+    first, *others = names
+    return _is_made_of(text, others) or any(
+        long.startswith(text[:count]) and _is_made_of(text[count:], others)
+        for long in first.spelled
+        for count in range(1, len(text) + 1)
+    )
+
+
+def _stands_for_given(text: str, given: Sequence[_Word]) -> bool:
+    """Whether a part of an address can stand for the first names: "s", "samuel" or "robin"."""
+    if not given:
+        return True  # "Prof. Sample" can have any
+    if any(word.fits(_Word(frozenset({text}), short=len(text) == 1)) for word in given):
+        return True
+    # The first few are enough, and more would take long for a name of a hundred letters.
+    return _is_made_of(text, given[:3]) or _is_short_form(_Word(frozenset({text})), given[0])
+
+
+def can_be_address_of(value: str, name: str) -> bool:
+    """Whether an address can be that of this person: "sam@", "s.sample@" or "ssample2@".
+
+    `is_private_address` only says that it is somebody's. Here "robin.sample@" is not that of Sam
+    Sample, but "samuel.sample@" is, as in `compare_names`.
+    """
+    person, words = _parse(name), _local_words(value)
+    if person is None or not words or is_office_address(value):
+        return False
+    surnames = {
+        spelled
+        for word in (*person.given[1:], *person.last_words, person.last)
+        if not word.short and _PARTICLES.isdisjoint(word.spelled)
+        for spelled in word.spelled
+    }
+    if len(words) == 1 and any(words[0].removeprefix(own) in OFFICE_WORDS for own in surnames):
+        return False  # "samplelab@"
+    if len(words) == 1 and _can_be_first_name(words[0], person):
+        return True
+    for surname in surnames:
+        if surname in words:
+            others = list(words)
+            others.remove(surname)
+            if not others or any(_stands_for_given(other, person.given) for other in others):
+                return True
+        if any(_is_joined_name(word, surname, person.given) for word in words):
+            return True
+    return False
+
+
+def _can_be_first_name(word: str, person: _Name) -> bool:
+    """ "samuel@" for Sam Sample, too. So "samberg@" counts: nobody has said whose it is."""
+    is_longer = any(
+        not own.short and _is_short_form(_Word(frozenset({word})), own) for own in person.given[:1]
+    )
+    return _is_first_name(word, person) or (is_longer and word not in _SUBJECTS)
+
+
+def _is_joined_name(word: str, surname: str, given: Sequence[_Word]) -> bool:
+    """ "ssample", "samuelsample" and "samples" for Sam Sample."""
+    rests = {word.removesuffix(surname), word.removeprefix(surname)} - {word, ""}
+    return bool(given) and any(_stands_for_given(rest, given) for rest in rests)
 
 
 def words_beyond_name(text: str, name: str) -> set[str]:

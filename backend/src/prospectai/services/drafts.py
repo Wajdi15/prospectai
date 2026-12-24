@@ -315,8 +315,6 @@ def warnings_for(prospect: Prospect | None, subject: str, body: str) -> list[str
 
 
 def ensure_nobody_listed_is_named(target: DraftTarget, subject: str, body: str) -> None:
-    if target.prospect.kind not in DIRECT_KINDS:
-        return
     name = listed_name(target.eligibility, subject, body)
     if name is not None:
         raise DraftError(

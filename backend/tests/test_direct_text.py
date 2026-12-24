@@ -956,13 +956,13 @@ def test_late_result_naming_a_listed_person(onboarded: TestClient, session: Sess
     assert paste(onboarded, run, result(run["task_id"], body=body)).status_code == 200
 
 
-def test_job_draft_may_name_a_listed_person(onboarded: TestClient, session: Session) -> None:
+def test_job_draft_must_not_name_a_listed_person(onboarded: TestClient, session: Session) -> None:
     organization = make_startup(session).organization
     job = add_prospect(session, organization, ProspectKind.JOB, "Engineer", "https://job.example")
     draft_id = write_to(onboarded, job, JOBS).json()["id"]
     edit(onboarded, draft_id, body="Dear Sam Sample,\n\nHello.")
     do_not_contact(onboarded, session, "Sam Sample")
-    assert approve(onboarded, draft_id) == (200, "approved")
+    assert approve(onboarded, draft_id) == (409, NAMES.format("Sam Sample"))
 
 
 # --- fields and labels ----------------------------------------------------------------------

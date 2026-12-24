@@ -986,12 +986,12 @@ def test_office_with_a_person_at_the_university(onboarded: TestClient, session: 
 
 
 def test_address_of_a_secretary_is_no_office(onboarded: TestClient) -> None:
-    """Kim's own address says whose it is, so another group does not show it as an office."""
+    """Kim's own address says whose it is, so another group does not get it as an office."""
     import_professors(onboarded, professor(contacts=[sam(own(SAM)), kim(own(KIM, GROUP))]))
     (report,) = import_professors(
         onboarded, other_professor(channels=[email(KIM, ROBOTICS), email(OFFICE, ROBOTICS)])
     )
-    assert len(report["warnings"]) == 1 and report["warnings"][0].startswith(TAKEN)
+    assert report["warnings"] == [NOT_AN_OFFICE]
     assert values(eligibility(onboarded, report["prospect_id"])) == [ROBIN, OFFICE]
 
 

@@ -60,9 +60,7 @@ from prospectai.schemas.drafts import (
     DraftTaskSignal,
 )
 from prospectai.services.direct import (
-    is_own_work,
     known_addresses,
-    leaders_of_listed_groups,
     organization_label,
     own_evidence,
     waiting_email_runs,
@@ -73,6 +71,7 @@ from prospectai.services.direct_text import (
     POSITION_LABELS,
     ListedNames,
     greeting_line,
+    is_readers_work,
 )
 from prospectai.services.drafts import (
     DraftError,
@@ -84,6 +83,7 @@ from prospectai.services.drafts import (
     target,
 )
 from prospectai.services.http_client import SafeHttpClient
+from prospectai.services.listed_people import ListedPeople
 from prospectai.services.normalize import (
     InvalidUrlError,
     normalize_name,
@@ -106,7 +106,7 @@ from prospectai.services.resume.organization_copy import (
 )
 from prospectai.services.resume.postings import PostingError
 from prospectai.services.robots import RobotsCache
-from prospectai.services.suppression import SuppressionIndex, listed_contacts
+from prospectai.services.suppression import SuppressionIndex
 
 DRAFT_RULES = [
     "Write only the message body: a greeting, the message and a closing phrase such as "
@@ -169,42 +169,50 @@ def _cut(text: str | None, limit: int) -> str | None:
 
 class _Texts:
     """Texts for an advertised job, client work or research post: written addresses in
-    quotations are taken out, and everything else stays as it is stored."""
+    quotations are taken out, and the names of people there who are on the do-not-contact list.
+    Everything else stays as it is stored."""
+
+    def __init__(self, session: Session, prospect: Prospect) -> None:
+        self._names = _listed_names(session, prospect)
 
     def quoted(self, text: str | None) -> str | None:
-        return without_addresses(text)
+        return self.stored(without_addresses(text))
 
     def stored(self, text: str | None) -> str | None:
-        return text
+        return self._names.removed_from(text) if text else text
 
     def cut(self, text: str | None, limit: int) -> str | None:
-        return _cut(text, limit)
+        # Names once more: half of somebody else's can be the name of a listed person.
+        return self.stored(_cut(text, limit))
 
     def url(self, url: str | None) -> str | None:
         return url
 
 
-def _listed_names(session: Session, organization: Organization | None) -> ListedNames:
-    """The do-not-contact list, for texts about this organization.
+def _listed_names(session: Session, prospect: Prospect) -> ListedNames:
+    """The do-not-contact list, for texts about the organization of this prospect.
 
-    For a research group it includes whoever leads a listed group of the same university.
+    It includes everybody there who can be a listed person, and whoever leads a listed group.
     Everybody else at the organization, its parent and the parent's other groups keeps their name.
+    A startup or professor is not told about anybody else on the list either.
     """
-    listed, organizations = listed_contacts(session), with_university(organization)
-    if organization is not None and organization.parent_id is not None:
-        index = SuppressionIndex.load(session)
-        leaders = leaders_of_listed_groups(session, index, organization.parent_id)
-        listed = list(dict.fromkeys([*listed, *(leader for leader, _ in leaders)]))
+    organization = prospect.organization
+    everywhere = ListedPeople(session, SuppressionIndex.load(session))
+    here = everywhere.at(organization)
+    listed = [person.full_name for person in here.people]
+    if prospect.kind in DIRECT_KINDS:
+        listed += [person.full_name for person in everywhere.everybody()]
+    organizations = with_university(organization)
     names = [row.name for row in organizations]
     # News often leave out "GmbH", and then the company can look like the founder's last name.
     kept = [*names, *(normalize_name(name, strip_legal_suffix=True) for name in names)]
     related = Organization.id.in_([row.id for row in organizations])
     if organization is not None and organization.parent_id is not None:
         related |= Organization.parent_id == organization.parent_id
-    own, ids = [], {person.id for person in listed}
+    own = []
     for person in session.scalars(sa.select(Contact).join(Contact.organization).where(related)):
-        (own if person.id in ids else kept).append(person.full_name)
-    return ListedNames([person.full_name for person in listed], own, kept)
+        (own if person.id in here.entries else kept).append(person.full_name)
+    return ListedNames(listed, own, kept)
 
 
 def _decoded(url: str) -> str:
@@ -222,8 +230,8 @@ class _DirectTexts(_Texts):
     """Texts for a startup or professor: no contact details at all, and no listed people."""
 
     def __init__(self, session: Session, prospect: Prospect) -> None:
+        super().__init__(session, prospect)
         self._known = known_addresses(session, prospect)
-        self._names = _listed_names(session, prospect.organization)
 
     def quoted(self, text: str | None) -> str | None:
         # The names last: the part before the "@" is often one, and the host would stay.
@@ -234,7 +242,6 @@ class _DirectTexts(_Texts):
     stored = quoted
 
     def cut(self, text: str | None, limit: int) -> str | None:
-        # Names once more: half of somebody else's can be the name of a listed person.
         text = _cut(text, limit)
         return self._names.removed_from(text) if text else text
 
@@ -267,7 +274,8 @@ def _recipient(
             # Stored twice, and only one of the two is on the do-not-contact list.
             person = name = None
         organization = found.prospect.organization
-        team = texts.stored(organization.name) if organization else None
+        has_team = organization is not None and not channel.is_anybodys
+        team = texts.stored(organization.name) if organization and has_team else None
         role = person.role_title if person else None
         greeting = greeting_line(language, name, role, team if _is_whole(team) else None)
     return DraftTaskRecipient(
@@ -335,7 +343,7 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
     opportunity = prospect.opportunity
     organization = prospect.organization
     is_direct = prospect.kind in DIRECT_KINDS
-    texts = _DirectTexts(session, prospect) if is_direct else _Texts()
+    texts = (_DirectTexts if is_direct else _Texts)(session, prospect)
     direct = _direct_fields(session, prospect, texts)
     # The evidence of the address stays with the draft: it may be a page about something else.
     about = own_evidence(prospect) if is_direct else Evidence.id.in_(evidence_ids(session, found))
@@ -398,7 +406,7 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
             else [],
         ),
         **direct,
-        rules=_rules(direct, own_work=is_own_work(prospect, found.channel.greets)),
+        rules=_rules(direct, own_work=is_readers_work(found)),
         output=DraftTaskOutput(result_file=f"results/{task_id}.json"),
     )
 
@@ -557,6 +565,8 @@ def _listed_in(names: ListedNames, task: DraftTask) -> str | None:
         *profile.qualifications, *profile.services_offered, *profile.target_roles,
     ]  # fmt: skip
     links = [about.url, *(item.url for item in task.evidence), signal.url if signal else None]
+    if task.approach is None:  # the links of an advertised job are always given as they are
+        links = []
     found = (
         *(names.named_in(text) for text in texts if text),
         *(_named_in_link(names, link) for link in links if link),
@@ -573,9 +583,7 @@ def ensure_startable(session: Session, preferences: OutreachPreferences, run: Re
     task = draft_task(run)
     found = target(session, preferences, task.prospect_id, task.channel_id)
     ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
-    if found.prospect.kind not in DIRECT_KINDS:
-        return
-    name = _listed_in(_listed_names(session, found.prospect.organization), task)
+    name = _listed_in(_listed_names(session, found.prospect), task)
     if name is not None:
         raise DraftTaskError(
             f"This task names {name}, who is on your do-not-contact list. "

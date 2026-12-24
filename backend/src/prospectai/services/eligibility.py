@@ -7,11 +7,11 @@ prospect is checked on its own:
    application page (for applications). Phones, and addresses found by a provider but not
    seen on the organization's pages, never get a draft.
 2. Addresses a check found undeliverable are excluded.
-3. The do-not-contact list wins over everything. Entries of a university cover its groups. For
-   startups, professors and clients, a person with one listed address is not written to at
-   another one and not greeted by name either. At a university with research groups an entry on
-   a person counts everywhere by name, and for every address that this person uses. An entry on
-   a group is one on everybody who leads it.
+3. The do-not-contact list wins over everything. Entries of a university cover its groups. An
+   entry on a person or on one of their addresses counts for every address that this person uses,
+   and for everybody at the same organization who can be the same person: nobody of them is
+   written to, greeted or named (services/listed_people.py). An entry on a group is one on
+   everybody who leads it.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
 5. Startups and research groups have a waiting period of their own, and what they say about
@@ -22,14 +22,16 @@ prospect is checked on its own:
    facts ProspectAI cannot check all mean "unknown": no draft.
 
 The channels of startups, professors and clients come in the order in which to write to them
-(services/contact_order.py). The first one that can be used is suggested.
+(services/contact_order.py). The first one that can be used is suggested. For startups and
+professors an address that looks like a person's, but was stored without one, comes last: it is
+never suggested, and a message there greets nobody, because it can reach anybody.
 
 "Eligible" means only that these checks passed. It is not legal advice.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
@@ -57,8 +59,16 @@ from prospectai.db.models import (
     UserProfile,
 )
 from prospectai.services import direct
-from prospectai.services.contact_order import ORDERED_KINDS, OTHER, person_to_greet, rank_label
+from prospectai.services.contact_order import (
+    EMAIL_TYPES,
+    OTHER,
+    is_office_address,
+    person_to_greet,
+    rank_label,
+)
 from prospectai.services.contact_store import users_by_channel
+from prospectai.services.identity import can_be_address_of, is_private_address
+from prospectai.services.listed_people import ListedHere, ListedPeople
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -105,6 +115,8 @@ class ChannelEligibility:
     # Who a message here greets by name: the owner of the channel, else the best person known.
     # Never somebody on the do-not-contact list, so a greeting must take the name from here.
     greets: Contact | None = None
+    # It looks like the address of a person, and nobody knows whose it is.
+    is_anybodys: bool = False
 
     def block(self, status: EligibilityStatus, reason: str) -> None:
         if _SEVERITY[status] > _SEVERITY[self.status]:
@@ -124,8 +136,9 @@ class ProspectEligibility:
     channels: list[ChannelEligibility]
     # People without any channel, best first.
     people: list[Contact] = field(default_factory=list)
-    # Ids of the people found who are on the do-not-contact list.
+    # Ids and names of everybody at the organization who counts as on the do-not-contact list.
     do_not_contact: frozenset[int] = frozenset()
+    listed_names: tuple[str, ...] = ()
 
     def for_channel(self, channel_id: int) -> ChannelEligibility | None:
         return next((c for c in self.channels if c.channel.id == channel_id), None)
@@ -170,31 +183,47 @@ class EligibilityChecker:
         self.preferences = preferences
         self.now = now or utcnow()
         self.suppression = SuppressionIndex.load(session, self.now)
+        self.listed = ListedPeople(session, self.suppression)
         universities = sa.select(Organization.parent_id).where(Organization.parent_id.is_not(None))
         self._universities = frozenset(session.scalars(universities.distinct()))
-        self._listed_names: dict[int, list[tuple[str, SuppressionEntry]]] = {}
+        self._names: dict[int, list[str]] = {}
         self._waiting: dict[int, direct.Waiting] = {}
 
     # --- data ------------------------------------------------------------------------------
 
-    def channels_for(self, prospect: Prospect) -> list[tuple[ContactChannel, Contact | None]]:
-        # Job and research prospects have one rank for everything and so keep their order.
-        return sorted(
-            direct.channels_of(self.session, prospect),
-            key=lambda entry: (
-                direct.rank_of(prospect.kind, *entry),
-                direct.is_after_main(prospect, entry[1]),
-            ),
+    def _anybodys(
+        self, prospect: Prospect, channels: Iterable[tuple[ContactChannel, Contact | None]]
+    ) -> frozenset[int]:
+        """Ids of the channels that look like the address of a person who is not known.
+
+        The website scan stores such addresses, and Claude may have given one as an office. Only
+        startups and professors are written to without an advertised job, so for a job, client or
+        research prospect such an address stays what it was.
+        """
+        organization = prospect.organization
+        if prospect.kind not in DIRECT_KINDS or organization is None:
+            return frozenset()
+        return frozenset(
+            channel.id
+            for channel, contact in channels
+            if contact is None
+            and channel.contact_id is None
+            and channel.channel_type in EMAIL_TYPES
+            and not is_office_address(channel.value)
+            and (
+                channel.channel_type in direct.OWNER_UNKNOWN
+                or is_private_address(channel.value, self._names_at(organization))
+            )
         )
 
-    def _listed_at(self, organization: Organization | None) -> list[tuple[str, SuppressionEntry]]:
-        """The people on the list at a university with groups. Elsewhere nobody is known twice."""
-        id_ = self._university_of(organization)
-        if id_ is None:
-            return []
-        if id_ not in self._listed_names:
-            self._listed_names[id_] = direct.listed_names(self.session, self.suppression, id_)
-        return self._listed_names[id_]
+    def _names_at(self, organization: Organization) -> list[str]:
+        """Of everybody at a company, or at a university and in its groups."""
+        id_ = organization.parent_id or organization.id
+        if id_ not in self._names:
+            here = sa.or_(Organization.id == id_, Organization.parent_id == id_)
+            names = sa.select(Contact.full_name).join(Contact.organization).where(here)
+            self._names[id_] = list(self.session.scalars(names))
+        return self._names[id_]
 
     def _waiting_at(self, organization: Organization | None) -> direct.Waiting | None:
         """The addresses that wait, although the message was about another group."""
@@ -259,22 +288,29 @@ class EligibilityChecker:
             waiting = direct.waiting_reason(self.session, organization, days, self.now)
             policy = direct.policy_reason(opportunity)
 
-        channels = self.channels_for(prospect)
+        channels = direct.channels_of(self.session, prospect)
+        anybodys = self._anybodys(prospect, channels)
+        ranks = {
+            channel.id: OTHER
+            if channel.id in anybodys
+            else direct.rank_of(prospect.kind, channel, contact)
+            for channel, contact in channels
+        }
+        # Job and research prospects have one rank for everything and so keep their order.
+        channels.sort(
+            key=lambda entry: (ranks[entry[0].id], direct.is_after_main(prospect, entry[1]))
+        )
         everyone = direct.people_at(self.session, prospect)
-        listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
+        here = self.listed.at(organization)
+        listed = here.entries
         # An address can be shown without the person who reads it, or with another one.
-        names = self._listed_at(organization)
         elsewhere = self._waiting_at(organization) if is_direct else None
-        is_needed = bool(names or (elsewhere and elsewhere.leaders))
+        is_needed = bool(listed or (elsewhere and elsewhere.leaders))
         users = users_by_channel(self.session, (c for c, _ in channels)) if is_needed else {}
         readers = {
             channel.id: [*([contact] if contact else []), *users.get(channel.id, [])]
             for channel, contact in channels
         }
-        known = {p.id: p for p in (*everyone, *(p for people in readers.values() for p in people))}
-        twins = direct.listed_by_name(names, known.values())
-        if prospect.kind in ORDERED_KINDS:
-            listed = {**twins, **listed}
         # Somebody who may not be named still counts when listed: a group is its leader.
         hidden = direct.unnamed(self.session, prospect)
         everyone = [p for p in everyone if p.id in listed or p.id not in hidden]
@@ -286,14 +322,14 @@ class EligibilityChecker:
 
         results = []
         for channel, contact in channels:
-            rank = direct.rank_of(prospect.kind, channel, contact)
+            rank = ranks[channel.id]
             result = ChannelEligibility(
-                channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank)
-            )
-            entries = (listed.get(p.id) or twins.get(p.id) for p in readers[channel.id])
-            person_entry = next(filter(None, entries), None)
+                channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank),
+                is_anybodys=channel.id in anybodys,
+            )  # fmt: skip
+            person_entry = self._entry_on_reader(channel, readers[channel.id], here)
             if person_entry is None:
-                result.greets = contact or best
+                result.greets = contact or (None if result.is_anybodys else best)
             self._channel_type(result, purpose)
             if result.form != "none":
                 self._suppression(result, organization, person_entry or whole_group)
@@ -327,7 +363,24 @@ class EligibilityChecker:
         summary = self._summary(purpose, results)
         summary.people = people
         summary.do_not_contact = frozenset(listed)
+        summary.listed_names = tuple(person.full_name for person in here.people)
         return summary
+
+    @staticmethod
+    def _entry_on_reader(
+        channel: ContactChannel, readers: Sequence[Contact], here: ListedHere
+    ) -> SuppressionEntry | None:
+        """The entry on somebody who reads this channel, or whose address it can be.
+
+        A page can give an address without a person, or a result with the wrong one.
+        """
+        for person in readers:
+            if person.id in here.entries:
+                return here.entries[person.id]
+        is_email = channel.channel_type in EMAIL_TYPES
+        if not is_email or any(can_be_address_of(channel.value, p.full_name) for p in readers):
+            return None
+        return here.reader_of(channel.value)
 
     def _channel_type(self, result: ChannelEligibility, purpose: OutreachPurpose) -> None:
         channel = result.channel

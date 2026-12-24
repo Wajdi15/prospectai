@@ -193,6 +193,14 @@ def _is_named(skill: str, title: str, about: Sequence[str]) -> bool:
     )
 
 
+def is_readers_work(target: DraftTarget) -> bool:
+    """Whether the text may say "your publication". Of an address without a name nobody knows."""
+    is_professor = target.prospect.kind == ProspectKind.PROFESSOR
+    if is_professor and target.channel.is_anybodys:
+        return False
+    return is_own_work(target.prospect, target.channel.greets)
+
+
 def _skills_sentence(target: DraftTarget) -> str:
     """Skills of the user that the startup or group publishes about its own work.
 
@@ -205,7 +213,7 @@ def _skills_sentence(target: DraftTarget) -> str:
     about = [row.description for row in (opportunity, organization) if row and row.description]
     skills = (profile.skills if profile else None) or []
     shared = [skill for skill in skills if _is_named(skill, title, about)][:MAX_SKILLS]
-    who = "You work" if is_own_work(prospect, target.channel.greets) else "Your group works"
+    who = "You work" if is_readers_work(target) else "Your group works"
     return f"{who} with {join_words(shared)}, which I also use." if shared else ""
 
 
@@ -232,11 +240,13 @@ def greeting_line(
 def direct_greeting(target: DraftTarget) -> str:
     person: Contact | None = target.channel.greets
     organization = target.prospect.organization
+    # An address of an unknown person is not that of the team either.
+    has_team = organization is not None and not target.channel.is_anybodys
     return greeting_line(
         ResumeLanguage.EN,
         person.full_name if person else None,
         person.role_title if person else None,
-        organization.name if organization else None,
+        organization.name if organization and has_team else None,
     )
 
 
@@ -655,12 +665,10 @@ def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> st
     A greeting is stored with the draft, so it can outlive the moment the person was listed.
     """
     text = f" {normalize_name(_INVISIBLE.sub('', f'{subject} {body}'))} "
-    owners = (channel.contact for channel in eligibility.channels if channel.contact)
-    for person in (*owners, *eligibility.people):
-        if person.id in eligibility.do_not_contact:
-            name = name_words(person.full_name)
-            if name and f" {name} " in text:
-                return person.full_name
+    for full_name in eligibility.listed_names:
+        name = name_words(full_name)
+        if name and f" {name} " in text:
+            return full_name
     return None
 
 
