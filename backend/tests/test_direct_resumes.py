@@ -232,11 +232,12 @@ def test_a_title_that_continues_in_a_word_or_name_is_another_one() -> None:
 
 def test_many_similar_topics_stay_fast() -> None:
     """Comparing each one with every other one would take minutes."""
-    found = [(f"{'We use Python here ' * 5}{i}", 1) for i in range(20_000)]
+    titles = [(f"{'We use Python here ' * 5}{i}", 1) for i in range(10_000)]
+    longer = [(f"{title} and more", hits) for title, hits in titles]
     started = time.perf_counter()
-    kept = requirements._without_beginnings(found)
+    kept = requirements._without_beginnings([*titles, *longer])
     assert time.perf_counter() - started < 5
-    assert 0 < len(kept) < len(found)
+    assert kept == longer
 
 
 def test_stored_work_of_a_professor_is_one_topic(
