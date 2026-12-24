@@ -61,12 +61,27 @@ Each published channel gets one of three results:
 * **Do-not-contact list** (Settings → Outreach rules). An entry can be an address, a domain
   (it covers subdomains, and application pages on that domain) or an organization. Add
   addresses and domains in Settings, and organizations and addresses from the prospect page.
+  See [People on the do-not-contact list](#people-on-the-do-not-contact-list).
 * **No second message**: once you mark a message to a channel as sent, that channel gets no
   new draft for the same prospect.
 * **One open draft per channel**: edit the open draft, or discard it first.
 * **Client cooldown**: after you send a client message to an organization, nobody at that
   organization gets another client draft for 90 days (configurable).
 * **Startups and professors** have more limits: see [Limits](#limits).
+
+### People on the do-not-contact list
+
+An entry on one address of a person is an entry on the person, in every kind of prospect. An entry
+on a research group is one on everybody who leads it.
+
+* Their other addresses are blocked. No message greets them, and a draft that names them cannot be
+  approved or exported.
+* At the same company or university they are recognized by name, also with a title, an initial, a
+  middle name more or less, or a short form such as Sam and Samuel. When two people can have the
+  name, both count as listed. A person with the same name somewhere else is not blocked.
+* An address that is stored without a name is blocked when it looks like theirs.
+
+Remove the entry in Settings to write to them again.
 
 ### Applications and client messages
 
@@ -148,11 +163,15 @@ The first entry that may get a draft is marked **Suggested**. You can choose ano
 Nobody is suggested when no entry with a place in this order may get a draft. These stand last,
 as "Other", and are never suggested:
 
-* people with any other role, such as an engineer or a doctoral student, with a former role, or
-  with no published title;
+* people with any other role, such as an engineer, a doctoral student or a recruiter of another
+  company, with a former role, or with no published title;
 * an address that belongs to a person whose name is not known;
 * for a professor, a general address of the whole university, such as `info@` on its main
   domain.
+
+The application page of a startup is the one that the search for this startup found. Pages of
+advertised jobs, for example from a job board, are not listed. When a later search finds another
+title for a person at a startup or group, the newer one counts.
 
 For clients only the order is the same. The country rules still decide, and application pages
 and contact forms are never used to offer services. Job and research prospects keep their list
@@ -161,7 +180,8 @@ of channels without an order.
 **Greeting.** A message to a person greets that person. A message to a shared address, an
 application page or a contact form of a startup greets the best person of group 1 or 2, and one
 of a professor's group greets the professor. The full name is used as published, and no gender
-is assumed. "Professor" is added only when the published title says so.
+is assumed. "Professor" is added only when the published title says so. When an address looks like
+that of a person whose name is not known, the message greets nobody by name.
 
 ## Startups and professors
 
@@ -185,13 +205,13 @@ imported.
 * **Their own statement.** When they publish that they take applications only through their page,
   or that they do not want unsolicited messages, only the application page stays. The sentence is
   shown as the reason.
-* **Do-not-contact list.** It counts for people here:
-  * An entry on one address of a person covers the person: their other addresses are blocked, and
-    no message greets or names them. This also holds for clients, except for names in the text.
+* **Do-not-contact list.** Besides the rules for
+  [people](#people-on-the-do-not-contact-list), these hold at a university:
   * An entry on a university, or on its domain, covers its groups.
-  * An entry on a group covers everybody who leads it, in the other groups of the university too.
+  * An entry on a group, or on the group's own domain, covers everybody who leads it, in the other
+    groups of the university too.
   * When everybody who leads a group is on the list, the whole group is blocked, with its office.
-  * At a university, a person is recognized by name in every group.
+  * A person is recognized by name in every group.
 
 ### Warnings
 
@@ -251,14 +271,14 @@ services and target roles. It also contains the recipient's name and role when t
 belongs to a person.
 
 It never contains an email address (addresses in excerpts are removed), your name, your
-contact details, your country, your work authorization or your CV.
+contact details, your country, your work authorization or your CV. The names of people on your
+do-not-contact list are taken out of the texts.
 
 For a startup or professor it also contains the position you look for, your research fields,
 the growth sign or research work, the language and the greeting. Only evidence about this
-startup or group is included, so no advertised job and no other group. Phone numbers and the
-names of people on your do-not-contact list are removed too, and links that contain an address,
-a phone number or such a name are left out. A task for a professor leaves out your target
-roles.
+startup or group is included, so no advertised job and no other group. Phone numbers are removed
+too, and links that contain an address, a phone number or the name of a listed person are left
+out. A task for a professor leaves out your target roles.
 
 The language is that of the organization's own pages when it is English, French or German, and
 otherwise English. Starting the run reads these pages once if there is no copy yet (see
@@ -272,7 +292,7 @@ are too thin. The result is rejected when:
 * it contains a placeholder or markup such as `[Your name]` or `{{name}}`;
 * it links to a page that is not in the task's evidence;
 * it cites evidence that was not in the task;
-* for a startup or professor, it names a person on your do-not-contact list.
+* it names a person on your do-not-contact list.
 
 ProspectAI adds the recipient, your signature and the required notices itself. The draft is
 labelled "Written by Claude: check every sentence" and starts at review, like every draft.

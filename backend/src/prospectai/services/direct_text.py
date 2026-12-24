@@ -5,8 +5,8 @@
   quoted, and a link is never copied.
 * Warnings about sentences that do claim it, whoever wrote them. The user may know better, so a
   sentence is only marked and must be confirmed (services/drafts.py).
-* The do-not-contact list: the check for people who are on it by the time a text is used, and
-  the removal of their names from what Claude gets to see.
+* The do-not-contact list, for every kind of prospect: the check for people who are on it by the
+  time a text is used, and the removal of their names from what Claude gets to see.
 """
 
 from __future__ import annotations

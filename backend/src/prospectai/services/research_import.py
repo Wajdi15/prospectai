@@ -22,7 +22,8 @@ address or page of their own. Anybody else is stored as somebody new.
 
 Professors are checked first too, but all professors of a university share its website. So each
 belongs to a research group, an organization below the university without a domain, which has one
-prospect in all campaigns. That prospect is about one professor, its main contact. Whether a
+prospect in all campaigns. That prospect is about one professor, its main contact. The university is
+the stored one when it has the same name and both hosts are below one domain of its own. Whether a
 result is about a stored professor is decided by services/identity.py alone, from the names, the
 published address and the profile page. The main contact is found again under another group name
 too. Anybody else goes to the group that the result names, and a colleague found there joins it as

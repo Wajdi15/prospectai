@@ -11,9 +11,9 @@ Every step re-runs the eligibility check: a draft is never created, approved or 
 a channel that is not eligible at that moment. Only one open draft per prospect and channel,
 and for a startup or research group only one open message in total (services/direct.py).
 
-Messages to startups and professors have their own wording and two more checks
-(services/direct_text.py): sentences that need the user's confirmation, and names of people on
-the do-not-contact list.
+No message may name a person who is on the do-not-contact list. Messages to startups and
+professors have their own wording, and sentences that need the user's confirmation
+(services/direct_text.py).
 """
 
 from __future__ import annotations

@@ -32,7 +32,7 @@ no telemetry.
    scoring · prospect_service · evidence_queries · exports
    outreach_rules · eligibility · suppression · drafts · draft_tasks · tracking
    contact_order · direct · direct_import · direct_text · draft_attachments
-   identity · page_address · research_fields
+   identity · listed_people · page_address · research_fields
    resume/: facts · import_cv · import_github · import_portfolio · template · latex · build
             postings · organization_copy · requirements · selection · writer · checks
             resumes · review · contact
@@ -308,13 +308,17 @@ users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers
   university also apply to it.
 * **Same person or not** (`identity.py`). Professors of one university share its website and
   often a surname. Names, addresses and pages are compared by fixed rules with three answers:
-  same, different or unclear. Unclear results are refused with a reason.
+  same, different or unclear. Unclear results are refused with a reason. A university is the
+  stored one when it has the same name and both websites are below one domain of its own.
 * **Order of contacts** (`contact_order.py`). A pure function from the published title and the
   kind of channel to a rank, for startups, professors and clients. `eligibility.py` still
   decides who may be contacted, and the first allowed entry with a rank is suggested.
 * **Limits** (`direct.py`): one open message, the waiting period, the stated application policy
-  and the do-not-contact list for people and groups. They are part of the contact check, so they
-  run again at approval, export and import.
+  and the do-not-contact list for groups. They are part of the contact check, so they run again at
+  approval, export and import.
+* **People on the do-not-contact list** (`listed_people.py`), for every kind of prospect. The
+  names and addresses at one company or university are compared with the listed people there by the
+  rules of `identity.py`. When in doubt a person counts as listed.
 * **Text** (`direct_text.py`): template sentences, subjects and greetings, and the patterns
   that mark sentences about an advertised job or about something read. The patterns have upper
   limits on every repetition, so long texts stay fast.

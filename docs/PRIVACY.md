@@ -74,7 +74,8 @@ position you look for. Email addresses and phone numbers are taken out first
 excerpts, the name and role of the person it greets, and from your profile the headline, skills,
 qualifications, services and target roles. It never contains an email address, your name, your
 contact details, your country, your work authorization or your CV
-(`tests/test_claude_drafts.py`). For a startup or professor
+(`tests/test_claude_drafts.py`). The names of people on your do-not-contact list are taken out of
+its texts (`tests/test_listed_people.py`). For a startup or professor
 (`tests/test_direct_email_task.py`):
 
 * it adds the position, your research fields, the growth sign or research work, the language and
@@ -82,7 +83,7 @@ contact details, your country, your work authorization or your CV
 * it contains only evidence about this startup or group, no advertised job and no other group;
 * addresses and phone numbers are removed in every form that ProspectAI recognizes, also
   written out such as "name (at) example (dot) com";
-* the names of people on your do-not-contact list are removed;
+* links that contain an address, a phone number or the name of a listed person are left out;
 * your target roles are left out for a professor.
 
 ## What public sources and providers see

@@ -3,11 +3,12 @@
 The run reuses the research run machinery (task file, prompt, result file, import), with its
 own task and result formats. Claude writes only the body. The result is untrusted: it is
 validated, it may not contain addresses, placeholders or links that are not in the evidence,
-and eligibility is checked again before the draft is stored.
+and eligibility is checked again before the draft is stored. Neither the task nor the result
+names a person who is on the do-not-contact list.
 
 Messages to startups and professors answer no advertised job. Their tasks say so, name the
 position, the growth sign or research work and the language, and are cleaned more strictly: no
-address or phone number in any form, nobody who is on the do-not-contact list, and nothing about
+address or phone number in any form, no link with the name of a listed person, and nothing about
 an advertised job or another group.
 """
 
