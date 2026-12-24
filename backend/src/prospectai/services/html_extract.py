@@ -12,14 +12,16 @@ import logging
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from prospectai.services.normalize import (
     clean_text,
     is_free_mail_domain,
     is_valid_email,
+    normalize_name,
     phone_digits,
 )
+from prospectai.services.page_address import PAGE_FILE, is_language_directory, page_address
 
 SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
 BLOCK_TAGS = {
@@ -424,6 +426,51 @@ def candidate_pages(page: Page, site_domain: str, limit: int) -> list[str]:
 
 def is_career_url(url: str) -> bool:
     return bool(CAREER_WORDS.search(urlsplit(url).path))
+
+
+# What the addresses of an overview consist of: "/careers/open-positions", "/jobs/all".
+_OVERVIEW = re.compile(
+    r"careers?|jobs?|vacatures?|vacanc(?:y|ies)|recruit(?:ment|ing)|hiring|join|work|with|at|us|our|"
+    r"the|and|for|all|open|current|new|openings?|positions?|roles?|opportunit(?:y|ies)|offers?|"
+    r"list|listings?|search|find|browse|overview|home|teams?|departments?|locations?|contact|"
+    r"apply|applications?|how|to|spontaneous|unsolicited|speculative|internships?|students?|"
+    r"graduates?|werken|bij|karriere|stellen?|offene|alle|aktuelle|stellenangebote?|"
+    r"stellenausschreibungen|jobangebote|jobborse|jobboerse|ubersicht|uebersicht|kontakt|bewerben|"
+    r"bewerbung|initiativbewerbung|initiativ|praktikum|praktika|studierende|und|fur|fuer|"
+    r"emplois?|recrutement|carrieres?|offres?|postes?|a|d|de|des|les|nos|nous|et|pourvoir|"
+    r"rejoindre|rejoignez|postuler|candidatures?|spontanees?|stages?"
+)
+_ONE_JOB = {"job", "emploi", "vacature"}
+_JOB_PARAMETER = re.compile(
+    r"id|(?:gh_)?jid|\w*(?:job|position|posting|vacancy|stelle|offre|offer|requisition)"
+    r"[_-]?(?:id|nr|no|number|key|slug)?",
+    re.IGNORECASE,
+)
+
+
+def is_advert_url(url: str) -> bool:
+    """Whether a career page is that of one advertised job: "/careers/backend-engineer".
+
+    The general one is at "/careers", or at an address that says so: "/careers/open-positions".
+    """
+    page = page_address(url)
+    if page is None:
+        return False
+    if any(value and _JOB_PARAMETER.fullmatch(name) for name, value in parse_qsl(page.query)):
+        return True
+    names = [normalize_name(PAGE_FILE.sub("", segment)).split() for segment in page.segments]
+    start = next((i for i, part in enumerate(page.segments) if CAREER_WORDS.search(part)), None)
+    if start is None:
+        return False
+    # "/job-backend-engineer", but not "/jobs-at-acme".
+    first = [] if _ONE_JOB.isdisjoint(names[start]) else names[start]
+    below = [
+        word
+        for segment, words in zip(page.segments[start + 1 :], names[start + 1 :], strict=True)
+        if not is_language_directory(segment)
+        for word in words
+    ]
+    return any(not _OVERVIEW.fullmatch(word) for word in (*first, *below))
 
 
 def is_contact_url(url: str) -> bool:

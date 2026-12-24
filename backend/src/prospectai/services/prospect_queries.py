@@ -52,6 +52,7 @@ from prospectai.services.direct import (
     channel_evidence,
     channels_of,
     organization_label,
+    scanned_careers_pages,
     unnamed,
     with_university,
 )
@@ -116,7 +117,7 @@ def _counts() -> tuple[sa.ScalarSelect[int], sa.ScalarSelect[int]]:
     return evidence_count, contact_count
 
 
-def filtered(query: ProspectQuery) -> sa.Select[Any]:
+def filtered(session: Session, query: ProspectQuery) -> sa.Select[Any]:
     """Prospects with their opportunity, organization and campaign, filtered and sorted."""
     evidence_count, contact_count = _counts()
     country = _country()
@@ -162,6 +163,7 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
                                 Evidence.contact_channel_id == ContactChannel.id,
                                 Evidence.opportunity_id == Prospect.opportunity_id,
                             ),
+                            ContactChannel.id.in_(scanned_careers_pages(session)),
                         ),
                     ),
                 ),
@@ -201,7 +203,7 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
 def list_prospects(
     session: Session, query: ProspectQuery, *, limit: int = 50, offset: int = 0
 ) -> ProspectPage:
-    statement = filtered(query)
+    statement = filtered(session, query)
     total = session.scalar(sa.select(sa.func.count()).select_from(statement.subquery())) or 0
     rows = session.execute(statement.limit(min(limit, MAX_PAGE)).offset(max(offset, 0))).all()
     return ProspectPage(items=[to_row(*row) for row in rows], total=total)

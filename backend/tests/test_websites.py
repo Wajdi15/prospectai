@@ -14,6 +14,7 @@ from prospectai.services.html_extract import (
     find_emails,
     find_job_boards,
     find_phones,
+    is_advert_url,
     parse_page,
 )
 from tests.conftest import FakeWeb
@@ -453,6 +454,150 @@ def test_a_research_group_has_no_website_scan(
     assert response.status_code == 422
     assert response.json()["detail"] == "Website tools are not available for research groups."
     assert fake_web.requests == []
+
+
+# --- the careers page of a startup ------------------------------------------------------------
+
+ADVERT = "/careers/backend-engineer"
+
+
+def add_startup(session: Session, organization_id: int, title: str = "Seed round") -> int:
+    organization = session.get(Organization, organization_id)
+    assert organization is not None
+    url = f"https://news.example.org/{title.replace(' ', '-')}"
+    return add_prospect(session, organization, ProspectKind.STARTUP, title, url).id
+
+
+def ways(client: TestClient, prospect_id: int) -> list[str]:
+    """The ways to write to them, the same on the page, for a draft and in the list filter."""
+    found = [c["value"] for c in eligibility(client, prospect_id)["channels"]]
+    detail = client.get(f"/api/prospects/{prospect_id}").json()
+    assert sorted(found) == sorted(channel["value"] for channel in detail["channels"])
+    for has_contact in (True, False):
+        params = {"has_contact": has_contact}
+        rows = client.get("/api/prospects", params=params).json()["items"]
+        assert (prospect_id in [row["id"] for row in rows]) is (bool(found) == has_contact)
+        exported = client.get("/api/exports/prospects.json", params=params).json()["prospects"]
+        assert (prospect_id in [row["id"] for row in exported]) is (bool(found) == has_contact)
+    return found
+
+
+@pytest.mark.parametrize("is_scan_first", [True, False])
+def test_careers_page_from_the_scan_counts_for_a_startup(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, is_scan_first: bool
+) -> None:
+    serve(fake_web, "/careers", careers="We hire.")
+    org = add_organization(session)
+    if is_scan_first:
+        assert scan(onboarded, org)["created"] == 1
+        prospect = add_startup(session, org)
+    else:
+        prospect = add_startup(session, org)
+        assert ways(onboarded, prospect) == []
+        assert scan(onboarded, org)["created"] == 1
+    assert ways(onboarded, prospect) == [f"{SITE}/careers"]
+    (channel,) = eligibility(onboarded, prospect)["channels"]
+    assert (channel["status"], channel["rank_label"]) == ("eligible", "Application page")
+    body = {"prospect_id": prospect, "channel_id": channel["channel_id"]}
+    assert onboarded.post("/api/drafts", json=body).status_code == 201
+
+
+@pytest.mark.parametrize("order", ["scan, job", "job, scan"])
+@pytest.mark.parametrize("agent", ["job_hunter", "client_hunter"])
+def test_careers_page_counts_and_the_link_of_the_job_does_not(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, agent: str, order: str
+) -> None:
+    serve(fake_web, "/careers", ADVERT, **{"careers": "We hire.", ADVERT[1:]: "One job."})
+    way = {"type": "application_url", "value": f"{SITE}{ADVERT}", "source_url": f"{SITE}{ADVERT}"}
+    company = {"name": "Acme Example", "website": SITE, "country": "DE", "org_type": "company"}
+    kind = agent.partition("_")[0]
+    item = make_item(kind=kind, organization=company, channels=[way], contacts=[])
+    org = add_organization(session)
+    if order == "scan, job":
+        scan(onboarded, org)
+    (other,) = import_items(onboarded, [item], agent=agent)
+    if order == "job, scan":
+        scan(onboarded, org)
+    assert ways(onboarded, add_startup(session, org)) == [f"{SITE}/careers"]
+    assert set(ways(onboarded, other)) == {f"{SITE}/careers", f"{SITE}{ADVERT}"}
+
+
+def test_careers_page_that_a_job_gave_counts_after_the_scan(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    """The page is known already, so the scan has nothing new to store about it."""
+    serve(fake_web, "/careers", careers="We hire.")
+    page = f"{SITE}/careers"
+    way = {"type": "application_url", "value": page, "source_url": page}
+    company = {"name": "Acme Example", "website": SITE, "country": "DE", "org_type": "company"}
+    org = add_organization(session)
+    import_items(onboarded, [make_item(organization=company, channels=[way], contacts=[])])
+    prospect = add_startup(session, org)
+    assert ways(onboarded, prospect) == []
+    evidence = len(session.scalars(sa.select(Evidence)).all())
+    assert scan(onboarded, org)["unchanged"] == 1
+    assert ways(onboarded, prospect) == [page]
+    assert len(session.scalars(sa.select(Evidence)).all()) == evidence
+
+
+def test_scan_does_not_report_the_page_of_one_job_for_a_startup(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    serve(fake_web, ADVERT, **{ADVERT[1:]: "One job."})
+    org = add_organization(session)
+    prospect = add_startup(session, org)
+    outcome = scan(onboarded, org)
+    assert (outcome["created"], outcome["unchanged"]) == (0, 0)
+    assert ways(onboarded, prospect) == []
+
+
+def test_careers_page_of_another_company_or_a_shared_site(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    serve(fake_web, "/careers", careers="We hire.")
+    org = add_organization(session)
+    scan(onboarded, org)
+    prospect = add_startup(session, org)
+    organization = session.get(Organization, org)
+    # Later it turned out that the start page is one page at an incubator.
+    organization.name = "Alpha Works"
+    organization.website_url = f"{SITE}/startups/alpha"
+    session.commit()
+    assert ways(onboarded, prospect) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/careers", False),
+        ("/careers/", False),
+        ("/careers/index.html", False),
+        ("/en/careers.html", False),
+        ("/company/jobs", False),
+        ("/careers/open-positions", False),
+        ("/jobs/all", False),
+        ("/jobs/en", False),
+        ("/karriere/offene-stellen", False),
+        ("/karriere/initiativbewerbung", False),
+        ("/recrutement/candidature-spontanee", False),
+        ("/carrieres/nos-offres-d-emploi", False),
+        ("/join-us", False),
+        ("/jobs-at-acme", False),
+        ("/jobs?department=engineering&lang=en", False),
+        ("/careers/backend-engineer", True),
+        ("/careers/jobs/backend-engineer", True),
+        ("/en/jobs/12345", True),
+        ("/careers/open-positions/12345-data-engineer", True),
+        ("/job/backend-engineer", True),
+        ("/job-backend-engineer.html", True),
+        ("/karriere/softwareentwickler-m-w-d", True),
+        ("/careers?gh_jid=12345", True),
+        ("/careers/position?id=12", True),
+        ("/jobs?jobId=12", True),
+    ],
+)
+def test_page_of_one_advertised_job(path: str, expected: bool) -> None:
+    assert is_advert_url(f"{SITE}{path}") is expected
 
 
 # --- startups on a site shared with others --------------------------------------------------

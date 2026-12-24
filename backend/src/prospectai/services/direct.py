@@ -25,6 +25,7 @@ from prospectai.db.enums import (
     ProspectKind,
     ResearchAgent,
     ResearchRunStatus,
+    SourceType,
 )
 from prospectai.db.models import (
     Contact,
@@ -47,15 +48,19 @@ from prospectai.services.contact_order import (
     person_rank,
 )
 from prospectai.services.contact_store import (
+    channel_key,
     for_the_owner,
     is_personal_address,
     is_shared_office,
     only_linked,
     users_by_channel,
 )
+from prospectai.services.direct_import import is_own_site
+from prospectai.services.html_extract import is_advert_url
 from prospectai.services.identity import Names, compare_names
 from prospectai.services.normalize import domain_of
-from prospectai.services.sources.websites import is_denied_host
+from prospectai.services.page_address import page_address
+from prospectai.services.sources.websites import is_denied_host, same_site
 
 POLICY_TEXTS = {
     ApplicationPolicy.PAGE_ONLY: "They ask for applications through their page only",
@@ -164,18 +169,61 @@ def is_linked(prospect: Prospect) -> sa.ColumnElement[bool]:
     return ContactChannel.id.in_(linked)
 
 
+def scanned_careers_pages(session: Session, *only: sa.ColumnElement[bool]) -> set[int]:
+    """The careers pages that the website scan read on the own site of a startup.
+
+    Where the scan can tell, not the page of one advertised job. Only the scan stores the checksum
+    of an application page, also for a page that a result had named before.
+    """
+    rows = session.execute(
+        sa.select(ContactChannel, Organization, Evidence.source_url)
+        .join(Organization, ContactChannel.organization_id == Organization.id)
+        .join(Evidence, Evidence.contact_channel_id == ContactChannel.id)
+        .where(
+            ContactChannel.channel_type == ChannelType.APPLICATION_URL,
+            for_the_owner(),
+            sa.or_(
+                Evidence.content_sha256.is_not(None),
+                sa.and_(
+                    Evidence.research_run_id.is_(None),
+                    Evidence.source_type == SourceType.OFFICIAL_WEBSITE,
+                ),
+            ),
+            *only,
+        )
+    )
+    return {
+        channel.id
+        for channel, organization, source_url in rows
+        if channel_key(channel.channel_type, source_url) == channel.value_normalized
+        and _is_on_own_site(organization, channel.value)
+        and not is_advert_url(channel.value)
+    }
+
+
+def _is_on_own_site(organization: Organization, url: str) -> bool:
+    website = organization.website_url or f"https://{organization.domain or ''}"
+    page, start = page_address(url), page_address(website)
+    site = organization.domain or (start.host if start else "")
+    if page is None or not site or not same_site(page.host, site):
+        return False
+    return is_own_site(organization.name, website)
+
+
 def _without_adverts(
     session: Session, prospect: Prospect, found: list[tuple[ContactChannel, Contact | None]]
 ) -> list[tuple[ContactChannel, Contact | None]]:
-    """The application pages of a startup are only those that its own results gave.
+    """The application pages of a startup are those that its own results gave, and the careers
+    page that the website scan found.
 
     One that came with a job or client is usually the form of one advertised job.
     """
     pages = {c.id for c, _ in found if c.channel_type == ChannelType.APPLICATION_URL}
     if prospect.kind != ProspectKind.STARTUP or not pages:
         return found
-    own = sa.select(ContactChannel.id).where(ContactChannel.id.in_(pages), is_linked(prospect))
-    adverts = pages.difference(session.scalars(own))
+    among = ContactChannel.id.in_(pages)
+    own = sa.select(ContactChannel.id).where(among, is_linked(prospect))
+    adverts = pages.difference(session.scalars(own), scanned_careers_pages(session, among))
     return [entry for entry in found if entry[0].id not in adverts]
 
 

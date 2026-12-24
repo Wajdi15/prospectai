@@ -107,7 +107,10 @@ def record_evidence(
         conditions.append(Evidence.excerpt == excerpt)
     for column, value in subject.items():
         conditions.append(getattr(Evidence, column) == value)
-    if session.scalars(sa.select(Evidence.id).where(*conditions)).first():
+    known = session.scalars(sa.select(Evidence).where(*conditions)).first()
+    if known is not None:
+        # Now ProspectAI has read a page itself that a result only named.
+        known.content_sha256 = known.content_sha256 or content_sha256
         return False
     session.add(
         Evidence(

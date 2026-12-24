@@ -59,7 +59,7 @@ def safe_cell(value: Any) -> str:
 
 
 def _rows(session: Session, query: ProspectQuery) -> Iterator[tuple[ProspectRow, str | None]]:
-    statement = prospect_queries.filtered(query).limit(MAX_EXPORT_ROWS)
+    statement = prospect_queries.filtered(session, query).limit(MAX_EXPORT_ROWS)
     for result in session.execute(statement):
         prospect = result[0]
         yield prospect_queries.to_row(*result), prospect.notes

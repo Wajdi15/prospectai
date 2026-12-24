@@ -40,6 +40,7 @@ from prospectai.services.contact_store import (
     record_evidence,
 )
 from prospectai.services.direct_import import is_own_site
+from prospectai.services.html_extract import is_advert_url
 from prospectai.services.http_client import SafeHttpClient
 from prospectai.services.normalize import (
     InvalidUrlError,
@@ -479,6 +480,11 @@ class ContactIntel:
         # Nobody else can use a form (services/direct.py uses_channel), so it is stored in case
         # a startup or professor prospect follows, but not reported as something new.
         uses_forms = self._has_prospect(organization, DIRECT_KINDS)
+        # Neither can a startup use the page of one advertised job.
+        others = [kind for kind in ProspectKind if kind != ProspectKind.STARTUP]
+        only_startups = self._has_prospect(
+            organization, [ProspectKind.STARTUP]
+        ) and not self._has_prospect(organization, others)
         # A page that is both stays an application page (services/contact_store.py).
         for kind, pages in (
             (ChannelType.APPLICATION_URL, findings.career_pages),
@@ -487,7 +493,11 @@ class ContactIntel:
             for read in pages[:3]:
                 excerpt = (read.page.title or read.page.text[:200]) or None
                 status = self._org_channel(organization, kind, read.page.url, read, excerpt)
-                if uses_forms or kind != ChannelType.CONTACT_FORM:
+                if kind == ChannelType.CONTACT_FORM:
+                    is_used = uses_forms
+                else:
+                    is_used = not (only_startups and is_advert_url(read.page.url))
+                if is_used:
                     self._count(outcome, status)
         outcome.suggestions = {k: sorted(v) for k, v in findings.job_boards.items()}
         if not findings.visits or all(v.outcome != "read" for v in findings.visits):
