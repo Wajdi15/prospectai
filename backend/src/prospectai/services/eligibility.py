@@ -9,7 +9,8 @@ prospect is checked on its own:
 2. Addresses a check found undeliverable are excluded.
 3. The do-not-contact list wins over everything. Entries of a university cover its groups. For
    startups, professors and clients, a person with one listed address is not written to at
-   another one and not greeted by name either.
+   another one and not greeted by name either. At a university with research groups an entry on
+   a person counts everywhere by name, and for every address that this person uses.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
 5. Startups and research groups have a waiting period of their own, and what they say about
@@ -55,6 +56,7 @@ from prospectai.db.models import (
 )
 from prospectai.services import direct
 from prospectai.services.contact_order import ORDERED_KINDS, OTHER, person_to_greet, rank_label
+from prospectai.services.contact_store import users_by_channel
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -166,6 +168,9 @@ class EligibilityChecker:
         self.preferences = preferences
         self.now = now or utcnow()
         self.suppression = SuppressionIndex.load(session, self.now)
+        universities = sa.select(Organization.parent_id).where(Organization.parent_id.is_not(None))
+        self._universities = frozenset(session.scalars(universities.distinct()))
+        self._listed_names: dict[int, list[tuple[str, SuppressionEntry]]] = {}
 
     # --- data ------------------------------------------------------------------------------
 
@@ -178,6 +183,17 @@ class EligibilityChecker:
                 direct.is_after_main(prospect, entry[1]),
             ),
         )
+
+    def _listed_at(self, organization: Organization | None) -> list[tuple[str, SuppressionEntry]]:
+        """The people on the list at a university with groups. Elsewhere nobody is known twice."""
+        if organization is None:
+            return []
+        id_ = organization.parent_id or organization.id
+        if id_ not in self._universities:
+            return []
+        if id_ not in self._listed_names:
+            self._listed_names[id_] = direct.listed_names(self.session, self.suppression, id_)
+        return self._listed_names[id_]
 
     def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
         rows = self.session.execute(
@@ -230,8 +246,15 @@ class EligibilityChecker:
         channels = self.channels_for(prospect)
         everyone = direct.people_at(self.session, prospect)
         listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
-        known = {p.id: p for p in (*everyone, *(c for _, c in channels if c))}
-        twins = direct.listed_twins(self.session, self.suppression, organization, known.values())
+        # An address can be shown without the person who reads it, or with another one.
+        names = self._listed_at(organization)
+        users = users_by_channel(self.session, (c for c, _ in channels)) if names else {}
+        readers = {
+            channel.id: [*([contact] if contact else []), *users.get(channel.id, [])]
+            for channel, contact in channels
+        }
+        known = {p.id: p for p in (*everyone, *(p for people in readers.values() for p in people))}
+        twins = direct.listed_by_name(names, known.values())
         if prospect.kind in ORDERED_KINDS:
             listed = {**twins, **listed}
         # Somebody who may not be named still counts when listed: a group is its leader.
@@ -249,7 +272,8 @@ class EligibilityChecker:
             result = ChannelEligibility(
                 channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank)
             )
-            person_entry = listed.get(contact.id) or twins.get(contact.id) if contact else None
+            entries = (listed.get(p.id) or twins.get(p.id) for p in readers[channel.id])
+            person_entry = next(filter(None, entries), None)
             if person_entry is None:
                 result.greets = contact or best
             self._channel_type(result, purpose)

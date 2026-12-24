@@ -46,12 +46,14 @@ from prospectai.services.contact_order import (
     person_rank,
 )
 from prospectai.services.contact_store import (
+    channels_by_user,
     for_the_owner,
     is_shared_office,
     only_linked,
     users_by_channel,
 )
-from prospectai.services.normalize import domain_of, name_words
+from prospectai.services.identity import Names, compare_names
+from prospectai.services.normalize import domain_of
 from prospectai.services.sources.websites import is_denied_host
 from prospectai.services.suppression import SuppressionIndex
 
@@ -365,40 +367,44 @@ def listed_people(
     return {id_: entry for id_, entry in entries if entry is not None}
 
 
-def listed_twins(
-    session: Session,
-    suppression: SuppressionIndex,
-    organization: Organization | None,
-    people: Iterable[Contact],
-) -> dict[int, SuppressionEntry]:
-    """Who is on the do-not-contact list under the same name at the university or in a group.
+def listed_names(
+    session: Session, suppression: SuppressionIndex, university_id: int
+) -> list[tuple[str, SuppressionEntry]]:
+    """Everybody on the do-not-contact list at a university or in one of its groups.
 
-    A professor can be stored at both, and the user listed the one they saw.
+    A person can be stored at several of these places, and the user listed the one they saw.
     """
-    if organization is None:
-        return {}
-    names = {person.id: name_words(person.full_name) for person in people}
-    if not names:
-        return {}
-    others = session.execute(
-        sa.select(Contact, ContactChannel)
+    if not suppression.lists_people:
+        return []
+    here = sa.or_(Organization.id == university_id, Organization.parent_id == university_id)
+    people = session.scalars(
+        sa.select(Contact)
         .join(Organization, Contact.organization_id == Organization.id)
-        .outerjoin(ContactChannel, ContactChannel.contact_id == Contact.id)
-        .where(
-            sa.or_(
-                Organization.parent_id == organization.id,
-                Organization.id == organization.parent_id,
-            )
-        )
-        .order_by(Contact.id, ContactChannel.id)
-    )
-    listed: dict[str, SuppressionEntry] = {}
-    for other, channel in others:
-        is_address = channel is not None and channel.channel_type in EMAIL_TYPES
-        entry = suppression.match_person(other.id, [channel.value] if is_address else [])
+        .where(here)
+        .order_by(Contact.id)
+    ).all()
+    used = channels_by_user(session, [person.id for person in people])
+    listed = []
+    for person in people:
+        channels = used.get(person.id, [])
+        addresses = [c.value for c in channels if c.channel_type in EMAIL_TYPES]
+        entry = suppression.match_person(person.id, addresses)
         if entry is not None:
-            listed.setdefault(name_words(other.full_name), entry)
-    return {id_: listed[name] for id_, name in names.items() if name in listed}
+            listed.append((person.full_name, entry))
+    return listed
+
+
+def listed_by_name(
+    names: Sequence[tuple[str, SuppressionEntry]], people: Iterable[Contact]
+) -> dict[int, SuppressionEntry]:
+    """Who can be one of the `listed_names`. "S. Sample" can be Sam, so it counts as listed."""
+    found = {}
+    for person in people:
+        for name, entry in names:
+            if compare_names(person.full_name, name) != Names.DIFFERENT:
+                found[person.id] = entry
+                break
+    return found
 
 
 def group_entry(

@@ -16,7 +16,8 @@ from prospectai.db.models import Contact, ContactChannel, Evidence, Organization
 from prospectai.schemas.direct import read_signal
 from prospectai.services.contact_store import record_channel
 from prospectai.services.direct import own_evidence
-from tests.test_direct_limits import suggested, values
+from tests.research_data import new_run
+from tests.test_direct_limits import LISTED, do_not_contact, suggested, values, write_to
 from tests.test_outreach import by_value, eligibility, import_items
 from tests.test_professor_import import (
     GROUP,
@@ -49,7 +50,7 @@ from tests.test_professor_import import (
     sam,
     state,
 )
-from tests.test_startup_import import KNOWN, NO_WAY, email, page, person, proof, rows
+from tests.test_startup_import import KNOWN, NO_WAY, email, import_into, page, person, proof, rows
 
 INSTITUTE = {"name": "Institute of Computer Science", "url": f"https://{HOST}/institute"}
 SARA_PAGE = f"https://{HOST}/people/sara-sample"
@@ -305,6 +306,125 @@ def test_colleague_with_a_known_name_is_left_out(onboarded: TestClient, session:
     ]
     (prospect,) = prospects(session)
     assert values(eligibility(onboarded, prospect.id)) == [SAM, ROBIN, OFFICE]
+
+
+# --- the do-not-contact list ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("professor_first", [True, False])
+@pytest.mark.parametrize("list_first", [True, False])
+def test_listed_person_behind_an_address_without_a_name(
+    onboarded: TestClient, session: Session, professor_first: bool, list_first: bool
+) -> None:
+    """Research Hunter found Sam's address on a posting, without saying whose it is."""
+
+    def posting() -> int:
+        run = new_run(onboarded, "research_hunter")
+        (report,) = import_into(onboarded, run, research_item(channels=[own(SAM, SITE)]))
+        return report["prospect_id"]
+
+    older = None if professor_first else posting()
+    import_professors(onboarded, professor())
+    if list_first:
+        do_not_contact(onboarded, session, "Sam Sample")
+    found_id = posting() if older is None else older
+    if not list_first:
+        do_not_contact(onboarded, session, "Sam Sample")
+    found = eligibility(onboarded, found_id)
+    assert [(c["value"], c["reasons"]) for c in found["channels"]] == [(SAM, [LISTED])]
+    refused = write_to(onboarded, session.get(Prospect, found_id), SAM)
+    assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+
+
+def test_listed_after_the_draft(onboarded: TestClient, session: Session) -> None:
+    import_professors(onboarded, professor())
+    run = new_run(onboarded, "research_hunter")
+    (report,) = import_into(onboarded, run, research_item(channels=[own(SAM, SITE)]))
+    draft = write_to(onboarded, session.get(Prospect, report["prospect_id"]), SAM).json()
+    do_not_contact(onboarded, session, "Sam Sample")
+    approved = onboarded.post(f"/api/drafts/{draft['id']}/approve", json={"confirm_warnings": True})
+    assert approved.status_code == 409 and LISTED in approved.json()["detail"]
+
+
+@pytest.mark.parametrize("listed_group", [0, 1])
+def test_listed_secretary_of_two_groups(
+    onboarded: TestClient, session: Session, listed_group: int
+) -> None:
+    """One person with one address in two groups. The other addresses stay open."""
+    import_professors(
+        onboarded,
+        professor(contacts=[sam(own(SAM)), kim(own(KIM, GROUP))]),
+        other_professor(contacts=[robin(own(ROBIN, ROBIN_PROFILE)), kim(own(KIM, ROBOTICS))]),
+    )
+    kims = rows(session, Contact, Contact.full_name == "Kim Example")
+    assert len(kims) == 2
+    body = {"kind": "contact", "value": str(kims[listed_group].id), "reason": "They asked"}
+    assert onboarded.post("/api/outreach/suppression", json=body).status_code == 201
+    for prospect, address in zip(prospects(session), (SAM, ROBIN), strict=True):
+        found = by_value(eligibility(onboarded, prospect.id))
+        assert {v: c["status"] for v, c in found.items()} == {
+            address: "eligible",
+            KIM: "ineligible",
+            OFFICE: "eligible",
+        }
+        assert found[KIM]["reasons"] == [LISTED]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Kim Example", "Kim Example"),
+        ("Kim Example", "K. Example"),
+        ("J\u00f6rg M\u00fcller", "Joerg Mueller"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_list_counts_for_every_group(
+    onboarded: TestClient, session: Session, first: str, second: str, reverse: bool
+) -> None:
+    """The same name with another address in another group, and at the university itself."""
+
+    def contact(name: str, address: str) -> dict[str, Any]:
+        details = {"source_url": GROUP, "excerpt": name, "channels": [own(address, GROUP)]}
+        return person(name, "Coordinator", **details)
+
+    one, two, three = (f"{word}@{HOST}" for word in ("first", "second", "third"))
+    import_professors(
+        onboarded,
+        professor(contacts=[sam(own(SAM)), contact(first, one)]),
+        other_professor(contacts=[robin(own(ROBIN, ROBIN_PROFILE)), contact(second, two)]),
+    )
+    run = new_run(onboarded, "research_hunter")
+    (job,) = import_into(onboarded, run, research_item(contacts=[contact(first, three)]))
+    people = rows(session, Contact, Contact.role_title == "Coordinator")
+    listed = people[1 if reverse else 0]
+    body = {"kind": "contact", "value": str(listed.id), "reason": "They asked"}
+    assert onboarded.post("/api/outreach/suppression", json=body).status_code == 201
+    ids = [*(p.id for p in prospects(session)), job["prospect_id"]]
+    for prospect_id, address in zip(ids, (one, two, three), strict=True):
+        found = by_value(eligibility(onboarded, prospect_id))
+        assert found[address]["reasons"] == [LISTED]
+        others = {c["status"] for v, c in found.items() if v != address}
+        assert others <= {"eligible"}
+
+
+@pytest.mark.parametrize("office_first", [True, False])
+def test_office_of_a_listed_secretary(
+    onboarded: TestClient, session: Session, office_first: bool
+) -> None:
+    """Whoever writes to the office writes to Kim, whichever group shows it."""
+    items = [
+        professor(),
+        other_professor(
+            contacts=[robin(own(ROBIN, ROBIN_PROFILE)), kim(own(OFFICE, ROBOTICS))], channels=[]
+        ),
+    ]
+    import_professors(onboarded, *(items if office_first else reversed(items)))
+    do_not_contact(onboarded, session, "Kim Example")
+    for prospect in prospects(session):
+        found = by_value(eligibility(onboarded, prospect.id))
+        assert found.pop(OFFICE)["reasons"] == [LISTED]
+        assert [c["status"] for c in found.values()] == ["eligible"]
 
 
 # --- offices that groups share --------------------------------------------------------------
