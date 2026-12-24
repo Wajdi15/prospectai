@@ -23,6 +23,7 @@
 | Source settings and your own limits | `<data root>/config/preferences.json` | Which sources are on; no keys |
 | CORDIS file and index | `<data root>/imports/`, `<data root>/cache/` | A public dataset you downloaded |
 | Fact bank, posting copies, résumés | SQLite in the data root | Only facts you approved are used. Imports are suggestions until you approve them |
+| Copies of organization pages | SQLite in the data root | For a startup or professor: the text of up to 4 of their public pages, made when you tailor a résumé or ask Claude to write an email. Deleted with your profile |
 | Résumé template and builds | `<data root>/resume/template/`, `<data root>/resume/output/` | Your LaTeX files, and the `.tex`, `.pdf` and build log of each résumé. Temporary build folders are in `<data root>/cache/` and are deleted after each build |
 | Engine, page limit, section titles | `<data root>/config/preferences.json` | No personal data |
 
@@ -37,14 +38,18 @@ A task file (`<exchange>/tasks/<id>.json`) contains only what its agent needs:
 | Job Hunter | headline, skills, target roles, target industries, qualifications |
 | Client Hunter, Company Researcher | headline, skills, services offered, target industries |
 | Research Hunter | headline, skills, qualifications, target industries |
+| Startup Hunter | headline, skills, target roles, target industries, qualifications |
+| Professor Hunter | headline, skills, qualifications |
 
 Every task also contains the target countries, your keywords, organization names you typed
 (Company Researcher) and up to 100 already known opportunity URLs, so that Claude skips
-them.
+them. A task for Startup Hunter or Professor Hunter also contains the position you look for,
+your research fields (Professor Hunter) and the names of up to 100 startups or research groups
+you already have. Qualifications never include your experience entries.
 
 A task never contains your name, contact details, current country, work authorization, CV
-file, CV text or profile summary (`tests/test_research_tasks.py` checks this). You can read
-every task file before you run it.
+file, CV text or profile summary (`tests/test_research_tasks.py` and
+`tests/test_direct_runs.py` check this). You can read every task file before you run it.
 
 **Résumé tasks** are different, because a résumé needs your history. A Résumé Writer task
 contains only the approved facts you selected for that résumé (statements, and the title,
@@ -59,6 +64,26 @@ still contains an email address or phone number stops the run before a task is w
 Résumé Reviewer task contains only the summary, the bullets and the text of the facts they
 cite (`tests/test_resume_review.py`). Claude Code runs both with no tools. See
 [RESUME.md](RESUME.md).
+
+For a **startup or professor** there is no posting. The Résumé Writer task then contains an
+excerpt of up to 4000 characters of their own public pages, the topics found there, and the
+position you look for. Email addresses and phone numbers are taken out first
+(`tests/test_direct_resumes.py`). Names of people that these pages show can be in it.
+
+**Email tasks.** An Email Writer task contains the opportunity, the organization, evidence
+excerpts, the name and role of the person it greets, and from your profile the headline, skills,
+qualifications, services and target roles. It never contains an email address, your name, your
+contact details, your country, your work authorization or your CV
+(`tests/test_claude_drafts.py`). For a startup or professor
+(`tests/test_direct_email_task.py`):
+
+* it adds the position, your research fields, the growth sign or research work, the language and
+  the greeting;
+* it contains only evidence about this startup or group, no advertised job and no other group;
+* addresses and phone numbers are removed in every form that ProspectAI recognizes, also
+  written out such as "name (at) example (dot) com";
+* the names of people on your do-not-contact list are removed;
+* your target roles are left out for a professor.
 
 ## What public sources and providers see
 
@@ -75,9 +100,15 @@ receives only what its lookup needs (details in [SOURCES.md](SOURCES.md)):
 | CORDIS | Nothing: the file is read on your computer |
 | GitHub (résumé facts) | The username you enter and the repository names you tick, with no token and no account, to `api.github.com` only |
 
+Some pages are also read when a source is off, because you ask for them with a click:
+**Tailor résumé** reads the posting, or up to 4 public pages of the startup or research group.
+**Ask Claude to write it** reads these pages for a startup or professor when there is no copy
+yet. These sites receive ordinary page requests, identified as ProspectAI.
+
 None of them receives your profile, CV, name or contact details. Demo data is never sent to
-them: demo postings are not fetched again when you tailor a résumé
-(`tests/test_resume_postings.py`).
+them: demo postings, startups and research groups are not fetched when you tailor a résumé or
+write an email (`tests/test_resume_postings.py`, `tests/test_organization_copy.py`,
+`tests/test_demo_and_prospects.py`).
 
 People from company registers: only the name and role of current directors are stored,
 with the register page as evidence. Dates of birth, nationality and home addresses are not
@@ -87,8 +118,8 @@ stored. French companies that object to commercial prospecting
 ## Contacts and outreach
 
 * Only **published professional** contact channels are recorded: official application pages,
-  emails published by the organization, and business phone numbers. Private mobile numbers
-  and personal email addresses are not collected.
+  contact forms, emails published by the organization, and business phone numbers. Private mobile
+  numbers and personal email addresses are not collected.
 * Emails are never guessed. A matching MX record is not treated as proof that a mailbox
   exists.
 * Every channel keeps its source URL and the date it was checked.
@@ -99,9 +130,12 @@ stored. French companies that object to commercial prospecting
   inappropriate, or when eligibility is unknown. See [OUTREACH.md](OUTREACH.md).
 * ProspectAI never sends messages. Drafts, the timeline, reminders and the do-not-contact
   list stay in the local database.
-* Email Writer tasks for Claude contain no email addresses, and not your name, contact
-  details, country, work authorization or CV. Your signature and postal address are added
-  locally.
+* Your signature and postal address are added to a draft locally. Claude never sees them (see
+  [What Claude sees](#what-claude-sees)).
+* The email file for a startup or professor can contain your résumé as a PDF, with the contact
+  details of your template. It is made on your computer and goes to your browser's downloads
+  folder.
+* People found only on LinkedIn or a similar network are not used for startups and professors.
 * ProspectAI never submits an application. A résumé is built on your computer, and you
   upload or send it yourself. The portfolio address you enter is stored as a source and is
   never fetched.
@@ -112,7 +146,8 @@ stored. French companies that object to commercial prospecting
 * **Back up:** Settings → "Back up database now", or `prospectai backup`.
 * **Delete:** Profile → "Delete profile and CV" removes your profile, CV file, campaign
   data and research history, including the task and result files in the exchange folder,
-  and your facts, résumés, posting copies, template and built résumé files.
+  and your facts, résumés, copies of postings and organization pages, template and built résumé
+  files.
   Deleted rows are overwritten in the database file. Backups you made earlier are not
   changed: delete them from the backups folder. To remove everything, delete the folders
   listed by `prospectai paths`.

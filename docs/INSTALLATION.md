@@ -97,4 +97,4 @@ the app refuses to start.
 ## Tested platforms
 
 Phase 1 was tested on Windows 11 with Python 3.12 and Node 22. CI runs the backend tests on
-Windows, macOS and Linux. Full cross-platform install tests are part of Phase 7.
+Windows, macOS and Linux. Full cross-platform install tests are part of Phase 8.

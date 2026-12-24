@@ -31,8 +31,11 @@ no telemetry.
    sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
    scoring · prospect_service · evidence_queries · exports
    outreach_rules · eligibility · suppression · drafts · draft_tasks · tracking
+   contact_order · direct · direct_import · direct_text · draft_attachments
+   identity · page_address · research_fields
    resume/: facts · import_cv · import_github · import_portfolio · template · latex · build
-            postings · requirements · selection · writer · checks · resumes · review
+            postings · organization_copy · requirements · selection · writer · checks
+            resumes · review · contact
         │
         ▼
  Persistence: SQLAlchemy 2 + SQLite + Alembic             backend/src/prospectai/db/
@@ -122,7 +125,7 @@ and result files, never to the database or the CV.
   `keyring`. They are never written to the database, logs or API responses.
 * Logs pass through a redaction filter (emails, phone numbers, tokens, keys).
 * Known limitation: other programs running as the same OS user can reach the
-  API on localhost. A per-launch token is planned for Phase 7
+  API on localhost. A per-launch token is planned for Phase 8
   ([ROADMAP](ROADMAP.md)).
 
 ## 6. Research engine (Phase 2)
@@ -286,9 +289,42 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
   sent" entry can name the résumé version (`activities.resume_id`).
 * **Demo**: loading the demo adds fictional facts, a posting copy, one draft résumé and a
   demo template, but a template you already stored is left alone; removing the demo removes
-  the demo template only if it is the one in place.
+  the demo template only if it is the one in place. Campaigns that loading the demo created are
+  removed too, unless the user edited them or has other prospects or runs in them.
 
-## 11. Decisions
+## 11. Direct applications (Phase 7)
+
+Startups and professors to write to although no job is advertised. The rules are described for
+users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers the design.
+
+* **Two kinds, one importer.** `startup` and `professor` are prospect kinds with their own
+  agents (`startup_hunter`, `professor_hunter`). Their results go through the normal importer.
+  `direct_import.py` adds the rules of these kinds: a dated growth sign or research work whose
+  page is in the evidence, a published way to reach them, and fields about an advertised job
+  dropped. The opportunity stores the reason to write (`signal`) and the prospect stores what
+  the user looked for (`direct_request`).
+* **Research groups are organizations** with the university as parent. Channels and evidence
+  belong to the group. The register record, the country and the do-not-contact entries of the
+  university also apply to it.
+* **Same person or not** (`identity.py`). Professors of one university share its website and
+  often a surname. Names, addresses and pages are compared by fixed rules with three answers:
+  same, different or unclear. Unclear results are refused with a reason.
+* **Order of contacts** (`contact_order.py`). A pure function from the published title and the
+  kind of channel to a rank, for startups, professors and clients. `eligibility.py` still
+  decides who may be contacted, and the first allowed entry with a rank is suggested.
+* **Limits** (`direct.py`): one open message, the waiting period, the stated application policy
+  and the do-not-contact list for people and groups. They are part of the contact check, so they
+  run again at approval, export and import.
+* **Text** (`direct_text.py`): template sentences, subjects and greetings, and the patterns
+  that mark sentences about an advertised job or about something read. The patterns have upper
+  limits on every repetition, so long texts stay fast.
+* **Attachment** (`draft_attachments.py`): the PDF is read and checked again at every download.
+  A résumé that changed, or a PDF that is missing, damaged or too large, stops the export.
+* **Organization copy** (`resume/organization_copy.py`): the public pages take the place of the
+  posting and are stored as a `posting_snapshots` row, so the rest of the résumé code is shared.
+  Topics take the place of requirements.
+
+## 12. Decisions
 
 | Decision | Reason |
 |---|---|
@@ -305,5 +341,9 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
 | CSV export without contact details | The CSV is for tracking. Leaving out addresses keeps it from becoming a mail-merge list; the JSON export has everything for backup and portability. |
 | Claude never writes LaTeX | The model chooses and rewords approved facts; ProspectAI escapes the text and writes every command itself, so model output cannot run as LaTeX and the layout stays yours. |
 | Résumé results are checked locally | Every bullet must cite facts of its own entry, and its numbers and technologies must appear in them. A second Claude review is optional; it can block approval but never replaces a local check. |
+| Contact order from word lists | The order must be explainable and the same every time. A title that no list knows is "Other" and is never suggested. |
+| A research group is an organization with a parent | Contacts, channels, evidence and résumés work without a second set of tables, and the rules of the university still reach its groups. |
+| Doubtful sentences are marked, not refused | A pattern cannot know whether the user read a paper. The user confirms the sentence or changes it. |
+| An export stops when the attached résumé changed | An email that says "Attachment" without the right file is worse than no email file. |
 | Portfolio text is pasted, not fetched | Portfolio sites are often rendered by JavaScript and a fetch would add an untrusted network call for little gain. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |

@@ -62,7 +62,16 @@ It also notes Greenhouse or Lever boards linked from the site.
 
 Channel types: a role address (`info@`, `jobs@`…) becomes a *published organizational email*;
 a personal work address becomes a *published professional email*; a careers page becomes an
-*official application or contact page*.
+*official application or contact page*. A contact page with a message form becomes a *contact
+form* (up to 3), used only for startups and professors.
+
+* A research group is not scanned: its site belongs to the whole university, with the addresses
+  of other groups. Hunter is not used for research groups either.
+* A startup whose website is one page on a site shared with others, such as an incubator, is not
+  scanned. Add its own website first.
+* A few pages of a startup or research group are also read when you tailor a résumé or ask
+  Claude to write an email, whether this source is on or off. See
+  [RESUME.md](RESUME.md#startups-and-research-groups).
 
 ### Greenhouse job boards
 
@@ -139,7 +148,7 @@ when the record is publicly broadcast (`statut_diffusion` = `O`); protected entr
 statutory auditors are skipped.
 
 Linking a register record is always two steps: search, then you pick the record. A record
-can be linked to only one organization.
+can be linked to only one organization. For a research group, the lookup uses its university.
 
 ## Optional providers
 

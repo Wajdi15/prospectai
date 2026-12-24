@@ -15,13 +15,17 @@ is a reminder for you, shown in the Tracker.
 ## The workflow
 
 1. Open a prospect. Its **Outreach** section lists every published contact channel with the
-   result of the contact check and the reasons.
+   result of the contact check and the reasons. For a startup, a professor and a client it is
+   called **Who to write to** and is sorted, best first
+   (see [Who to write to](#who-to-write-to)).
 2. For an allowed channel, choose **Write a draft** (a template filled in from stored facts
    only) or **Ask Claude to write it** (an Email Writer run in your Claude mode).
 3. Edit the draft. Any edit sends it back to review.
-4. **Approve** it after reading it as the recipient would.
+4. **Approve** it after reading it as the recipient would. For a startup or professor,
+   confirm the marked sentences first (see [Warnings](#warnings)).
 5. **Show the final text** to copy it, or **Download email file (.eml)**. The file opens as an
-   unsent message in your mail program.
+   unsent message in your mail program. An email to a startup or professor can carry your
+   résumé (see [The attachment](#the-attachment)).
 6. Send it yourself, then click **I sent it**. This adds "Application sent" or "Message sent"
    to the prospect's timeline and moves its status to Applied or Contacted.
 7. Record replies, interviews and notes on the prospect page, and set a follow-up reminder.
@@ -47,6 +51,7 @@ Each published channel gets one of three results:
 | Email published by the organization (`info@`, `jobs@`, …) | Yes, if the rules allow it |
 | A person's work email published by the organization | Yes, if the rules allow it |
 | Official application or contact page | Applications only, never for offering services |
+| Contact form on the organization's website | Startups and professors only: you paste the text into the form |
 | Business phone number | Never: phones are for calling |
 | Address reported by a provider, not seen on the organization's pages (`unverified_email`, `verified_email`) | Never |
 | Address a mailbox check found undeliverable | Never |
@@ -61,11 +66,14 @@ Each published channel gets one of three results:
 * **One open draft per channel**: edit the open draft, or discard it first.
 * **Client cooldown**: after you send a client message to an organization, nobody at that
   organization gets another client draft for 90 days (configurable).
+* **Startups and professors** have more limits: see [Limits](#limits).
 
 ### Applications and client messages
 
 * **Applications** (jobs, research positions, published openings) are always allowed to
-  published channels. The draft is signed with your name.
+  published channels. The draft is signed with your name. Messages to startups and professors
+  count as applications too, with their own limits
+  (see [Startups and professors](#startups-and-professors)).
 * **Client messages** (offering your services) are unsolicited commercial email. Two rule
   sets apply, the recipient's country (from the organization, else the opportunity) and the
   country you work from (Profile). **The stricter one wins.** A missing country or a country
@@ -115,6 +123,122 @@ Use **Link to official register** on the prospect page.
 Each rule's note in Settings explains its outcome. Every other country has no rule until you
 add one.
 
+## Who to write to
+
+For a startup, a professor and a client, the prospect page has one list, **Who to write to**:
+everybody found, best first, each with the published role, the address or "No published
+address", and the source page. An entry that cannot be used shows the reason.
+
+The order comes from fixed rules over the published role title (word lists in English, French
+and German) and the kind of address. No model is involved. A title that fits several groups
+takes the best one: "Co-founder and CTO" is in group 1.
+
+| Order | Startup or client | Professor |
+|---|---|---|
+| 1 | Head of engineering: CTO, VP, head or director of engineering | Professor or group leader |
+| 2 | Company head: CEO, founder, managing director | Contact for applications: the person named for them, a coordinator, the group's secretary |
+| 3 | Influences hiring: head of product, AI or data lead, engineering manager, team lead, person in charge of hiring | Office address of the group or department |
+| 4 | Address for applications (`jobs@`, `careers@` and similar) | Application page |
+| 5 | General address (`info@`, `contact@` and similar) | Contact form |
+| 6 | Application page | |
+| 7 | Contact form | |
+
+The first entry that may get a draft is marked **Suggested**. You can choose another one.
+
+Nobody is suggested when no entry with a place in this order may get a draft. These stand last,
+as "Other", and are never suggested:
+
+* people with any other role, such as an engineer or a doctoral student, with a former role, or
+  with no published title;
+* an address that belongs to a person whose name is not known;
+* for a professor, a general address of the whole university, such as `info@` on its main
+  domain.
+
+For clients only the order is the same. The country rules still decide, and application pages
+and contact forms are never used to offer services. Job and research prospects keep their list
+of channels without an order.
+
+**Greeting.** A message to a person greets that person. A message to a shared address, an
+application page or a contact form of a startup greets the best person of group 1 or 2, and one
+of a professor's group greets the professor. The full name is used as published, and no gender
+is assumed. "Professor" is added only when the published title says so.
+
+## Startups and professors
+
+Here no job is advertised, so the message is a spontaneous application. It gets a few limits of
+its own.
+
+### Limits
+
+They are checked when a draft is started, approved and exported, and when a result of Claude is
+imported.
+
+* **One person at a time.** A startup or research group has one open message: a draft that is
+  not sent or discarded, or an Email Writer run without a result. Finish or discard it before
+  you write to somebody else there.
+* **Waiting period.** After you mark a message as sent, nobody at that startup or group gets a
+  new draft for 90 days. A message for any prospect there counts, also an application to a job.
+  Change it in Settings → Outreach rules, **Days between messages to the same startup or
+  research group** (0 to 3650; 0 turns it off). Applying to an advertised job never waits.
+* **Other groups of a university** stay open, with one exception: the address of a professor or
+  of any other person you wrote to waits in every group that shows it.
+* **Their own statement.** When they publish that they take applications only through their page,
+  or that they do not want unsolicited messages, only the application page stays. The sentence is
+  shown as the reason.
+* **Do-not-contact list.** It counts for people here:
+  * An entry on one address of a person covers the person: their other addresses are blocked, and
+    no message greets or names them. This also holds for clients, except for names in the text.
+  * An entry on a university, or on its domain, covers its groups.
+  * An entry on a group covers everybody who leads it, in the other groups of the university too.
+  * When everybody who leads a group is on the list, the whole group is blocked, with its office.
+  * At a university, a person is recognized by name in every group.
+
+### Warnings
+
+ProspectAI marks sentences that may be untrue in a message to a startup or professor, whoever
+wrote them, in English, French and German:
+
+* "This sentence says that a job is advertised", for example "your job posting";
+* "This sentence says that you read something", for example "I read your paper".
+
+They are word patterns, so they can miss a sentence or mark a harmless one. You must confirm
+that the marked sentences are true before you approve. Every edit asks again.
+
+### The attachment
+
+An email to a startup or professor can carry one résumé of the same prospect
+([RESUME.md](RESUME.md)):
+
+* The newest résumé with a built PDF is selected. Choose another version or **No résumé** in the
+  draft.
+* The email file contains the PDF, named after your display name, for example
+  `resume-Alex-Example.pdf`. ProspectAI adds one line below your signature: "Attachment: résumé
+  (PDF)", "Pièce jointe : CV (PDF)" or "Anlage: Lebenslauf (PDF)".
+* The PDF is read when you download the file. If the résumé was changed since, or its PDF is
+  missing, damaged or larger than 5 MB, the export stops and says so. The attachment is never left
+  out silently.
+* Without a TeX engine there is no PDF, and the email file has no attachment.
+* Copied text, application pages and contact forms carry no file. The page offers the PDF next
+  to the text.
+* **I sent it** stores the résumé version in the timeline.
+
+### Why the country rules do not apply
+
+ProspectAI treats a message to a startup or professor as a personal application, so the country
+rules for client messages are not used. **This is an interpretation, not legal advice.** No
+official text was found that exempts job applications by name. It rests on two sources:
+
+* A personal application offers no goods or services. In case C-102/20 the EU Court of Justice
+  treated advertising as direct marketing because it had a commercial purpose
+  ([case summary](https://www.thomashelbing.com/en/wissen/dsgvo-hub/rechtsprechung/1.4.35-eugh-stwl-pegnitz)).
+* The German employment agency writes that applications to companies without an advertised job
+  often pay off at small and medium-sized companies, that they should go to a contact person, and
+  that applications by email should be written one by one and never sent as mass email
+  ([brochure in German, pages 21 and 22](https://www.arbeitsagentur.de/vor-ort/datei/praktische-bewerbungstipps_ba168188.pdf)).
+
+Other countries can see this differently. If you are not sure, use the application page or ask
+for advice.
+
 ## Drafts written by Claude
 
 **Ask Claude to write it** creates an Email Writer run (`prospectai.draft_task.v1`) in your
@@ -129,6 +253,17 @@ belongs to a person.
 It never contains an email address (addresses in excerpts are removed), your name, your
 contact details, your country, your work authorization or your CV.
 
+For a startup or professor it also contains the position you look for, your research fields,
+the growth sign or research work, the language and the greeting. Only evidence about this
+startup or group is included, so no advertised job and no other group. Phone numbers and the
+names of people on your do-not-contact list are removed too, and links that contain an address,
+a phone number or such a name are left out. A task for a professor leaves out your target
+roles.
+
+The language is that of the organization's own pages when it is English, French or German, and
+otherwise English. Starting the run reads these pages once if there is no copy yet (see
+[RESUME.md](RESUME.md#startups-and-research-groups)). The local template is always English.
+
 Claude returns a subject and body (`prospectai.draft_result.v1`) or declines when the facts
 are too thin. The result is rejected when:
 
@@ -136,7 +271,8 @@ are too thin. The result is rejected when:
 * it contains an email address;
 * it contains a placeholder or markup such as `[Your name]` or `{{name}}`;
 * it links to a page that is not in the task's evidence;
-* it cites evidence that was not in the task.
+* it cites evidence that was not in the task;
+* for a startup or professor, it names a person on your do-not-contact list.
 
 ProspectAI adds the recipient, your signature and the required notices itself. The draft is
 labelled "Written by Claude: check every sentence" and starts at review, like every draft.
@@ -153,6 +289,7 @@ labelled "Written by Claude: check every sentence" and starts at review, like ev
 ## Data
 
 Drafts, timeline entries, reminders and the do-not-contact list stay in the local database.
-Country rule overrides and the cooldown are in `preferences.json` in the data folder.
+Country rule overrides and the two waiting periods are in `preferences.json` in the data
+folder.
 Removing the demo data also removes its drafts and the do-not-contact entries that point to
 demo organizations or people.
