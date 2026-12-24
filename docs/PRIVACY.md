@@ -67,22 +67,25 @@ cite (`tests/test_resume_review.py`). Claude Code runs both with no tools. See
 
 For a **startup or professor** there is no posting. The Résumé Writer task then contains an
 excerpt of up to 4000 characters of their own public pages, the topics found there, and the
-position you look for. Email addresses and phone numbers are taken out first
-(`tests/test_direct_resumes.py`). Names of people that these pages show can be in it.
+position you look for. Email addresses, phone numbers and the names of people on your
+do-not-contact list are taken out first (`tests/test_direct_resumes.py`). Names of other people
+that these pages show can be in it.
 
 **Email tasks.** An Email Writer task contains the opportunity, the organization, evidence
 excerpts, the name and role of the person it greets, and from your profile the headline, skills,
 qualifications, services and target roles. It never contains an email address, your name, your
 contact details, your country, your work authorization or your CV
-(`tests/test_claude_drafts.py`). The names of people on your do-not-contact list are taken out of
-its texts (`tests/test_listed_people.py`). For a startup or professor
+(`tests/test_claude_drafts.py`). Phone numbers are taken out of the title, the description, the
+requirements and the description of the organization. The evidence excerpts of a job, client or
+research prospect can still contain a phone number, or an address that is written out, such as
+"name (at) example (dot) com". The names of people on your do-not-contact list are taken out of
+all texts (`tests/test_listed_people.py`). For a startup or professor
 (`tests/test_direct_email_task.py`):
 
 * it adds the position, your research fields, the growth sign or research work, the language and
   the greeting;
 * it contains only evidence about this startup or group, no advertised job and no other group;
-* addresses and phone numbers are removed in every form that ProspectAI recognizes, also
-  written out such as "name (at) example (dot) com";
+* phone numbers and addresses that are written out are removed from the evidence excerpts too;
 * links that contain an address, a phone number or the name of a listed person are left out;
 * your target roles are left out for a professor.
 

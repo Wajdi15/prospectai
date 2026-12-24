@@ -20,14 +20,17 @@ is a reminder for you, shown in the Tracker.
    (see [Who to write to](#who-to-write-to)).
 2. For an allowed channel, choose **Write a draft** (a template filled in from stored facts
    only) or **Ask Claude to write it** (an Email Writer run in your Claude mode).
-3. Edit the draft. Any edit sends it back to review.
+3. Edit the draft. Any edit sends it back to review. When the draft was changed in another tab
+   meanwhile, nothing is overwritten: the page shows the current text, and beside it what you
+   typed.
 4. **Approve** it after reading it as the recipient would. For a startup or professor,
    confirm the marked sentences first (see [Warnings](#warnings)).
 5. **Show the final text** to copy it, or **Download email file (.eml)**. The file opens as an
    unsent message in your mail program. An email to a startup or professor can carry your
    résumé (see [The attachment](#the-attachment)).
-6. Send it yourself, then click **I sent it**. This adds "Application sent" or "Message sent"
-   to the prospect's timeline and moves its status to Applied or Contacted.
+6. Send it yourself, then click **I sent it** and choose the day: any day from the one the draft
+   was written on until today. This adds "Application sent" or "Message sent" to the prospect's
+   timeline and moves its status to Applied or Contacted.
 7. Record replies, interviews and notes on the prospect page, and set a follow-up reminder.
 
 The contact check runs again when the draft is created, approved, exported and imported. A
@@ -169,9 +172,10 @@ as "Other", and are never suggested:
 * for a professor, a general address of the whole university, such as `info@` on its main
   domain.
 
-The application page of a startup is the one that the search for this startup found. Pages of
-advertised jobs, for example from a job board, are not listed. When a later search finds another
-title for a person at a startup or group, the newer one counts.
+The application page of a startup is the one that the search for this startup found, or the
+careers page that the website scan found on its own site. Pages of advertised jobs, for example
+from a job board, are not listed. When a later search finds another title for a person at a
+startup or group, the newer one counts.
 
 For clients only the order is the same. The country rules still decide, and application pages
 and contact forms are never used to offer services. Job and research prospects keep their list
@@ -200,11 +204,13 @@ imported.
   new draft for 90 days. A message for any prospect there counts, also an application to a job.
   Change it in Settings → Outreach rules, **Days between messages to the same startup or
   research group** (0 to 3650; 0 turns it off). Applying to an advertised job never waits.
-* **Other groups of a university** stay open, with one exception: the address of a professor or
-  of any other person you wrote to waits in every group that shows it.
+* **Other groups of a university** stay open, with two exceptions. Whoever leads a group you wrote
+  to waits in every group, also when you wrote to its office. So does any personal address you
+  wrote to.
 * **Their own statement.** When they publish that they take applications only through their page,
   or that they do not want unsolicited messages, only the application page stays. The sentence is
-  shown as the reason.
+  shown as the reason, with its page. When they welcome applications by email, that sentence is
+  shown too.
 * **Do-not-contact list.** Besides the rules for
   [people](#people-on-the-do-not-contact-list), these hold at a university:
   * An entry on a university, or on its domain, covers its groups.
@@ -219,7 +225,9 @@ ProspectAI marks sentences that may be untrue in a message to a startup or profe
 wrote them, in English, French and German:
 
 * "This sentence says that a job is advertised", for example "your job posting";
-* "This sentence says that you read something", for example "I read your paper".
+* "This sentence says that you read something", for example "I read your paper";
+* "This sentence says that something is attached", for example "my résumé is attached", when the
+  message goes out without a file.
 
 They are word patterns, so they can miss a sentence or mark a harmless one. You must confirm
 that the marked sentences are true before you approve. Every edit asks again.
@@ -229,14 +237,16 @@ that the marked sentences are true before you approve. Every edit asks again.
 An email to a startup or professor can carry one résumé of the same prospect
 ([RESUME.md](RESUME.md)):
 
-* The newest résumé with a built PDF is selected. Choose another version or **No résumé** in the
-  draft.
+* The newest résumé with a built PDF that still fits your facts is selected. Choose another
+  version or **No résumé** in the draft. A version that uses a fact you rejected, deleted or
+  changed since is not offered. When the draft has it already, the page says so.
 * The email file contains the PDF, named after your display name, for example
   `resume-Alex-Example.pdf`. ProspectAI adds one line below your signature: "Attachment: résumé
   (PDF)", "Pièce jointe : CV (PDF)" or "Anlage: Lebenslauf (PDF)".
-* The PDF is read when you download the file. If the résumé was changed since, or its PDF is
-  missing, damaged or larger than 5 MB, the export stops and says so. The attachment is never left
-  out silently.
+* The PDF is read when you download the file. The export stops and says why when the résumé was
+  changed, no longer fits your facts, or was built again after you approved the email, and when its
+  PDF is missing, damaged or larger than 5 MB. A résumé that was built again only needs another
+  look: review and approve the email again. The attachment is never left out silently.
 * Without a TeX engine there is no PDF, and the email file has no attachment.
 * Copied text, application pages and contact forms carry no file. The page offers the PDF next
   to the text.
@@ -270,15 +280,18 @@ your profile used for research: headline, skills, qualifications (not experience
 services and target roles. It also contains the recipient's name and role when the channel
 belongs to a person.
 
-It never contains an email address (addresses in excerpts are removed), your name, your
-contact details, your country, your work authorization or your CV. The names of people on your
-do-not-contact list are taken out of the texts.
+It never contains an email address, your name, your contact details, your country, your work
+authorization or your CV. Email addresses are removed from every text in it, and phone numbers
+from the title, the description, the requirements and the description of the organization. The
+evidence excerpts of a job, client or research prospect can still contain a phone number, or an
+address that is written out, such as "name (at) example (dot) com". The names of people on your
+do-not-contact list are taken out of all texts.
 
 For a startup or professor it also contains the position you look for, your research fields,
 the growth sign or research work, the language and the greeting. Only evidence about this
-startup or group is included, so no advertised job and no other group. Phone numbers are removed
-too, and links that contain an address, a phone number or the name of a listed person are left
-out. A task for a professor leaves out your target roles.
+startup or group is included, so no advertised job and no other group. Phone numbers and written
+out addresses are removed from the excerpts too, and links that contain an address, a phone number
+or the name of a listed person are left out. A task for a professor leaves out your target roles.
 
 The language is that of the organization's own pages when it is English, French or German, and
 otherwise English. Starting the run reads these pages once if there is no copy yet (see

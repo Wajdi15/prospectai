@@ -250,13 +250,15 @@ copy** instead: the text of a few public pages, stored like a posting copy.
 |---|---|---|
 | First page | Its website | The page of the group |
 | More pages | Pages of its own site about the product, technology, company or careers | The professor's official profile, then pages below the group page about research, projects, publications or theses |
-| Never read | Other sites, login pages, news, legal and privacy pages | Pages of other groups and colleagues, other sites, login pages |
+| Never read | Other sites, login pages, news, legal and privacy pages | Pages of other groups and colleagues, lists of people such as `/team`, other sites, login pages |
 
 * At most 4 pages are used, each cut at 8,000 characters. After the first page (and the
   profile) at most 6 links are tried, and no new page is started after 60 seconds.
 * When a startup's website is one page on a site shared with others, such as an incubator,
-  only that page is read. When the group page says nothing about which pages are its own, only
-  the group page and the profile are read.
+  only that page is read. The address of the group page decides which pages are its own: those
+  below it. When the address cannot tell them apart from those of others, for example
+  `/people?id=12`, only the group page and the profile are read. When it is the address of a list
+  of people, such as `/team`, only the profile is read.
 * The same reader is used as for the website source: robots.txt, crawl delay, HTML only, and
   never social networks. It runs only when you click **Tailor résumé**, or **Ask Claude to
   write it** when there is no copy yet. The switch for the source **Official websites** does
@@ -295,9 +297,9 @@ and paste. The task (`prospectai.resume_task.v1`) contains:
 
 For a startup or professor, the excerpt comes from the organization copy and the requirements
 are its topics. The task also says that it is about a startup or a research group, and which
-position you look for. Email addresses and phone numbers are taken out of the title, the
-organization, the excerpt and the topics. Names of people that the pages show can be in the
-excerpt.
+position you look for. Email addresses, phone numbers and the names of people on your
+do-not-contact list are taken out of the title, the organization, the excerpt and the topics. The
+stored copy keeps them. Names of other people that the pages show can be in the excerpt.
 
 It does **not** contain your name, contact details, country, work authorization, CV file or
 CV text, nor facts you did not select, nor facts that are not approved, nor demo facts for a

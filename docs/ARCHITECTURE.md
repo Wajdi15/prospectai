@@ -319,11 +319,17 @@ users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers
 * **People on the do-not-contact list** (`listed_people.py`), for every kind of prospect. The
   names and addresses at one company or university are compared with the listed people there by the
   rules of `identity.py`. When in doubt a person counts as listed.
-* **Text** (`direct_text.py`): template sentences, subjects and greetings, and the patterns
-  that mark sentences about an advertised job or about something read. The patterns have upper
-  limits on every repetition, so long texts stay fast.
-* **Attachment** (`draft_attachments.py`): the PDF is read and checked again at every download.
-  A résumé that changed, or a PDF that is missing, damaged or too large, stops the export.
+* **Text** (`direct_text.py`, `attachment_phrases.py`): template sentences, subjects and greetings,
+  and the patterns that mark sentences about an advertised job, about something read or about a
+  file that is not there. How many words may stand between two parts of a pattern is limited, so
+  long texts stay fast.
+* **Attachment** (`draft_attachments.py`): the PDF and the facts of the résumé are checked again at
+  every download, with the same check of the facts that approving and building a résumé use. A
+  résumé that changed, no longer fits the facts or was built after the approval of the email stops
+  the export, and so does a PDF that is missing, damaged or too large.
+* **Versions of a draft** (`drafts.py`), for every kind of prospect: saving and approving name the
+  version that the page showed (`updated_at`). When the draft changed since, the answer is 409 and
+  nothing is stored.
 * **Organization copy** (`resume/organization_copy.py`): the public pages take the place of the
   posting and are stored as a `posting_snapshots` row, so the rest of the résumé code is shared.
   Topics take the place of requirements.
@@ -348,6 +354,6 @@ users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers
 | Contact order from word lists | The order must be explainable and the same every time. A title that no list knows is "Other" and is never suggested. |
 | A research group is an organization with a parent | Contacts, channels, evidence and résumés work without a second set of tables, and the rules of the university still reach its groups. |
 | Doubtful sentences are marked, not refused | A pattern cannot know whether the user read a paper. The user confirms the sentence or changes it. |
-| An export stops when the attached résumé changed | An email that says "Attachment" without the right file is worse than no email file. |
+| An export stops when the attached résumé changed, was built again after the approval or no longer fits the facts | An email with a file the user has not seen, or with a claim they took back, is worse than no email file. |
 | Portfolio text is pasted, not fetched | Portfolio sites are often rendered by JavaScript and a fetch would add an untrusted network call for little gain. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |
