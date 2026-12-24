@@ -12,7 +12,7 @@ Everything here is pure. services/research_import.py stores what passed.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 
@@ -29,11 +29,17 @@ from prospectai.schemas.research import (
     ResultItem,
     ResultOrganization,
 )
-from prospectai.services.contact_order import person_rank
+from prospectai.services.contact_order import leads_group
+from prospectai.services.identity import (
+    Names,
+    compare_names,
+    is_private_address,
+    words_beyond_name,
+)
 from prospectai.services.normalize import (
     LEGAL_SUFFIXES,
     domain_of,
-    name_words,
+    normalize_email,
     normalize_name,
     normalize_url,
 )
@@ -50,6 +56,10 @@ MAX_WORK_AGE_YEARS = 2
 NOT_IN_EVIDENCE = "The page of the growth sign is not in the evidence."
 NO_WAY_TO_WRITE = "No published way to contact them."
 OTHER_OWNER = "The website is already stored for another organization."
+UNCLEAR_WORK = "It is unclear whose work this is."
+NOT_AN_OFFICE = (
+    "An email address was left out: it looks like the address of a person, not of an office."
+)
 # Legal forms on top of those that `normalize_name` leaves out. That list is not extended, because
 # it decides which stored organizations are the same.
 LEGAL_FORMS = LEGAL_SUFFIXES | {
@@ -65,16 +75,19 @@ FILLER_WORDS = LEGAL_FORMS | {
     "studio", "studios",
 }  # fmt: skip
 # A "Research Group" could be any of a university's, so such a name does not tell which one.
-GENERIC_GROUP_WORDS = frozenset({
-    "a", "the", "our", "my", "of", "for", "and", "der", "die", "das", "des", "und", "de", "la",
-    "le", "du", "l", "d", "et", "group", "groups", "research", "lab", "labs", "laboratory",
-    "chair", "team", "unit", "working", "department", "institute", "faculty", "school", "people",
-    "staff", "university", "professor", "professorship", "gruppe", "arbeitsgruppe", "ag",
-    "forschungsgruppe", "forschung", "lehrstuhl", "fachgebiet", "professur", "labor", "institut",
-    "abteilung", "fakultaet", "fakultat", "universitaet", "universitat", "mitarbeiter", "groupe",
-    "recherche", "equipe", "laboratoire", "chaire", "unite", "departement", "faculte",
-    "universite",
-})  # fmt: skip
+GENERIC_GROUP_WORDS = frozenset(
+    {
+        "a", "the", "our", "my", "of", "for", "and", "at", "in", "by", "s", "der", "die", "das",
+        "des", "und", "am", "im", "von", "fur", "fuer", "de", "la", "le", "du", "l", "d", "et",
+        "group", "groups", "research", "lab", "labs", "laboratory", "chair", "team", "unit",
+        "working", "department", "institute", "faculty", "school", "people", "staff",
+        "university", "professor", "professorship", "gruppe", "arbeitsgruppe", "ag",
+        "forschungsgruppe", "forschung", "lehrstuhl", "fachgebiet", "professur", "labor",
+        "institut", "abteilung", "fakultaet", "fakultat", "universitaet", "universitat",
+        "mitarbeiter", "groupe", "recherche", "equipe", "laboratoire", "chaire", "unite",
+        "departement", "faculte", "universite",
+    }
+)  # fmt: skip
 # Names of a start page, on top of the index files that `page_address` leaves out.
 START_PAGES = frozenset({
     "home", "homepage", "start", "startpage", "startseite", "index", "default", "welcome",
@@ -372,40 +385,60 @@ def _has_official_profile(item: ResultItem) -> bool:
     return on_site and denied_host(item.url) is None and _read_at(item, item.url) is not None
 
 
-def _leads_group(person: ResultContact) -> bool:
-    return person_rank(ProspectKind.PROFESSOR, person.role_title) == 1
-
-
 def professor_of(item: ResultItem) -> ResultContact:
-    """Whose work and profile page this is. Only for an item that passed.
+    """Whose work and profile page this is.
 
-    An item can name two people who lead one group. The page tells them apart, and the agent is
-    told to name the one with the work first.
+    An item can name several people who lead a group or an institute. The page tells them apart.
+    Raises DirectItemError when it does not: the work must never be taken for somebody else's.
     """
-    leaders = [person for person in item.contacts if _leads_group(person)]
+    leaders = [person for person in item.contacts if leads_group(person.role_title)]
+    if not leaders:
+        raise DirectItemError("No professor or group leader is named.")
     page = normalize_url(item.url)
-    for person in leaders:
-        if page in (normalize_url(person.source_url), normalize_url(person.profile_url or "")):
-            return person
-    return leaders[0]
+    on_the_page = [
+        person
+        for person in leaders
+        if page in (normalize_url(person.source_url), normalize_url(person.profile_url or ""))
+    ]
+    first, *others = on_the_page or leaders
+    if any(compare_names(first.full_name, other.full_name) != Names.EQUAL for other in others):
+        raise DirectItemError(UNCLEAR_WORK)
+    return first
 
 
 def _named_group(item: ResultItem) -> ResultGroup | None:
     """The group, unless its name fits others at the university too or is just the professor's.
 
-    Groups are found again by their name, so a name like "Research Group" would put professors
-    together who have nothing to do with each other.
+    Groups are found again by their name. "Research Group" or "Sample Lab" would put professors
+    together who have nothing but a general name or a surname in common.
     """
     group = item.group
-    if group is None:
+    if group is None or normalize_name(group.name) == normalize_name(item.organization.name):
         return None
-    name = normalize_name(group.name)
-    others = (normalize_name(item.organization.name), normalize_name(professor_of(item).full_name))
-    if GENERIC_GROUP_WORDS.issuperset(name.split()) or name in others:
-        return None
-    if name_words(group.name) == name_words(professor_of(item).full_name):
+    if GENERIC_GROUP_WORDS.issuperset(words_beyond_name(group.name, professor_of(item).full_name)):
         return None
     return group.model_copy(update={"url": item.url}) if denied_host(group.url) else group
+
+
+def without_private_addresses(
+    item: ResultItem, names: Iterable[str]
+) -> tuple[ResultItem, list[str]]:
+    """The item without addresses of people among those of the group, and a warning for each.
+
+    Claude may put the address of a person there, whose it does not know. As an office it would
+    greet the professor and reach somebody else. One that a contact has too is given twice.
+    """
+    names = list(names)
+    known = {normalize_email(c.value) for person in item.contacts for c in person.channels}
+    offices = [
+        channel
+        for channel in item.channels
+        if channel.type != "published_professional_email"
+        or normalize_email(channel.value) in known
+        or not is_private_address(channel.value, names)
+    ]
+    warnings = [NOT_AN_OFFICE] * (len(item.channels) - len(offices))
+    return item.model_copy(update={"channels": offices}), warnings
 
 
 def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
@@ -416,13 +449,13 @@ def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
     if _read_at(item, signal.url) is None:
         raise DirectItemError("The page of the publication or project is not in the evidence.")
     allowed, warnings = allowed_item(item)
-    if not any(map(_leads_group, allowed.contacts)):
-        raise DirectItemError("No professor or group leader is named.")
+    professor_of(allowed)  # refuses an item that does not say who it is about
+    names = [person.full_name for person in allowed.contacts]
+    allowed, private = without_private_addresses(allowed, names)
     if not can_be_reached(allowed):
         raise DirectItemError(NO_WAY_TO_WRITE)
-    return CheckedItem(
-        allowed.model_copy(update={"group": _named_group(allowed)}), signal, warnings
-    )
+    group = _named_group(allowed)
+    return CheckedItem(allowed.model_copy(update={"group": group}), signal, [*warnings, *private])
 
 
 DIRECT_CHECKS: dict[ProspectKind, Callable[..., CheckedItem]] = {

@@ -638,7 +638,9 @@ def test_office_that_turns_out_to_be_another_professor(onboarded: TestClient) ->
     """Robin's page named Sam's address. Since Sam is stored with it, it is nobody's office."""
     (first,) = import_professors(onboarded, other_professor(channels=[email(SAM, ROBOTICS)]))
     (second,) = import_professors(onboarded, professor())
-    assert second["warnings"] == []
+    assert second["warnings"] == [
+        "An address is no longer shown for Robotics Group, because it belongs to Sam Sample."
+    ]
     assert values(eligibility(onboarded, second["prospect_id"])) == [SAM, OFFICE]
     assert values(eligibility(onboarded, first["prospect_id"])) == [ROBIN]
     row = onboarded.get("/api/prospects", params={"q": "robotics"}).json()["items"][0]
@@ -681,11 +683,11 @@ def test_another_professor_with_the_same_name(
     (report,) = import_professors(onboarded, namesake)
     assert (report["outcome"], report["reason"]) == ("rejected", NAMESAKE)
     assert state(session) == before
-    # With a group of their own nobody is mixed up.
+    # A group of their own does not prove that this is somebody else: Sam may have moved.
     namesake["group"] = {"name": "Physics of Stars", "url": page_}
     (report,) = import_professors(onboarded, namesake)
-    assert report["outcome"] == "imported"
-    assert len(groups(session)) == 2
+    assert (report["outcome"], report["reason"]) == ("rejected", NAMESAKE)
+    assert state(session) == before
 
 
 def test_second_professor_of_a_group(onboarded: TestClient, session: Session) -> None:
@@ -709,10 +711,10 @@ def test_second_professor_of_a_group(onboarded: TestClient, session: Session) ->
     assert detail["evidence_count"] == len(detail["evidence"]) == 2
     people = {c["full_name"]: c for c in detail["contacts"]}
     assert ROBIN_WORK in {e["source_url"] for e in people["Robin Sample"]["evidence"]}
-    # Found again, Robin's address leads to the same group.
+    # Robin also leads a group. The address must not hide it behind Sam's.
     (third,) = import_professors(onboarded, other_professor())
-    assert (third["outcome"], third["prospect_id"]) == ("duplicate", first["prospect_id"])
-    assert prospects(session)[0].contact.full_name == "Sam Sample"
+    assert third["outcome"] == "imported"
+    assert [p.contact.full_name for p in prospects(session)] == ["Sam Sample", "Robin Sample"]
 
 
 def test_the_main_contact_is_first_whoever_was_stored_first(
@@ -836,7 +838,7 @@ def test_professor_known_from_an_advertised_position(
 def test_address_that_was_stored_as_unverified(
     onboarded: TestClient, session: Session, owner: str
 ) -> None:
-    """Its type counts for the older prospects too, so the user is told instead."""
+    """The professor's page prints it, which proves it for the older prospects too."""
     value = SAM if owner == "contacts" else OFFICE
     unclear = email(value, SITE, type="unverified_email")
     people = [sam(unclear, **POSITION_CONTACT)]
@@ -844,15 +846,11 @@ def test_address_that_was_stored_as_unverified(
     (older,) = import_items(onboarded, [research_item(**known)], agent="research_hunter")
     listed = ways(onboarded, older)
     (report,) = import_professors(onboarded, professor())
-    assert report["warnings"] == [
-        "An address cannot be used here, because it was stored for the university before as an "
-        "unverified or a person's address."
-    ]
-    assert ways(onboarded, older) == listed
-    found = by_value(eligibility(onboarded, report["prospect_id"]))
-    assert {v: c["status"] for v, c in found.items()} == (
-        {SAM: "ineligible", OFFICE: "eligible"} if owner == "contacts" else {SAM: "eligible"}
-    )
+    assert report["warnings"] == []
+    assert [way[0] for way in ways(onboarded, older)] == [way[0] for way in listed]
+    for prospect_id in (older, report["prospect_id"]):
+        assert by_value(eligibility(onboarded, prospect_id))[value]["status"] == "eligible"
+    assert values(eligibility(onboarded, report["prospect_id"])) == [SAM, OFFICE]
 
 
 @pytest.mark.parametrize(
@@ -1151,11 +1149,11 @@ def test_colleague_named_twice_in_one_result(onboarded: TestClient, session: Ses
         onboarded,
         professor(),
         colleague(contacts=quiet, evidence=both),
-        other_professor(contacts=quiet, group=None, url=english, evidence=both),
+        colleague(contacts=quiet, url=english, evidence=both),
         other_professor(contacts=quiet, group=None, url=f"{ROBOTICS}/head",
                         evidence=[proof(ROBIN_WORK), proof(f"{ROBOTICS}/head")]),
     )  # fmt: skip
-    # The page of the third was read for the second. Of the fourth nobody can tell who it is.
+    # The third names the group as well. Of the fourth nobody can tell who it is.
     assert [(r["outcome"], r["reason"]) for r in reports] == [
         ("imported", None),
         ("duplicate", KNOWN),
@@ -1170,19 +1168,19 @@ def test_short_name_that_fits_two_leaders(onboarded: TestClient, session: Sessio
     sara = person("Sara Sample", "Professor", source_url=GROUP)
     import_professors(onboarded, professor(contacts=[sam(own(SAM)), sara],
                                            signal={**SIGNAL, "year": YEAR - 1}))  # fmt: skip
+    before = state(session)
     short = colleague(contacts=[robin(full_name="S. Sample", excerpt="S. Sample")])
     (report,) = import_professors(onboarded, short)
-    assert report["outcome"] == "duplicate"
-    (prospect,) = prospects(session)
-    assert read_signal(prospect.opportunity).title == "Learned query plans"
-    # Alone in the group it is Sam, with the address or without.
+    assert (report["outcome"], report["reason"]) == ("rejected", NAMESAKE)
+    assert state(session) == before
+    # With Sam's address it is Sam.
     (report,) = import_professors(
         onboarded, professor(contacts=[sam(own(SAM), full_name="S. Sample", excerpt="S. Sample")])
     )
     assert report["warnings"] == []
     assert read_signal(prospects(session)[0].opportunity).known_year == YEAR
     names = [c.full_name for c in rows(session, Contact)]
-    assert names == ["Sam Sample", "Sara Sample", "S. Sample"]
+    assert names == ["Sam Sample", "Sara Sample"]
 
 
 def test_result_with_every_kind_of_repeat_never_breaks(

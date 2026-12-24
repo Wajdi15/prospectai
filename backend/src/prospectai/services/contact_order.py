@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
+from itertools import pairwise
 
 from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact
@@ -248,6 +249,8 @@ UNIT_HEADS = (
     r"(?:leit(?:er(?:in)?|ung)|direktor(?:in)?) "
     r"(?:des (?:(?!(?:am|der|des|fuer|im|und) )\w+ ){0,3})?"
     r"(?:instituts|fachgebiet(?:e?s)?|lehrstuhls?)|"
+    r"vorst(?:and|aendin|eher(?:in)?) des (?:(?!(?:am|der|des|fuer|im|und) )\w+ ){0,3}instituts|"
+    r"(?:leit(?:er(?:in)?|ung)|direktor(?:in)?|vorst(?:and|aendin|eher(?:in)?)) institut|"
     r"(?:leit(?:er(?:in)?|ung)) (?:der )?professur|"
     r"direktor(?:in)? (?:am|im) (?:(?!(?:am|der|des|fuer|im|und) )\w+ ){0,3}institut|"
     r"(?:directeur|directrice|responsable) (?:du|de la|de l|de|d) (?:institut|chaire)"
@@ -265,6 +268,26 @@ FUNCTION_WORDS = (
     "safety", "infrastructure", "human resources", "procurement", "facility", "personal",
     "einkauf", "haustechnik", "öffentlichkeitsarbeit",
 )  # fmt: skip
+# "Head of Finance Institute of Physics" names a job and then the place, without a comma.
+JOBS_AT_A_UNIT = (
+    *FUNCTION_WORDS, "studies", "teaching", "education", "admissions", "outreach", "library",
+    "office", "secretariat", "marketing", "sales", "hr", "program", "programs", "programme",
+    "programmes", "training", "bibliothek", "sekretariat",
+)  # fmt: skip
+# "The Management Institute" is the name of an institute, but these are jobs with "the" as well.
+NEVER_A_UNIT = (
+    "studies", "admissions", "library", "office", "secretariat", "administration", "services",
+    "program", "programs", "programme", "programmes",
+)  # fmt: skip
+# "Director, Institute for Data Science": this word alone, and the unit in the next part.
+HEADS_BEFORE_A_COMMA = (
+    "head", "director", "leiter", "leiterin", "leitung", "direktor", "direktorin", "directeur",
+    "directrice",
+)  # fmt: skip
+UNIT_AFTER_A_COMMA = (
+    r"(?:the )?(?P<name>(?:(?!(?:for|of|at) )\w+ ){0,4})"
+    r"(?:institute?|fachgebiet|lehrstuhl|chair(?= (?:of|for) (?!the\b)))\b"
+)
 # After a group title that does not open the title, anything else is taken for the name of
 # whoever leads it: "Postdoc (PI: Prof. Sample)".
 AFTER_A_GROUP_TITLE = (
@@ -367,6 +390,16 @@ GENERAL_LOCAL_PARTS = frozenset(
         "poststelle", "zentrale", "accueil", "hello", "webmaster",
     }
 )  # fmt: skip
+# Mailboxes that several people of a group read, also with a name in them: "office.sample".
+OFFICE_WORDS = frozenset(
+    {
+        "office", "offices", "buero", "sekretariat", "sekr", "secretariat", "secretary", "admin",
+        "administration", "verwaltung", "geschaeftsstelle", "coordination", "koordination",
+        "admissions", "studies", "group", "gruppe", "ag", "team", "lab", "labor", "labo",
+        "chair", "lehrstuhl", "institute", "institut", "department", "dept", "service", "support",
+    }
+)  # fmt: skip
+OFFICE_ENDINGS = ("office", "sekretariat", "secretariat")
 GENERAL_ADDITIONS = frozenset(
     {"de", "en", "fr", "uni", "university", "universitaet", "universite", "team", "central"}
 )
@@ -451,10 +484,14 @@ _SUBJECT = _words(SUBJECT_WORDS)
 _GROUP = _any_of(GROUP_TITLES, HEAD_OF_GROUP)
 _FUNCTION = _any_of(FUNCTION_WORDS)
 _DEPARTMENT = _any_of(DEPARTMENTS + FUNCTION_WORDS)
-_FUNCTIONS_ONLY = re.compile(rf"(?:{_FUNCTION.pattern} ?)+")
+_JOB = _any_of(JOBS_AT_A_UNIT)
+_NEVER_A_UNIT = _any_of(NEVER_A_UNIT)
+_JOBS_ONLY = re.compile(rf"(?:{_JOB.pattern} ?)+")
 _AFTER_GROUP = _words(AFTER_A_GROUP_TITLE)
 _UNIT_EN = re.compile(rf"\b(?:{UNIT_HEADS_EN})\b")
 _UNIT = re.compile(rf"\b(?:{UNIT_HEADS})\b")
+_HEADS_BEFORE_A_COMMA = _words(HEADS_BEFORE_A_COMMA)
+_UNIT_AFTER_A_COMMA = re.compile(UNIT_AFTER_A_COMMA)
 _BEFORE_UNIT = _RANK_WORDS | _words(PROFESSOR_WORDS) | _words(BEFORE_A_UNIT)
 _OWNED = _words(OWNED_WORDS)
 _BODY = _any_of(BODIES)
@@ -523,11 +560,25 @@ def _names_professor(part: str, *, first: bool) -> bool:
     )
 
 
+def _is_job_at_a_unit(title: str) -> bool:
+    """Whether "head of finance institute" is the head of finance, not of the institute.
+
+    A group is not meant: "Leader of Data Management Group" names it.
+    """
+    if not title.endswith((" institute", " chair")):
+        return False
+    _, *places = re.split(r" (?:of|at) ", title, maxsplit=1)
+    name = places[0].rpartition(" ")[0] if places else ""
+    return bool((_NEVER_A_UNIT if name.startswith("the ") else _JOB).search(name))
+
+
 def _leads_unit(part: str, *, first: bool) -> bool:
     """Whether this part of a title is the head of an institute, a chair or a "Fachgebiet"."""
     in_english = _UNIT_EN.search(part)
     unit = in_english or _UNIT.search(part)
     if unit is None or not _BEFORE_UNIT.issuperset(part[: unit.start()].split()):
+        return False
+    if in_english and _is_job_at_a_unit(unit[0]):
         return False
     after = part[unit.end() :].split()
     if not after or after[0] in _AFTER_GROUP:
@@ -537,13 +588,27 @@ def _leads_unit(part: str, *, first: bool) -> bool:
         first
         and not in_english
         and DEPUTIES_AFTER_A_UNIT.isdisjoint(after)
-        and not _FUNCTIONS_ONLY.fullmatch(" ".join(after))
+        and not _JOBS_ONLY.fullmatch(" ".join(after))
     )
+
+
+def _leads_next_unit(part: str, following: str) -> bool:
+    """ "Director, Institute for Data Science" is one title in two parts."""
+    *before, head = part.split()
+    if head not in _HEADS_BEFORE_A_COMMA or not _BEFORE_UNIT.issuperset(before):
+        return False
+    unit = _UNIT_AFTER_A_COMMA.match(following)
+    if unit is None or _JOB.search(unit["name"]) or _BODY.search(following):
+        return False
+    after = following[unit.end() :].split()
+    return not after or after[0] in _AFTER_GROUP
 
 
 def _leads(part: str, *, first: bool) -> bool:
     """Whether this part of a title names a professor or the leader of a group."""
     group = _GROUP.search(part)
+    if group and _is_job_at_a_unit(group[0]):
+        group = None
     if group and not _NOT_BEFORE_GROUP.search(part[: group.start()]):
         # "Head of the Data Management Group" names the group; only what follows it is a job.
         named = group[0].startswith(("head of ", "director of "))
@@ -582,7 +647,10 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         parts = [re.sub(ASSOCIATE_OFFICE, "vice ", part) for part in parts]
     supports = any(map(_SUPPORT.search, parts))
     if kind == ProspectKind.PROFESSOR:
-        if not supports and any(_leads(part, first=not i) for i, part in enumerate(parts)):
+        if not supports and (
+            any(_leads(part, first=not i) for i, part in enumerate(parts))
+            or any(_leads_next_unit(*pair) for pair in pairwise(parts))
+        ):
             return 1
         return 2 if any(map(_APPLICATION_CONTACT.search, parts)) else OTHER
     if not supports:
@@ -591,6 +659,11 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         if rank != OTHER:
             return rank
     return 3 if any(map(_influences_hiring, parts)) else OTHER
+
+
+def leads_group(role_title: str | None) -> bool:
+    """Whether somebody at a university is a professor or leads a group, institute or lab."""
+    return person_rank(ProspectKind.PROFESSOR, role_title) == 1
 
 
 def is_professor(role_title: str | None) -> bool:
@@ -607,6 +680,17 @@ def is_professor(role_title: str | None) -> bool:
 def is_application_address(value: str) -> bool:
     """Whether an address is for applications. "jobs-de@", "jobs.berlin@" and "hr-team@" are."""
     return re.split(r"[._+-]", value.partition("@")[0].casefold())[0] in APPLICATION_LOCAL_PARTS
+
+
+def is_office_address(value: str) -> bool:
+    """Whether an address says that an office or a whole group reads it."""
+    words = re.split(r"[._+-]", value.partition("@")[0].casefold())
+    is_general = words[0] in GENERAL_LOCAL_PARTS or words[0] in APPLICATION_LOCAL_PARTS
+    return (
+        is_general
+        or not OFFICE_WORDS.isdisjoint(words)
+        or any(word.endswith(OFFICE_ENDINGS) for word in words)
+    )
 
 
 def is_general_address(value: str, university: str) -> bool:

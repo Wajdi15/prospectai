@@ -8,7 +8,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from pydantic import ValidationError
-from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
+from sqlalchemy.orm import InstrumentedAttribute, Session, aliased, joinedload
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
@@ -125,6 +125,7 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
         .join(Campaign, Campaign.id == Prospect.campaign_id)
         .outerjoin(Opportunity, Opportunity.id == Prospect.opportunity_id)
         .outerjoin(Organization, Organization.id == Prospect.organization_id)
+        .options(joinedload(Organization.parent))  # for the label of a research group
     )
     if query.campaign_id is not None:
         statement = statement.where(Prospect.campaign_id == query.campaign_id)

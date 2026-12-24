@@ -164,20 +164,6 @@ def name_words(name: str) -> str:
     return " ".join(words)
 
 
-def is_same_person(name: str, other: str) -> bool:
-    """Whether two names can be one person, for two people found on one page or address.
-
-    "Prof. Dr. Sam Sample", "Sam A. Sample", "S. Sample" and "Sample, Sam" are Sam Sample. Not for
-    people who have nothing but the name in common.
-    """
-    one, two = name_words(name).split(), name_words(other).split()
-    if not one or not two or sorted(one) == sorted(two):
-        return bool(one and two)
-    short, long = sorted((one[0], two[0]), key=len)
-    is_first_name = short == long or (len(short) == 1 and long.startswith(short))
-    return is_first_name and one[-1] == two[-1]
-
-
 def is_public_hostname(host: str) -> bool:
     """False for localhost, IP literals and single-label names.
 

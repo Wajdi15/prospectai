@@ -45,7 +45,12 @@ from prospectai.services.contact_order import (
     is_application_address,
     person_rank,
 )
-from prospectai.services.contact_store import for_the_owner, only_linked
+from prospectai.services.contact_store import (
+    for_the_owner,
+    is_shared_office,
+    only_linked,
+    users_by_channel,
+)
 from prospectai.services.normalize import domain_of, name_words
 from prospectai.services.sources.websites import is_denied_host
 from prospectai.services.suppression import SuppressionIndex
@@ -56,13 +61,6 @@ POLICY_TEXTS = {
 }
 # Email addresses that say nothing about whose they are when no person is stored with them.
 OWNER_UNKNOWN = EMAIL_TYPES - {ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL}
-# What several groups of a university can share. An address of one person is never among them.
-SHARED_CHANNELS = (
-    ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL,
-    ChannelType.APPLICATION_URL,
-    ChannelType.CONTACT_FORM,
-    ChannelType.BUSINESS_PHONE,
-)
 
 
 # --- organizations --------------------------------------------------------------------------
@@ -120,11 +118,20 @@ def is_own_work(prospect: Prospect, reader: Contact | None) -> bool:
 # --- who to write to ------------------------------------------------------------------------
 
 
+def _place_of(channel: ContactChannel) -> Organization | None:
+    """Where a channel was stored: the organization itself, or that of its owner."""
+    return channel.contact.organization if channel.contact else channel.organization
+
+
 def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None) -> int:
     # An address without a known owner may be anybody's, so it must not pass for the general
     # address. The website scan also stores hiring@ and similar as personal: those are not.
     anybodys = channel.channel_type in OWNER_UNKNOWN and not is_application_address(channel.value)
-    place = channel.organization if kind == ProspectKind.PROFESSOR else None
+    place = None
+    if kind == ProspectKind.PROFESSOR:
+        place = _place_of(channel)
+        # The office of a group whose reader another group has named (`shared_channels`).
+        anybodys = anybodys and channel.contact_id is None
     university = _site_of(place.parent or place) if place else None
     return channel_rank(
         kind,
@@ -146,10 +153,10 @@ def uses_channel(kind: ProspectKind, channel_type: ChannelType) -> bool:
 
 
 def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel]:
-    """Channels of a professor's university that were published for this professor's group.
+    """Offices, pages and forms at a university that were published for this professor's group.
 
-    An address that turned out to be that of a person in one of the groups is nobody's office. In
-    their own group it is listed with their name (`_lent_channels`).
+    An address that turned out to be that of a professor is nobody's office. In their own group it
+    is listed with their name (`_lent_channels`). A secretary can be named for it elsewhere.
     """
     group = prospect.organization
     if prospect.kind != ProspectKind.PROFESSOR or group is None or group.parent_id is None:
@@ -158,28 +165,17 @@ def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel
         Evidence.opportunity_id == prospect.opportunity_id,
         Evidence.contact_channel_id.is_not(None),
     )
-    personal = (
-        sa.select(Evidence.contact_channel_id)
-        .join(Contact, Evidence.contact_id == Contact.id)
-        .join(Organization, Contact.organization_id == Organization.id)
-        .where(
-            Evidence.contact_channel_id.is_not(None),
-            Organization.parent_id == group.parent_id,
-        )
-    )
-    return list(
-        session.scalars(
-            sa.select(ContactChannel)
-            .where(
-                ContactChannel.organization_id == group.parent_id,
-                ContactChannel.contact_id.is_(None),
-                ContactChannel.channel_type.in_(SHARED_CHANNELS),
-                ContactChannel.id.in_(linked),
-                ContactChannel.id.not_in(personal),
-            )
-            .order_by(ContactChannel.id)
-        )
-    )
+    found = session.scalars(
+        sa.select(ContactChannel).where(ContactChannel.id.in_(linked)).order_by(ContactChannel.id)
+    ).all()
+    users = users_by_channel(session, found) if found else {}
+    return [
+        channel
+        for channel in found
+        if (place := _place_of(channel)) is not None
+        and group.parent_id in (place.id, place.parent_id)
+        and is_shared_office(channel, users.get(channel.id, []))
+    ]
 
 
 def _lent_channels(
