@@ -933,6 +933,51 @@ describe("Résumé page for direct applications", () => {
   });
 });
 
+// --- research groups ------------------------------------------------------------------------
+
+describe("Organization of a prospect", () => {
+  const organization: NonNullable<ProspectDetail["organization"]> = {
+    id: 4,
+    name: "Data Systems Group",
+    parent_name: "Example University",
+    org_type: "research_group",
+    country: "DE",
+    domain: null,
+    website_url: "https://cs.example.edu/data-systems-group",
+    description: null,
+    registry_source: null,
+    registry_id: null,
+    registry_status: null,
+    is_demo: false,
+    evidence: [],
+  };
+  const TOOLS = ["Read contact pages", "Ask Hunter", "Search register"];
+
+  it("names the university of a group and offers no website or register tools", async () => {
+    showProspect({ ...professor, organization });
+    expect(
+      await screen.findByText("research group at Example University · DE"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /data-systems-group/ })).toBeInTheDocument();
+    for (const name of TOOLS) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByLabelText("Official website")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Official register")).not.toBeInTheDocument();
+  });
+
+  it("shows an organization without a university as before", async () => {
+    showProspect(
+      detail({
+        organization: { ...organization, org_type: "company", parent_name: null },
+      }),
+    );
+    expect(await screen.findByText("company · DE")).toBeInTheDocument();
+    for (const name of TOOLS) expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    expect(screen.getByLabelText("Official website")).toBeInTheDocument();
+  });
+});
+
 // --- settings -------------------------------------------------------------------------------
 
 describe("Waiting period", () => {
@@ -1216,16 +1261,14 @@ describe("Search for startups", () => {
   const createButton = () => screen.getByRole("button", { name: "Create research task" });
   const count = () => screen.getByLabelText("Number of items (optional)");
 
-  it("offers Startup Hunter, and no search that needs research fields yet", async () => {
+  it("offers Startup Hunter and Professor Hunter", async () => {
     const professors = agent("professor_hunter", "Professor Hunter", "professor", {
-      positions: [{ id: "doctorate", label: "Doctorate" }],
       fields: ["Fintech"],
-      max_count: 10,
     });
     await open({ list: [...agents, professors] });
     const options = within(screen.getByLabelText("Agent")).getAllByRole("option");
     expect(options.map((o) => o.textContent)).toEqual([
-      "Job Hunter", "Startup Hunter", "Company Researcher",
+      "Job Hunter", "Startup Hunter", "Company Researcher", "Professor Hunter",
     ]);
   });
 
@@ -1359,6 +1402,153 @@ describe("Search for startups", () => {
     expect(screen.getByText(/Never your name, contact details, location or work authorization/)).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
     expect(screen.queryByText(names)).not.toBeInTheDocument();
+  });
+
+  describe("for professors", () => {
+    const FIELDS = [
+      "AI and machine learning",
+      "Software engineering",
+      "Data and databases",
+      "Security, cloud and networks",
+      "Health tech",
+      "Quantum computing",
+      "Fintech",
+    ];
+    const professors = agent("professor_hunter", "Professor Hunter", "professor", {
+      positions: [{ id: "doctorate", label: "Doctorate" }],
+      fields: FIELDS,
+      max_count: 10,
+    });
+    const OWN = "Fields of your own (optional)";
+    const SUBJECT = "The subject of your email names the first one you chose:";
+
+    async function openProfessors(changes: Partial<Profile> = {}) {
+      const form = await open({ list: [...agents, professors], changes });
+      await form.user.selectOptions(screen.getByLabelText("Agent"), "Professor Hunter");
+      await form.user.selectOptions(screen.getByLabelText("Position"), "doctorate");
+      return form;
+    }
+    const box = (name: string) => screen.getByRole("checkbox", { name });
+    const own = () => screen.getByRole("textbox", { name: OWN });
+    const ownList = () =>
+      within(screen.getByRole("list", { name: `${OWN} list` }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+
+    it("offers the fields of the backend as checkboxes and requires one", async () => {
+      const { user } = await openProfessors();
+      const group = within(screen.getByRole("group", { name: "Research fields" }));
+      expect(group.getAllByRole("checkbox")).toHaveLength(FIELDS.length);
+      for (const name of FIELDS) expect(group.getByRole("checkbox", { name })).not.toBeChecked();
+      expect(createButton()).toBeDisabled();
+      expect(screen.getByRole("group", { name: "Research fields" })).toHaveAccessibleDescription(
+        "Choose at least one.",
+      );
+      expect(screen.queryByText(SUBJECT, { exact: false })).not.toBeInTheDocument();
+
+      await user.click(box("Health tech"));
+      expect(createButton()).toBeEnabled();
+      expect(screen.queryByText("Choose at least one.")).not.toBeInTheDocument();
+      await user.click(box("Health tech"));
+      expect(createButton()).toBeDisabled();
+
+      await user.type(own(), "Robotics{Enter}");
+      expect(createButton()).toBeEnabled();
+    });
+
+    it("keeps the order of choosing and names the first one for the subject", async () => {
+      const { create, user } = await openProfessors();
+      await user.click(box("Fintech"));
+      await user.type(own(), "Robotics{Enter}");
+      await user.click(box("Health tech"));
+      expect(screen.getByText(`${SUBJECT} Fintech.`)).toBeInTheDocument();
+      expect(ownList()).toEqual(["Robotics"]);
+      await user.click(box("Fintech"));
+      expect(screen.getByText(`${SUBJECT} Robotics.`)).toBeInTheDocument();
+      await user.click(box("Fintech"));
+      await user.click(createButton());
+      expect(create).toHaveBeenCalledWith({
+        agent: "professor_hunter", mode: "claude_code", count: undefined, keywords: [],
+        organizations: [], campaign_id: undefined, position: "doctorate",
+        fields: ["Robotics", "Health tech", "Fintech"],
+      });
+    });
+
+    it("ticks an offered field that is typed, in any case", async () => {
+      const { user } = await openProfessors();
+      await user.type(own(), "fintech{Enter}");
+      expect(box("Fintech")).toBeChecked();
+      expect(own()).toHaveValue("");
+      expect(screen.queryByRole("list", { name: `${OWN} list` })).not.toBeInTheDocument();
+      expect(screen.getByText(`${SUBJECT} Fintech.`)).toBeInTheDocument();
+      await user.type(own(), "FINTECH{Enter}");
+      expect(box("Fintech")).toBeChecked();
+    });
+
+    it("stops at 5 fields of your own, but still ticks an offered one", async () => {
+      const { create, user } = await openProfessors();
+      create.mockRejectedValue(new Error("stays on the form"));
+      expect(own()).toHaveAttribute("maxlength", "60");
+      for (const n of [1, 2, 3, 4]) await user.type(own(), `Topic ${n}{Enter}`);
+      expect(screen.queryByText("At most 5.")).not.toBeInTheDocument();
+      expect(own()).not.toHaveAccessibleDescription();
+      await user.type(own(), "Topic 5{Enter}");
+      expect(screen.getByText("At most 5.")).toBeInTheDocument();
+      expect(own()).toHaveAccessibleDescription("At most 5.");
+
+      await user.type(own(), "Topic 6{Enter}");
+      await user.click(screen.getAllByRole("button", { name: "Add" })[0]);
+      expect(ownList()).toHaveLength(5);
+      expect(own()).toHaveValue("Topic 6");
+
+      await user.clear(own());
+      await user.type(own(), "quantum  Computing{Enter}");
+      expect(box("Quantum computing")).toBeChecked();
+      expect(own()).toHaveValue("");
+      await user.click(createButton());
+      expect(create.mock.calls[0][0].fields).toEqual([
+        "Topic 1", "Topic 2", "Topic 3", "Topic 4", "Topic 5", "Quantum computing",
+      ]);
+
+      await user.click(screen.getByRole("button", { name: "Remove Topic 1" }));
+      expect(screen.queryByText("At most 5.")).not.toBeInTheDocument();
+      expect(box("Quantum computing")).toBeChecked();
+    });
+
+    it("forgets position and fields when the agent changes and sends none to another", async () => {
+      const { create, user } = await openProfessors();
+      create.mockRejectedValue(new Error("stays on the form"));
+      await user.click(box("Fintech"));
+      await user.type(own(), "Robotics{Enter}");
+      await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+      expect(screen.queryByRole("group", { name: "Research fields" })).not.toBeInTheDocument();
+      expect(screen.queryByText(SUBJECT, { exact: false })).not.toBeInTheDocument();
+      await user.click(createButton());
+      expect(create.mock.calls[0][0]).not.toHaveProperty("fields");
+
+      await user.selectOptions(screen.getByLabelText("Agent"), "Professor Hunter");
+      expect(screen.getByLabelText("Position")).toHaveValue("");
+      expect(box("Fintech")).not.toBeChecked();
+      expect(screen.queryByRole("list", { name: `${OWN} list` })).not.toBeInTheDocument();
+    });
+
+    it("needs no target role and counts the runs per professor", async () => {
+      const { user } = await openProfessors({ target_roles: [] });
+      await user.click(box("Fintech"));
+      expect(createButton()).toBeEnabled();
+      expect(screen.queryByText(/needs at least one target role/)).not.toBeInTheDocument();
+      expect(screen.getByText(/1 email and 1 résumé per professor\./)).toBeInTheDocument();
+    });
+
+    it("says that the task names the groups you already have", async () => {
+      const { user } = await openProfessors();
+      const names =
+        /For professors it also contains the names of the groups you already have, so that Claude skips them\./;
+      expect(screen.getByText(names)).toBeInTheDocument();
+      expect(screen.queryByText(/For startups it also contains/)).not.toBeInTheDocument();
+      await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+      expect(screen.queryByText(names)).not.toBeInTheDocument();
+    });
   });
 
   it("shows the position, the reasons and the warnings on the page of the run", async () => {

@@ -238,6 +238,8 @@ export interface RunCreate {
   organizations?: string[];
   campaign_id?: number;
   position?: string;
+  /** In the order of choosing: the email subject names the first one. */
+  fields?: string[];
 }
 
 export interface RunPrompt {
@@ -398,6 +400,8 @@ export interface ProspectDetail extends ProspectRow {
   organization: {
     id: number;
     name: string;
+    /** The university of a research group. Null for every other organization. */
+    parent_name: string | null;
     org_type: string;
     country: string | null;
     domain: string | null;

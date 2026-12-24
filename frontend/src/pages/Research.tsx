@@ -35,6 +35,16 @@ function folderMessage(outcomes: FolderImport[]): string {
     .join(" · ");
 }
 
+/** The backend's limits for the research fields that the user types. */
+const MAX_OWN_FIELDS = 5;
+const MAX_OWN_FIELD_LENGTH = 60;
+
+/** The offered field that the user means, however they typed it. */
+function offeredField(offered: string[], typed: string): string | undefined {
+  const key = typed.replace(/\s+/g, " ").toLowerCase();
+  return offered.find((field) => field.toLowerCase() === key);
+}
+
 /** What a full round costs, next to the limit the user has set for a day. */
 function runsNote(kind: string, count: number, limit: number | null): string {
   const note =
@@ -50,13 +60,14 @@ function runsNote(kind: string, count: number, limit: number | null): string {
 export function ResearchPage({ profile }: { profile: Profile }) {
   const navigate = useNavigate();
   const [allAgents, setAllAgents] = useState<AgentInfo[]>([]);
-  // Agents you can start here; the Email Writer starts from a prospect page. This form cannot
-  // ask for research fields yet, so an agent that needs them is left out.
-  const agents = allAgents.filter((a) => a.runs_research && a.fields.length === 0);
+  // Agents you can start here; the Email Writer starts from a prospect page.
+  const agents = allAgents.filter((a) => a.runs_research);
   const [runs, setRuns] = useState<ResearchRun[]>([]);
   const [agent, setAgent] = useState("job_hunter");
   const [mode, setMode] = useState<ClaudeMode>(profile.claude_mode);
   const [position, setPosition] = useState("");
+  // Offered and own ones in one list, in the order of choosing: the subject names the first.
+  const [fields, setFields] = useState<string[]>([]);
   const [count, setCount] = useState("");
   const [keywords, setKeywords] = useState<string[]>([]);
   const [organizations, setOrganizations] = useState<string[]>([]);
@@ -92,6 +103,9 @@ export function ResearchPage({ profile }: { profile: Profile }) {
   const campaign = usable.find((c) => c.id === campaignId);
   const goesTo = campaign ?? campaigns.find((c) => c.id === selected?.default_campaign_id);
   const needsPosition = Boolean(selected?.positions.length);
+  const offered = selected?.fields ?? [];
+  const needsFields = offered.length > 0;
+  const ownFields = fields.filter((field) => !offered.includes(field));
   const needsRole = agent === "startup_hunter" && profile.target_roles.length === 0;
   const maxCount = selected?.max_count ?? 100;
   // What the backend uses when the field stays empty. 0: not known yet.
@@ -115,6 +129,16 @@ export function ResearchPage({ profile }: { profile: Profile }) {
     }
   };
 
+  const tick = (field: string, on: boolean) =>
+    setFields(on ? [...fields, field] : fields.filter((f) => f !== field));
+
+  // The input knows the own fields only. An offered one typed there ticks its box instead.
+  const changeOwnFields = (next: string[]) => {
+    const typed = next.map((value) => offeredField(offered, value) ?? value);
+    const kept = fields.filter((field) => offered.includes(field) || typed.includes(field));
+    setFields([...new Set([...kept, ...typed])]);
+  };
+
   const create = () =>
     act(async () => {
       const run = await api.createRun({
@@ -125,6 +149,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
         organizations: needsOrganizations ? organizations : [],
         campaign_id: campaign?.id,
         position: position || undefined,
+        ...(needsFields && { fields }),
       });
       navigate(`/research/${run.id}`);
     });
@@ -154,6 +179,12 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                 skips them.{" "}
               </>
             )}
+            {selected?.kind === "professor" && (
+              <>
+                For professors it also contains the names of the groups you already have, so that
+                Claude skips them.{" "}
+              </>
+            )}
             Never your name, contact details, location or work authorization.
           </CardDescription>
         </CardHeader>
@@ -166,7 +197,9 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                 value={agent}
                 onChange={(e) => {
                   setAgent(e.target.value);
-                  setPosition(""); // the backend refuses one that the agent does not offer
+                  // The backend refuses what the agent does not offer.
+                  setPosition("");
+                  setFields([]);
                 }}
               >
                 {agents.map((a) => (
@@ -240,6 +273,43 @@ export function ResearchPage({ profile }: { profile: Profile }) {
             )}
           </div>
           {selected && <p className="text-sm text-muted-foreground">{selected.description}</p>}
+          {selected && needsFields && (
+            <fieldset
+              className="min-w-0 space-y-3"
+              aria-describedby={fields.length === 0 ? "fields-hint" : undefined}
+            >
+              <legend className="mb-2 text-sm font-medium">Research fields</legend>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {offered.map((field) => (
+                  <label key={field} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={fields.includes(field)}
+                      onChange={(e) => tick(field, e.target.checked)}
+                    />
+                    {field}
+                  </label>
+                ))}
+              </div>
+              <TagInput
+                label="Fields of your own (optional)"
+                values={ownFields}
+                onChange={changeOwnFields}
+                maxLength={MAX_OWN_FIELD_LENGTH}
+                max={MAX_OWN_FIELDS}
+                unlimited={(value) => offeredField(offered, value) !== undefined}
+              />
+              {fields.length === 0 ? (
+                <p id="fields-hint" className="text-xs text-muted-foreground">
+                  Choose at least one.
+                </p>
+              ) : (
+                <p className="break-words text-sm text-muted-foreground">
+                  The subject of your email names the first one you chose: {fields[0]}.
+                </p>
+              )}
+            </fieldset>
+          )}
           <TagInput
             label="Extra keywords (optional)"
             values={keywords}
@@ -283,6 +353,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
               !countIsValid ||
               needsRole ||
               (needsPosition && !position) ||
+              (needsFields && fields.length === 0) ||
               (needsOrganizations && organizations.length === 0)
             }
           >

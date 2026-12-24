@@ -9,17 +9,32 @@ interface TagInputProps {
   onChange: (values: string[]) => void;
   placeholder?: string;
   maxLength?: number;
+  /** The greatest number of values. */
+  max?: number;
+  /** What the caller takes even when the greatest number is reached. */
+  unlimited?: (value: string) => boolean;
 }
 
 /** Free-text list editor: type, press Enter or "Add", remove with the x button. */
-export function TagInput({ label, values, onChange, placeholder, maxLength = 120 }: TagInputProps) {
+export function TagInput({
+  label,
+  values,
+  onChange,
+  placeholder,
+  maxLength = 120,
+  max,
+  unlimited,
+}: TagInputProps) {
   const [draft, setDraft] = useState("");
   const id = useId();
+  const full = max !== undefined && values.length >= max;
 
   const add = () => {
     const value = draft.trim();
     if (!value) return;
     if (!values.some((v) => v.toLowerCase() === value.toLowerCase())) {
+      // Refused text stays in the input. The input stays open for what is unlimited.
+      if (full && !unlimited?.(value)) return;
       onChange([...values, value]);
     }
     setDraft("");
@@ -34,6 +49,7 @@ export function TagInput({ label, values, onChange, placeholder, maxLength = 120
           value={draft}
           maxLength={maxLength}
           placeholder={placeholder}
+          aria-describedby={full ? `${id}-max` : undefined}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -46,6 +62,11 @@ export function TagInput({ label, values, onChange, placeholder, maxLength = 120
           Add
         </Button>
       </div>
+      {full && (
+        <p id={`${id}-max`} className="text-xs text-muted-foreground">
+          At most {max}.
+        </p>
+      )}
       {values.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label={`${label} list`}>
           {values.map((value) => (

@@ -492,6 +492,7 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
             <CardTitle>{org.name}</CardTitle>
             <CardDescription>
               {org.org_type.replaceAll("_", " ")}
+              {org.parent_name && ` at ${org.parent_name}`}
               {org.country && ` · ${org.country}`}
             </CardDescription>
           </CardHeader>
@@ -509,7 +510,10 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
                 </div>
               </details>
             )}
-            {!org.is_demo && <OrganizationTools organization={org} onChanged={load} />}
+            {/* A group's site is its university's, so the backend refuses to read it. */}
+            {!org.is_demo && org.org_type !== "research_group" && (
+              <OrganizationTools organization={org} onChanged={load} />
+            )}
           </CardContent>
         </Card>
       )}

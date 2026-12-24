@@ -35,7 +35,7 @@ describe("Prospect detail", () => {
       notes: null, first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:00:00Z",
       score: null, activities: [],
       organization: {
-        id: 1, name: "Northwind Example GmbH", org_type: "company", country: "DE",
+        id: 1, name: "Northwind Example GmbH", parent_name: null, org_type: "company", country: "DE",
         domain: "northwind.example.com", website_url: "https://northwind.example.com",
         description: null, registry_source: null, registry_id: null, registry_status: null,
         is_demo: true, evidence: [],
@@ -83,7 +83,7 @@ function realDetail(): ProspectDetail {
     agent_notes: null, notes: null, first_seen_at: null, last_seen_at: null, score: null,
     activities: [],
     organization: {
-      id: 7, name: "Cargoline Example Ltd", org_type: "company", country: "GB",
+      id: 7, name: "Cargoline Example Ltd", parent_name: null, org_type: "company", country: "GB",
       domain: "cargoline.example.com", website_url: "https://www.cargoline.example.com/",
       description: null, registry_source: null, registry_id: null, registry_status: null,
       is_demo: false, evidence: [],
