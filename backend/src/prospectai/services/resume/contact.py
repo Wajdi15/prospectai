@@ -41,12 +41,20 @@ _ENDING = (
     r"(?:com|org|net|edu|gov|info|biz|io|ai|dev|app|tech|cloud|co|eu|uk|ie|de|ch|fr|lu|nl|dk|se|fi"
     r"|pl|cz|es|pt|gr|ro|hu|ca|au|nz|jp|cn|kr|br|il|sg)\b"
 )
-_SPOKEN_HOST = (
+_SPOKEN_LABELS = (
     r"(?!(?:a|an|any|each|every|its|no|one|our|some|that|the|this|what|which)\b)"
     rf"[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}}){{0,4}}{_SPOKEN_DOT}"
-    rf"(?:[\w-]{{1,63}}{_ANY_DOT}){{0,4}}{_ENDING}"
+    rf"(?:[\w-]{{1,63}}{_ANY_DOT}){{0,4}}"
 )
-_ON_HOST = rf"(?:{_SPOKEN_HOST}|[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}})+)"
+_SPOKEN_HOST = _SPOKEN_LABELS + _ENDING
+# Behind "(at)" or "@" nobody means another word, so there every short ending counts.
+_CLEAR_SPOKEN_HOST = rf"{_SPOKEN_LABELS}[^\W\d_]{{2,6}}\b"
+_WRITTEN_HOST = rf"[\w-]{{1,63}}(?:{_DOT}[\w-]{{1,63}})+"
+_AT_SPOKEN_HOST = rf"(?:{_AT}{_CLEAR_SPOKEN_HOST}|{_UNCLEAR_AT}{_SPOKEN_HOST})"
+_AT_HOST = (
+    rf"(?:{_AT}(?:{_CLEAR_SPOKEN_HOST}|{_WRITTEN_HOST})"
+    rf"|{_UNCLEAR_AT}(?:{_SPOKEN_HOST}|{_WRITTEN_HOST}))"
+)
 # "sam.sample", but neither "3.12" nor "Node.js".
 _NEXT_NAME = r"(?!(?:js|net)\b)[^\W\d][\w+-]{0,63}"
 _DOTTED = rf"(?<![\w+-])[\w+-]{{1,64}}(?:{_DOT}{_NEXT_NAME}){{1,8}}"
@@ -54,10 +62,10 @@ _SPOKEN_DOTTED = rf"(?<![\w+-])[\w+-]{{1,64}}(?:{_ANY_DOT}{_NEXT_NAME}){{1,8}}"
 _DISGUISED_EMAILS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        rf"\{{[^{{}}]{{1,200}}\}}(?:{_AT}|{_UNCLEAR_AT}){_ON_HOST}",  # {sam, robin}@example.com
-        rf"{_SPOKEN_DOTTED}(?:{_AT}|{_UNCLEAR_AT}){_SPOKEN_HOST}",
-        rf"{_DOTTED}(?:{_AT}|{_UNCLEAR_AT}){_ON_HOST}",
-        rf"[\w.+-]{{1,64}}{_AT}{_ON_HOST}",
+        rf"\{{[^{{}}]{{1,200}}\}}{_AT_HOST}",  # {sam, robin}@example.com
+        rf"{_SPOKEN_DOTTED}{_AT_SPOKEN_HOST}",
+        rf"{_DOTTED}{_AT_HOST}",
+        rf"[\w.+-]{{1,64}}{_AT}(?:{_CLEAR_SPOKEN_HOST}|{_WRITTEN_HOST})",
     )
 ]
 # Pages write numbers in more ways than a fact is refused for: "+49 (0)30 / 1234-56", or a few

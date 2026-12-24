@@ -761,6 +761,12 @@ def test_an_address_at_the_cut_does_not_slip_through(
         "sam.sample arobase example.com",
         "{sam.sample, robin.sample}@example.com",
         "{sam.sample, robin.sample} at example.com",
+        "sam.sample (at) example dot museum",
+        "sam.sample [at] example dot xyz",
+        "sam.sample@example dot ngo",
+        "sam.sample @ example punkt info",
+        "sam (at) cs dot example dot school",
+        "sam dot sample (at) example dot at",
         "+44 20 7946 0123",
         "+44 (0)20 / 7946-0123",
         "0044 20 7946 0123",
@@ -802,6 +808,8 @@ def test_ways_to_write_an_address_or_a_number(written_as: str) -> None:
         "We met @ some point in Berlin, or @ this point de facto.",
         "Meet Acme.io at entry point three, or Acme.ai at meeting point in the hall.",
         "Meet us @ Example.\nPython runs all of it.",
+        "They left Booking.com at checkout point zero in 2023.",
+        "Look at Node.js at decimal point level.",
     ],
 )
 def test_other_numbers_and_words_stay(text: str) -> None:
