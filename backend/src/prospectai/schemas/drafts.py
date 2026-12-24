@@ -185,6 +185,8 @@ class PersonOut(BaseModel):
     name: str
     role: str | None
     source_url: str | None
+    # The same scale as for channels, so that both can be shown in one list.
+    rank: int
     rank_label: str
     # On the do-not-contact list: still shown, but never greeted.
     do_not_contact: bool
@@ -245,6 +247,7 @@ class ResumeChoiceOut(BaseModel):
 class DraftOut(BaseModel):
     id: int
     prospect_id: int
+    prospect_kind: ProspectKind
     prospect_title: str
     organization_name: str | None
     campaign_id: int

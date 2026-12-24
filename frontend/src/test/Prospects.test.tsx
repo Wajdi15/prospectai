@@ -50,6 +50,7 @@ describe("Prospect detail", () => {
         source_url: "https://northwind.example.com/careers", verified_at: null, verification_method: null,
         verification_status: "not_checked", verification_detail: null, is_demo: true, evidence: [],
       }],
+      signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
     };
     vi.spyOn(api, "prospect").mockResolvedValue(detail);
     render(
@@ -95,6 +96,7 @@ function realDetail(): ProspectDetail {
       verification_status: "risky", verification_detail: "The server accepts every address.",
       is_demo: false, evidence: [],
     }],
+    signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
   };
 }
 

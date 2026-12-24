@@ -30,6 +30,7 @@ from prospectai.db.models import (
     ResearchRun,
     Resume,
 )
+from prospectai.schemas.direct import read_request, read_signal
 from prospectai.schemas.research_api import (
     ActivityOut,
     ChannelOut,
@@ -44,6 +45,7 @@ from prospectai.schemas.research_api import (
     ScoreOut,
     SummaryOut,
 )
+from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.evidence_queries import like_pattern
 
 MAX_PAGE = 200
@@ -277,6 +279,7 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         .order_by(Activity.occurred_at.desc(), Activity.id.desc())
         .limit(100)
     )
+    request = read_request(prospect)
     return ProspectDetail(
         **row.model_dump(),
         summary=opportunity.description if opportunity else None,
@@ -308,6 +311,11 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         channels=_channels(session, ContactChannel.organization_id, organization.id)
         if organization
         else [],
+        signal=read_signal(opportunity) if opportunity else None,
+        position=POSITION_LABELS[request.position] if request else None,
+        fields=request.fields if request else [],
+        application_policy=opportunity.application_policy if opportunity else None,
+        application_policy_quote=opportunity.application_policy_quote if opportunity else None,
     )
 
 

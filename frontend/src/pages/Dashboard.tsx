@@ -7,7 +7,7 @@ import { api, type Analytics, type Profile, type ResearchSummary } from "@/lib/a
 import { MODE_INFO } from "@/pages/Onboarding";
 
 const ROADMAP = [
-  { phase: "Phase 6", text: "End-to-end tests, installation tests on each system, and a release checklist" },
+  { phase: "Phase 8", text: "End-to-end tests, installation tests on each system, and a release checklist" },
 ];
 
 export function Dashboard({ profile }: { profile: Profile }) {
@@ -31,12 +31,14 @@ export function Dashboard({ profile }: { profile: Profile }) {
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {(
           [
             ["Job prospects", "job", t.job],
             ["Potential clients", "client", t.client],
             ["Research prospects", "research", t.research],
+            ["Startups", "startup", t.startup],
+            ["Professors", "professor", t.professor],
           ] as const
         ).map(([label, kind, target]) => (
           <Card key={kind}>

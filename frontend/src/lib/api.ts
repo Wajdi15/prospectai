@@ -17,11 +17,7 @@ export interface Qualification {
   source: "cv" | "manual";
 }
 
-export interface DailyTargets {
-  job: number;
-  client: number;
-  research: number;
-}
+export type DailyTargets = Record<ProspectKind, number>;
 
 export interface CvInfo {
   original_name: string;
@@ -169,7 +165,7 @@ export interface DataLocations {
   remote_processing_note: string;
 }
 
-export type ProspectKind = "job" | "client" | "research";
+export type ProspectKind = "job" | "client" | "research" | "startup" | "professor";
 export type RunStatus = "pending" | "exported" | "running" | "imported" | "failed" | "cancelled";
 export type ChannelType =
   | "published_professional_email"
@@ -177,7 +173,8 @@ export type ChannelType =
   | "verified_email"
   | "unverified_email"
   | "application_url"
-  | "business_phone";
+  | "business_phone"
+  | "contact_form";
 
 export interface AgentInfo {
   id: string;
@@ -256,11 +253,7 @@ export interface ResearchSettings {
   claude_max_runs_per_day: number;
 }
 
-export interface KindCounts {
-  job: number;
-  client: number;
-  research: number;
-}
+export type KindCounts = Record<ProspectKind, number>;
 
 export interface ResearchSummary {
   today: KindCounts;
@@ -366,6 +359,17 @@ export interface Activity {
   resume_version: number | null;
 }
 
+/** The published growth sign of a startup, or the research work of a professor. */
+export interface DirectSignal {
+  type: "funding" | "launch" | "growing_team" | "publication" | "project";
+  title: string;
+  url: string;
+  date: string | null;
+  year: number | null;
+}
+
+export type ApplicationPolicy = "email_ok" | "page_only" | "no_unsolicited";
+
 export interface ProspectDetail extends ProspectRow {
   eligibility_reasons: string[];
   follow_up_at: string | null;
@@ -395,6 +399,12 @@ export interface ProspectDetail extends ProspectRow {
   evidence: Evidence[];
   contacts: Contact[];
   channels: Channel[];
+  /** For startups and professors. Null when missing, or when the stored value cannot be read. */
+  signal: DirectSignal | null;
+  position: string | null;
+  fields: string[];
+  application_policy: ApplicationPolicy | null;
+  application_policy_quote: string | null;
 }
 
 export interface ProspectQuery {
@@ -421,7 +431,7 @@ export interface ProspectFilterOptions {
 
 export type ScoreKey = "fit" | "relevance" | "evidence" | "location" | "freshness";
 export type Weights = Record<ScoreKey, number>;
-export type CampaignKind = "job" | "client" | "research" | "mixed";
+export type CampaignKind = ProspectKind | "mixed";
 export type CampaignStatus = "active" | "paused" | "archived";
 
 export interface ScoringCriterion {
@@ -524,14 +534,28 @@ export interface ChannelEligibility {
   channel_id: number;
   contact_name: string | null;
   contact_role: string | null;
+  channel_type: ChannelType;
   value: string;
   source_url: string;
+  /** Order in which to write. Job and research prospects have one rank for everything. */
+  rank: number;
+  rank_label: string;
   status: EligibilityStatus;
   form: "email" | "application_page" | "none";
   reasons: string[];
   requirements: Requirement[];
   open_draft_id: number | null;
   is_demo: boolean;
+}
+
+/** Somebody who was found without a published way to reach them. */
+export interface PersonWithoutAddress {
+  name: string;
+  role: string | null;
+  source_url: string | null;
+  rank: number;
+  rank_label: string;
+  do_not_contact: boolean;
 }
 
 export interface Eligibility {
@@ -541,11 +565,16 @@ export interface Eligibility {
   reasons: string[];
   checked_at: string;
   channels: ChannelEligibility[];
+  suggested_channel_id: number | null;
+  /** The name in the greeting of a message to the suggested channel. */
+  greets: string | null;
+  people: PersonWithoutAddress[];
 }
 
 export interface Draft {
   id: number;
   prospect_id: number;
+  prospect_kind: ProspectKind;
   prospect_title: string;
   organization_name: string | null;
   campaign_id: number;
@@ -559,10 +588,15 @@ export interface Draft {
   subject: string;
   body: string;
   closing: string;
+  resume_id: number | null;
+  /** Empty unless a résumé can be attached. A chosen one that was changed since is missing. */
+  resume_choices: { id: number; version: number; language: ResumeLanguage }[];
   status: DraftStatus;
   language: string;
   evidence_ids: number[];
   requirements: Requirement[];
+  /** Sentences the user must confirm before approving. */
+  warnings: string[];
   created_at: string;
   updated_at: string;
   approved_at: string | null;
@@ -605,6 +639,7 @@ export interface RuleRow {
 export interface OutreachRules {
   reviewed: string;
   client_cooldown_days: number;
+  direct_cooldown_days: number;
   outcomes: Record<RuleOutcome, string>;
   requirements: Record<Requirement, string>;
   rules: RuleRow[];
@@ -820,6 +855,7 @@ export interface ResumeVerdict {
 export interface Resume {
   id: number;
   prospect_id: number;
+  kind: ProspectKind | null;
   title: string;
   organization: string | null;
   version: number;
@@ -1020,8 +1056,8 @@ export const api = {
     request<OutreachRules>(`/api/outreach/rules/${encodeURIComponent(country)}`, {
       method: "DELETE",
     }),
-  setCooldown: (days: number) =>
-    request<OutreachRules>("/api/outreach/settings", json("PUT", { client_cooldown_days: days })),
+  setCooldowns: (data: { client_cooldown_days: number; direct_cooldown_days: number }) =>
+    request<OutreachRules>("/api/outreach/settings", json("PUT", data)),
   suppression: () => request<SuppressionEntry[]>("/api/outreach/suppression"),
   addSuppression: (data: {
     kind: SuppressionKind;
@@ -1041,9 +1077,14 @@ export const api = {
       "/api/drafts/claude",
       json("POST", { prospect_id: prospectId, channel_id: channelId, mode }),
     ),
-  updateDraft: (id: number, data: { subject?: string; body?: string }) =>
+  /** Without `resume_id` the résumé stays as it is; null means no résumé. */
+  updateDraft: (id: number, data: { subject?: string; body?: string; resume_id?: number | null }) =>
     request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
-  approveDraft: (id: number) => request<Draft>(`/api/drafts/${id}/approve`, { method: "POST" }),
+  approveDraft: (id: number, confirmWarnings = false) =>
+    request<Draft>(
+      `/api/drafts/${id}/approve`,
+      confirmWarnings ? json("POST", { confirm_warnings: true }) : { method: "POST" },
+    ),
   exportDraft: (id: number) => request<DraftExport>(`/api/drafts/${id}/export`, { method: "POST" }),
   downloadEml: (id: number) => download(`/api/drafts/${id}/export.eml`, "POST"),
   markSent: (id: number, sentAt?: string) =>

@@ -6,11 +6,15 @@ import {
   ExternalLink,
   formatDate,
   formatDateTime,
+  isDirect,
   KIND_LABELS,
+  labelOf,
 } from "@/components/research";
 import { ScoreBadge, ScoreExplanation, STATUS_LABELS, STATUSES } from "@/components/prospects";
+import { DirectSignal } from "@/components/DirectSignal";
 import { OrganizationTools } from "@/components/OrganizationTools";
 import { activityText, EligibilityBadge, OutreachPanel, TrackingForm } from "@/components/outreach";
+import { WhoToWriteTo } from "@/components/WhoToWriteTo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Label, Select } from "@/components/ui/form";
@@ -86,7 +90,7 @@ function ChannelList({ channels, onChanged }: { channels: Channel[]; onChanged: 
         <li key={c.id} className="text-sm">
           <p>
             <span className="font-medium">{CHANNEL_LABELS[c.type]}: </span>
-            {c.type === "application_url" ? (
+            {c.type === "application_url" || c.type === "contact_form" ? (
               <ExternalLink href={c.value} />
             ) : (
               <span className="break-all">{c.value}</span>
@@ -215,7 +219,7 @@ function Workflow({
   );
 }
 
-function TailorResumeCard({ prospectId }: { prospectId: number }) {
+function TailorResumeCard({ prospectId, direct }: { prospectId: number; direct: boolean }) {
   const navigate = useNavigate();
   const [items, setItems] = useState<Resume[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +249,9 @@ function TailorResumeCard({ prospectId }: { prospectId: number }) {
       <CardHeader>
         <CardTitle>Résumé</CardTitle>
         <CardDescription>
-          A résumé built from your approved facts and the requirements of this posting.
+          {direct
+            ? "A résumé built from your approved facts and what they publish about their work."
+            : "A résumé built from your approved facts and the requirements of this posting."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -270,6 +276,17 @@ function TailorResumeCard({ prospectId }: { prospectId: number }) {
   );
 }
 
+/** Without an advertised job there is no opportunity to show, but a reason to write now. */
+const OPPORTUNITY_TITLES: Partial<Record<Detail["kind"], string>> = {
+  startup: "Growth sign",
+  professor: "Research",
+};
+
+const PAGE_TEXTS: Partial<Record<Detail["kind"], string>> = {
+  startup: "Open their website",
+  professor: "Open the official page",
+};
+
 export function ProspectDetailPage({ profile }: { profile?: Profile }) {
   const id = Number(useParams().id);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -291,6 +308,12 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
   if (error) return <Alert variant="error">{error}</Alert>;
   if (!detail) return <p className="text-sm">Loading…</p>;
   const org = detail.organization;
+  const direct = isDirect(detail.kind);
+  const outreach = {
+    organizationId: org && !org.is_demo ? org.id : null,
+    claudeMode: profile?.claude_mode ?? "manual",
+    onChanged: load,
+  };
 
   return (
     <div className="space-y-6">
@@ -301,7 +324,7 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
         <h1 className="text-2xl font-semibold">{detail.title ?? `Prospect #${detail.id}`}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <ScoreBadge score={detail.score_total} />
-          <Badge variant="outline">{KIND_LABELS[detail.kind]}</Badge>
+          <Badge variant="outline">{labelOf(KIND_LABELS, detail.kind)}</Badge>
           <Badge variant="outline">
             Campaign:{" "}
             <Link className="hover:underline" to={`/prospects?campaign=${detail.campaign_id}`}>
@@ -347,37 +370,49 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Outreach</CardTitle>
-          <CardDescription>
-            Which published contacts may get a message, and why. Drafts are never sent by
-            ProspectAI: you review, copy or download them and send them yourself.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <OutreachPanel
-            key={detail.id}
-            prospectId={detail.id}
-            organizationId={org && !org.is_demo ? org.id : null}
-            claudeMode={profile?.claude_mode ?? "manual"}
-            onChanged={load}
-          />
-        </CardContent>
-      </Card>
+      {direct || detail.kind === "client" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Who to write to</CardTitle>
+            <CardDescription>
+              Everybody found, best first. Drafts are never sent by ProspectAI: you review, copy or
+              download them and send them yourself.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <WhoToWriteTo key={detail.id} detail={detail} {...outreach} />
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>Outreach</CardTitle>
+            <CardDescription>
+              Which published contacts may get a message, and why. Drafts are never sent by
+              ProspectAI: you review, copy or download them and send them yourself.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <OutreachPanel key={detail.id} prospectId={detail.id} {...outreach} />
+          </CardContent>
+        </Card>
+      )}
 
-      {(detail.kind === "job" || detail.kind === "research") && (
-        <TailorResumeCard key={detail.id} prospectId={detail.id} />
+      {(direct || detail.kind === "job" || detail.kind === "research") && (
+        <TailorResumeCard key={detail.id} prospectId={detail.id} direct={direct} />
       )}
 
       <Card>
         <CardHeader>
-          <CardTitle>Opportunity</CardTitle>
+          <CardTitle>{OPPORTUNITY_TITLES[detail.kind] ?? "Opportunity"}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
+          {direct && <DirectSignal detail={detail} />}
           {detail.url && (
             <p>
-              <ExternalLink href={detail.url}>Open the original page</ExternalLink>
+              <ExternalLink href={detail.url}>
+                {PAGE_TEXTS[detail.kind] ?? "Open the original page"}
+              </ExternalLink>
             </p>
           )}
           <dl className="grid gap-2 sm:grid-cols-[10rem_1fr]">
@@ -391,10 +426,14 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
                 .filter(Boolean)
                 .join(" · ") || "—"}
             </dd>
-            <dt className="font-medium">Posted</dt>
-            <dd>{formatDate(detail.posted_at)}</dd>
-            <dt className="font-medium">Deadline</dt>
-            <dd>{formatDate(detail.deadline_at)}</dd>
+            {!direct && (
+              <>
+                <dt className="font-medium">Posted</dt>
+                <dd>{formatDate(detail.posted_at)}</dd>
+                <dt className="font-medium">Deadline</dt>
+                <dd>{formatDate(detail.deadline_at)}</dd>
+              </>
+            )}
             <dt className="font-medium">Source</dt>
             <dd>
               {detail.source_name?.replaceAll("_", " ") ?? "—"}

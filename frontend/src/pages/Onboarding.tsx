@@ -10,6 +10,7 @@ import {
   type ClaudeCliStatus,
   type ClaudeMode,
   type CvInfo,
+  type DailyTargets,
   type Options,
   type Profile,
   type ProfileUpdate,
@@ -70,6 +71,8 @@ export const MODE_INFO: Record<ClaudeMode, { title: string; text: string }> = {
   },
 };
 
+const DEFAULT_TARGETS: DailyTargets = { job: 15, client: 10, research: 5, startup: 5, professor: 5 };
+
 export const emptyDraft = (profile: Profile | null): ProfileUpdate => ({
   skills: profile?.skills ?? [],
   qualifications: profile?.qualifications ?? [],
@@ -79,7 +82,7 @@ export const emptyDraft = (profile: Profile | null): ProfileUpdate => ({
   target_roles: profile?.target_roles ?? [],
   target_industries: profile?.target_industries ?? [],
   services_offered: profile?.services_offered ?? [],
-  daily_targets: profile?.daily_targets ?? { job: 15, client: 10, research: 5 },
+  daily_targets: profile?.daily_targets ?? DEFAULT_TARGETS,
   claude_mode: profile?.claude_mode ?? "manual",
 });
 
@@ -495,11 +498,13 @@ export function TargetsStep({ draft, options, onChange }: { draft: ProfileUpdate
 }
 
 export function DailyStep({ draft, onChange }: { draft: ProfileUpdate; onChange: (patch: ProfileUpdate) => void }) {
-  const targets = draft.daily_targets ?? { job: 15, client: 10, research: 5 };
+  const targets = draft.daily_targets ?? DEFAULT_TARGETS;
   const fields = [
     ["job", "Job prospects"],
     ["client", "Potential clients"],
     ["research", "Research prospects"],
+    ["startup", "Startups"],
+    ["professor", "Professors"],
   ] as const;
   return (
     <div className="grid gap-4 sm:grid-cols-3">
@@ -519,7 +524,7 @@ export function DailyStep({ draft, onChange }: { draft: ProfileUpdate; onChange:
         </div>
       ))}
       <p className="text-xs text-muted-foreground sm:col-span-3">
-        Total: {targets.job + targets.client + targets.research} per day. Claude subscription usage
+        Total: {fields.reduce((sum, [key]) => sum + targets[key], 0)} per day. Claude subscription usage
         limits and the real number of matching openings decide what is actually found.
       </p>
     </div>

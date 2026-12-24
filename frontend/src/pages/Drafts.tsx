@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
+import { PdfToAdd, ResumeSelect } from "@/components/DraftResume";
+import { DraftWarnings } from "@/components/DraftWarnings";
 import {
   DRAFT_STATUS_TEXT,
   REQUIREMENT_TEXT,
   dateToIso,
   todayInput,
 } from "@/components/outreach";
-import { CopyButton, DemoBadge, ExternalLink, formatDate, formatDateTime } from "@/components/research";
+import {
+  CopyButton,
+  DemoBadge,
+  ExternalLink,
+  formatDate,
+  formatDateTime,
+  isWebPage,
+} from "@/components/research";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Input, Label } from "@/components/ui/form";
@@ -43,7 +52,7 @@ export function DraftsPage() {
         <p className="text-sm text-muted-foreground">
           One message for one contact at a time. ProspectAI never sends anything: review a draft,
           copy it or download it as an email file, send it yourself, then mark it as sent.
-          Start a draft from a prospect's Outreach section.
+          Start a draft from a prospect page.
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Drafts">
@@ -76,7 +85,7 @@ export function DraftsPage() {
           {tab === "open" ? (
             <>
               No drafts to send. Open a <Link className="text-primary hover:underline" to="/prospects">prospect</Link>{" "}
-              and use “Write a draft” in its Outreach section.
+              and use “Write a draft” next to a contact.
             </>
           ) : (
             "Nothing here yet."
@@ -162,9 +171,16 @@ function Step({
 
 export function DraftPage() {
   const id = Number(useParams().id);
+  // A new editor for each draft: no text or confirmation carries over to the next one.
+  return <DraftEditor key={id} id={id} />;
+}
+
+function DraftEditor({ id }: { id: number }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [resumeId, setResumeId] = useState<number | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
   const [exported, setExported] = useState<DraftExport | null>(null);
   const [sentDay, setSentDay] = useState(todayInput());
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
@@ -174,6 +190,8 @@ export function DraftPage() {
     setDraft(data);
     setSubject(data.subject);
     setBody(data.body);
+    setResumeId(data.resume_id);
+    setConfirmed(false);
   }, []);
 
   useEffect(() => {
@@ -205,13 +223,20 @@ export function DraftPage() {
 
   const sent = draft.sent_at !== null;
   const editable = !sent && draft.status !== "discarded";
-  const changed = subject !== draft.subject || body !== draft.body;
+  const otherResume = resumeId !== draft.resume_id;
+  const changed = subject !== draft.subject || body !== draft.body || otherResume;
   const approved = draft.status === "approved" || draft.status === "exported";
-  const isEmail = draft.recipient.includes("@");
+  const isEmail = !isWebPage(draft.recipient);
+  const unconfirmed = draft.warnings.length > 0 && !confirmed;
 
   const save = () =>
     run(
-      () => api.updateDraft(draft.id, { subject, body }),
+      () =>
+        api.updateDraft(draft.id, {
+          subject,
+          body,
+          ...(otherResume && { resume_id: resumeId }),
+        }),
       (updated) => {
         show(updated);
         setExported(null);
@@ -272,6 +297,15 @@ export function DraftPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
+            {editable && (
+              <DraftWarnings
+                warnings={draft.warnings}
+                confirmed={confirmed}
+                approved={approved && !changed}
+                disabled={changed || busy}
+                onConfirm={setConfirmed}
+              />
+            )}
             <div className="space-y-1">
               <Label htmlFor="draft-subject">Subject</Label>
               <Input
@@ -279,7 +313,10 @@ export function DraftPage() {
                 value={subject}
                 maxLength={200}
                 readOnly={!editable}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={(e) => {
+                  setSubject(e.target.value);
+                  setConfirmed(false);
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -290,7 +327,10 @@ export function DraftPage() {
                 maxLength={8000}
                 readOnly={!editable}
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                onChange={(e) => {
+                  setBody(e.target.value);
+                  setConfirmed(false);
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -305,6 +345,13 @@ export function DraftPage() {
                 .
               </p>
             </div>
+            <ResumeSelect
+              draft={draft}
+              isEmail={isEmail}
+              value={resumeId}
+              editable={editable}
+              onChange={setResumeId}
+            />
             {editable && (
               <div className="flex flex-wrap gap-2">
                 <Button disabled={!changed || busy} onClick={save}>
@@ -316,6 +363,7 @@ export function DraftPage() {
                   onClick={() => {
                     setSubject(draft.subject);
                     setBody(draft.body);
+                    setResumeId(draft.resume_id);
                   }}
                 >
                   Undo
@@ -345,12 +393,23 @@ export function DraftPage() {
                   </p>
                   <Button
                     size="sm"
-                    disabled={busy || changed || approved}
-                    onClick={() => run(() => api.approveDraft(draft.id), (d) => (show(d), "Approved."))}
+                    disabled={busy || changed || approved || unconfirmed}
+                    onClick={() =>
+                      run(() => api.approveDraft(draft.id, confirmed), (d) => (show(d), "Approved."))
+                    }
                   >
                     {approved ? "Approved" : "I checked it: approve"}
                   </Button>
-                  {changed && <p className="text-xs text-muted-foreground">Save your changes first.</p>}
+                  {changed ? (
+                    <p className="text-xs text-muted-foreground">Save your changes first.</p>
+                  ) : (
+                    unconfirmed &&
+                    !approved && (
+                      <p className="text-xs text-muted-foreground">
+                        First confirm the sentences marked above the text.
+                      </p>
+                    )
+                  )}
                 </Step>
                 <Step number={2} title="Copy or download" done={draft.status === "exported"}>
                   <Button size="sm" variant="outline" disabled={busy || !approved || changed} onClick={prepare}>
@@ -368,6 +427,7 @@ export function DraftPage() {
                         <CopyButton text={exported.subject} label="Copy subject" />
                         <CopyButton text={exported.text} label="Copy text" />
                       </div>
+                      <PdfToAdd draft={draft} isEmail={isEmail} />
                     </div>
                   )}
                   {isEmail && (

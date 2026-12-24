@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from prospectai.db.enums import (
     ActivityKind,
+    ApplicationPolicy,
     ChannelType,
     EligibilityStatus,
     OrganizationType,
@@ -20,6 +21,7 @@ from prospectai.db.enums import (
     SourceType,
     VerificationStatus,
 )
+from prospectai.schemas.direct import DirectSignal
 from prospectai.schemas.profile import CountryList, ShortTextList
 from prospectai.schemas.research import MAX_RESULT_BYTES
 
@@ -256,6 +258,14 @@ class ProspectDetail(ProspectRow):
     evidence: list[EvidenceOut]
     contacts: list[ContactOut]
     channels: list[ChannelOut]
+    # The rest is for startups and professors, where no job is advertised. None and empty for
+    # others, and when the stored value cannot be read.
+    signal: DirectSignal | None = None
+    # What the user looks for there, as a label.
+    position: str | None = None
+    fields: list[str] = []
+    application_policy: ApplicationPolicy | None = None
+    application_policy_quote: str | None = None
 
 
 Notes = Annotated[str, StringConstraints(max_length=4000)]

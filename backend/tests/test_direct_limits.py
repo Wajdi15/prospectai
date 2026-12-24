@@ -132,8 +132,8 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     robin = {"name": "Robin Sample", "role": "CEO", "source_url": team}
     kim = {"name": "Kim Example", "role": "Accountant", "source_url": team}
     assert eligibility(onboarded, prospect.id)["people"] == [
-        {**robin, "rank_label": "Company head", "do_not_contact": False},
-        {**kim, "rank_label": "Other", "do_not_contact": False},
+        {**robin, "rank": 2, "rank_label": "Company head", "do_not_contact": False},
+        {**kim, "rank": OTHER, "rank_label": "Other", "do_not_contact": False},
     ]
     # A shared address greets the best person known, also when that person cannot be written to.
     channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == CTO)).one()
@@ -141,6 +141,49 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     session.commit()
     found = eligibility(onboarded, prospect.id)
     assert suggested(found) == JOBS and found["greets"] == "Sam Sample"
+
+
+def test_detail_shows_signal_position_and_policy(onboarded: TestClient, session: Session) -> None:
+    quote = "Please use our careers page."
+    startup = make_startup(session, application_policy="page_only", application_policy_quote=quote)
+    found = onboarded.get(f"/api/prospects/{startup.id}").json()
+    published = startup.opportunity.posted_at.date().isoformat()
+    assert found["signal"] == {
+        "type": "funding",
+        "title": "Acme Example raises a seed round",
+        "url": "https://news.example.org/acme.example.com/seed",
+        "date": published,
+        "year": None,
+    }
+    assert found["position"] == "Junior full-time job" and found["fields"] == []
+    assert found["application_policy"] == "page_only"
+    assert found["application_policy_quote"] == quote
+
+    professor = make_professor(session)
+    found = onboarded.get(f"/api/prospects/{professor.id}").json()
+    assert found["signal"]["type"] == "publication" and found["signal"]["date"] is None
+    assert found["signal"]["year"] == utcnow().year
+    assert found["position"] == "Doctorate" and found["fields"] == ["Data and databases"]
+    assert found["application_policy"] is None and found["application_policy_quote"] is None
+
+
+def test_detail_leaves_out_what_cannot_be_read(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    prospect.opportunity.signal = {"type": "funding", "title": "No link and no date"}
+    prospect.direct_request = {"position": "boss"}
+    session.commit()
+    response = onboarded.get(f"/api/prospects/{prospect.id}")
+    assert response.status_code == 200, response.text
+    found = response.json()
+    assert (found["signal"], found["position"], found["fields"]) == (None, None, [])
+
+
+def test_draft_says_what_kind_of_prospect_it_is_for(
+    onboarded: TestClient, session: Session
+) -> None:
+    """The page offers a résumé only for startups and professors."""
+    prospect = make_startup(session)
+    assert write_to(onboarded, prospect, PAGE).json()["prospect_kind"] == "startup"
 
 
 def test_nobody_is_greeted_when_nothing_is_suggested(

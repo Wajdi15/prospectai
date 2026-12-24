@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { PublicSourcesCard } from "@/components/PublicSourcesCard";
-import { DemoBadge, formatDateTime, MODE_LABELS, RunStatusBadge } from "@/components/research";
+import {
+  DemoBadge,
+  formatDateTime,
+  isDirect,
+  MODE_LABELS,
+  RunStatusBadge,
+} from "@/components/research";
 import { TagInput } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,8 +36,9 @@ function folderMessage(outcomes: FolderImport[]): string {
 export function ResearchPage({ profile }: { profile: Profile }) {
   const navigate = useNavigate();
   const [allAgents, setAllAgents] = useState<AgentInfo[]>([]);
-  // Agents you can start here; the Email Writer starts from a prospect's Outreach section.
-  const agents = allAgents.filter((a) => a.runs_research);
+  // Agents you can start here; the Email Writer starts from a prospect page. The searches for
+  // startups and professors also need a position, which this form cannot ask for yet.
+  const agents = allAgents.filter((a) => a.runs_research && !isDirect(a.kind));
   const [runs, setRuns] = useState<ResearchRun[]>([]);
   const [agent, setAgent] = useState("job_hunter");
   const [mode, setMode] = useState<ClaudeMode>(profile.claude_mode);

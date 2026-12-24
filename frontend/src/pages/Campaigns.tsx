@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
-import { formatDate } from "@/components/research";
+import { formatDate, labelOf } from "@/components/research";
 import {
   CAMPAIGN_KIND_LABELS,
   CountryPicker,
@@ -290,7 +290,7 @@ export function CampaignsPage() {
                 <div>
                   <CardTitle>{campaign.name}</CardTitle>
                   <CardDescription>
-                    {CAMPAIGN_KIND_LABELS[campaign.kind]}
+                    {labelOf(CAMPAIGN_KIND_LABELS, campaign.kind)}
                     {campaign.target_countries.length > 0 &&
                       ` · ${campaign.target_countries.join(", ")}`}
                     {campaign.daily_target > 0 && ` · ${campaign.daily_target} a day`}

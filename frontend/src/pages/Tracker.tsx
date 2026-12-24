@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { STATUS_LABELS } from "@/components/prospects";
-import { DemoBadge, formatDate, KIND_LABELS } from "@/components/research";
+import { DemoBadge, formatDate, KIND_LABELS, labelOf } from "@/components/research";
 import { Alert, Badge, Label, Select } from "@/components/ui/form";
 import { api, type Campaign, type TrackerRow } from "@/lib/api";
 
@@ -94,7 +94,7 @@ export function TrackerPage() {
                     </Link>{" "}
                     {r.is_demo && <DemoBadge />}
                     <span className="block text-xs text-muted-foreground">
-                      {[r.organization_name, KIND_LABELS[r.kind], r.campaign_name]
+                      {[r.organization_name, labelOf(KIND_LABELS, r.kind), r.campaign_name]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>

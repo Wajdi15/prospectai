@@ -1,0 +1,932 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { OutreachSettingsCard } from "@/components/OutreachSettingsCard";
+import {
+  ApiError,
+  api,
+  type Campaign,
+  type ChannelEligibility,
+  type Draft,
+  type Eligibility,
+  type OutreachRules,
+  type PersonWithoutAddress,
+  type Profile,
+  type ProspectDetail,
+  type ProspectKind,
+  type ProspectRow,
+  type Resume,
+  type TrackerRow,
+} from "@/lib/api";
+import { CampaignsPage } from "@/pages/Campaigns";
+import { Dashboard } from "@/pages/Dashboard";
+import { DraftPage } from "@/pages/Drafts";
+import { DailyStep } from "@/pages/Onboarding";
+import { ProspectDetailPage } from "@/pages/ProspectDetail";
+import { ProspectsPage } from "@/pages/Prospects";
+import { ResearchPage } from "@/pages/Research";
+import { ResumePage } from "@/pages/Resumes";
+import { TrackerPage } from "@/pages/Tracker";
+
+// --- fictional data -------------------------------------------------------------------------
+
+const SITE = "https://acme.example.com";
+const PAGE = `${SITE}/careers`;
+const QUOTE = "Please use our careers page.";
+
+function channel(id: number, rank: number, extra: Partial<ChannelEligibility> = {}): ChannelEligibility {
+  return {
+    channel_id: id,
+    contact_name: null,
+    contact_role: null,
+    channel_type: "published_organizational_email",
+    value: "jobs@acme.example.com",
+    source_url: `${SITE}/contact`,
+    rank,
+    rank_label: "Address for applications",
+    status: "eligible",
+    form: "email",
+    reasons: [],
+    requirements: ["identify_sender"],
+    open_draft_id: null,
+    is_demo: false,
+    ...extra,
+  };
+}
+
+const cto = channel(11, 1, {
+  contact_name: "Sam Sample",
+  contact_role: "CTO",
+  channel_type: "published_professional_email",
+  value: "sam.sample@acme.example.com",
+  source_url: `${SITE}/team`,
+  rank_label: "Head of engineering",
+});
+const jobs = channel(12, 4);
+const page = channel(13, 6, {
+  channel_type: "application_url",
+  value: PAGE,
+  form: "application_page",
+  rank_label: "Application page",
+});
+const ceo: PersonWithoutAddress = {
+  name: "Robin Sample",
+  role: "CEO",
+  source_url: `${SITE}/about`,
+  rank: 2,
+  rank_label: "Company head",
+  do_not_contact: false,
+};
+
+function eligibility(extra: Partial<Eligibility> = {}): Eligibility {
+  return {
+    prospect_id: 3,
+    purpose: "application",
+    status: "eligible",
+    reasons: [],
+    checked_at: "2026-12-24T10:00:00Z",
+    channels: [cto, jobs, page],
+    suggested_channel_id: 11,
+    greets: "Sam Sample",
+    people: [ceo],
+    ...extra,
+  };
+}
+
+const row: ProspectRow = {
+  id: 3,
+  kind: "startup",
+  status: "new",
+  title: "Acme Example raises a seed round",
+  organization_name: "Acme Example",
+  country: "DE",
+  remote_policy: "unknown",
+  url: SITE,
+  source_name: "claude_manual",
+  evidence_count: 1,
+  contact_count: 2,
+  score_total: 70,
+  eligibility_status: "eligible",
+  campaign_id: 1,
+  campaign_name: "Autumn search",
+  research_run_id: null,
+  posted_at: "2026-12-10T00:00:00Z",
+  deadline_at: null,
+  is_demo: false,
+  created_at: "2026-12-20T10:00:00Z",
+};
+
+function detail(extra: Partial<ProspectDetail> = {}): ProspectDetail {
+  return {
+    ...row,
+    eligibility_reasons: [],
+    follow_up_at: null,
+    summary: null,
+    location_text: null,
+    requirements_text: null,
+    agent_notes: null,
+    notes: null,
+    first_seen_at: null,
+    last_seen_at: null,
+    score: null,
+    activities: [],
+    organization: null,
+    evidence: [],
+    contacts: [],
+    channels: [],
+    signal: {
+      type: "funding",
+      title: "Acme Example raises a seed round",
+      url: "https://news.example.org/acme/seed",
+      date: "2026-12-10",
+      year: null,
+    },
+    position: "Junior full-time job",
+    fields: [],
+    application_policy: null,
+    application_policy_quote: null,
+    ...extra,
+  };
+}
+
+const professor = detail({
+  kind: "professor",
+  title: "Query planning for shared databases",
+  organization_name: "Data Systems Group",
+  signal: {
+    type: "publication",
+    title: "Query planning for shared databases",
+    url: "https://cs.example.edu/data-systems-group/publications",
+    date: "2026-03-05",
+    year: 2026,
+  },
+  position: "Doctorate",
+  fields: ["Data and databases"],
+});
+
+const draft: Draft = {
+  id: 5,
+  prospect_id: 3,
+  prospect_kind: "startup",
+  prospect_title: "Acme Example raises a seed round",
+  organization_name: "Acme Example",
+  campaign_id: 1,
+  campaign_name: "Startups",
+  contact_channel_id: 11,
+  research_run_id: null,
+  origin: "template",
+  purpose: "application",
+  recipient: "sam.sample@acme.example.com",
+  recipient_name: "Sam Sample",
+  subject: "Spontaneous application: Backend Engineer",
+  body: "Dear Sam Sample,\n\nI build APIs.\n\nKind regards,",
+  closing: "Alex Example",
+  resume_id: null,
+  resume_choices: [],
+  status: "draft",
+  language: "en",
+  evidence_ids: [1],
+  requirements: ["identify_sender"],
+  warnings: [],
+  created_at: "2026-12-24T09:00:00Z",
+  updated_at: "2026-12-24T09:00:00Z",
+  approved_at: null,
+  exported_at: null,
+  sent_at: null,
+  is_demo: false,
+};
+const pageDraft: Draft = {
+  ...draft,
+  contact_channel_id: 13,
+  recipient: PAGE,
+  recipient_name: null,
+  status: "approved",
+};
+const WARNING =
+  "This sentence says that you read something: “I read your blog.”. Keep it only if it is true.";
+
+const resume: Resume = {
+  id: 8,
+  prospect_id: 3,
+  kind: "startup",
+  title: "Acme Example raises a seed round",
+  organization: "Acme Example",
+  version: 1,
+  language: "en",
+  status: "prepared",
+  snapshot: { method: "organization_pages", fetched_at: "2026-12-22T10:00:00Z", needs_confirmation: false },
+  requirements: [
+    { kind: "topic", text: "Our ordering API runs on FastAPI." },
+    { kind: "topic", text: "We store orders in PostgreSQL." },
+    { kind: "topic", text: "Deployments run on Kubernetes." },
+  ],
+  selection: { entry_ids: [], statement_ids: [] },
+  content: null,
+  flags: [],
+  review: null,
+  writer_run_id: null,
+  reviewer_run_id: null,
+  outputs: { tex: true, pdf: true },
+  pdf_pages: 1,
+  prepared_at: "2026-12-22T11:00:00Z",
+  is_demo: false,
+};
+
+function renderAt(path: string, route: string, element: React.ReactNode) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path={route} element={element} />
+        <Route path="*" element={<p>another page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function showProspect(data: ProspectDetail, contacts: Eligibility = eligibility()) {
+  vi.spyOn(api, "prospect").mockResolvedValue(data);
+  vi.spyOn(api, "eligibility").mockResolvedValue(contacts);
+  return renderAt("/prospects/3", "/prospects/:id", <ProspectDetailPage />);
+}
+
+function showDraft(data: Draft) {
+  vi.spyOn(api, "draft").mockResolvedValue(data);
+  return renderAt("/drafts/5", "/drafts/:id", <DraftPage />);
+}
+
+/** The people and addresses of the "Who to write to" card, best first. */
+async function contactEntries() {
+  const list = await screen.findByRole("list", { name: "People and addresses, best first" });
+  return within(list)
+    .getAllByRole("listitem")
+    .filter((item) => item.parentElement === list);
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "resumes").mockResolvedValue([]);
+});
+
+// --- who to write to ------------------------------------------------------------------------
+
+describe("Who to write to", () => {
+  it("lists people and addresses together, best first", async () => {
+    showProspect(detail());
+    expect(await screen.findByText("Who to write to")).toBeInTheDocument();
+    expect(screen.queryByText("Outreach")).not.toBeInTheDocument();
+
+    const entries = await contactEntries();
+    expect(entries).toHaveLength(4);
+    const [first, second, third, last] = entries.map((entry) => within(entry));
+    expect(first.getByText("Sam Sample")).toBeInTheDocument();
+    expect(first.getByText("CTO")).toBeInTheDocument();
+    expect(first.getByText("sam.sample@acme.example.com")).toBeInTheDocument();
+    expect(first.getByText("Head of engineering")).toBeInTheDocument();
+    expect(first.getByRole("link", { name: /acme\.example\.com\/team/ })).toHaveAttribute(
+      "href",
+      `${SITE}/team`,
+    );
+    expect(second.getByText("Robin Sample")).toBeInTheDocument();
+    expect(second.getByText("CEO")).toBeInTheDocument();
+    expect(second.getByText("Company head")).toBeInTheDocument();
+    expect(second.getByText("No published address")).toBeInTheDocument();
+    expect(second.queryByRole("button")).not.toBeInTheDocument();
+    expect(third.getByText("jobs@acme.example.com")).toBeInTheDocument();
+    expect(third.getByText("Address for applications")).toBeInTheDocument();
+    expect(last.getByText("Application page")).toBeInTheDocument();
+  });
+
+  it("marks only the suggested entry and lets the user pick another", async () => {
+    const create = vi.spyOn(api, "createDraft").mockResolvedValue(draft);
+    const user = userEvent.setup();
+    showProspect(detail());
+    const entries = await contactEntries();
+    expect(screen.getAllByText("Suggested")).toHaveLength(1);
+    expect(within(entries[0]).getByText("Suggested")).toBeInTheDocument();
+    // The others can be chosen, but only one of them looks like the main button.
+    const write = (entry: HTMLElement) => within(entry).getByRole("button", { name: "Write a draft" });
+    expect(write(entries[0]).className).toContain("bg-primary");
+    expect(write(entries[2]).className).not.toContain("bg-primary");
+    await user.click(write(entries[2]));
+    expect(create).toHaveBeenCalledWith(3, 12);
+  });
+
+  it("names the person greeted at a shared address", async () => {
+    showProspect(detail(), eligibility({ channels: [jobs], suggested_channel_id: 12 }));
+    const entries = await contactEntries();
+    expect(within(entries[1]).getByText("The message greets Sam Sample by name.")).toBeInTheDocument();
+  });
+
+  it("shows why an entry cannot be used and offers no draft for it", async () => {
+    const reason = "A check found that this address does not accept mail.";
+    showProspect(
+      detail(),
+      eligibility({ channels: [{ ...cto, status: "ineligible", reasons: [reason] }, jobs], suggested_channel_id: 12 }),
+    );
+    const [first, , third] = await contactEntries();
+    expect(within(first).getByText(reason)).toBeInTheDocument();
+    expect(within(first).queryByRole("button", { name: /Write a draft|Ask Claude/ })).toBeNull();
+    expect(within(first).queryByText("Suggested")).toBeNull();
+    expect(within(third).getByText("Suggested")).toBeInTheDocument();
+  });
+
+  it("shows people on the do-not-contact list without a way to write to them", async () => {
+    showProspect(
+      detail(),
+      eligibility({
+        channels: [{ ...cto, status: "ineligible", reasons: ["On your do-not-contact list."] }],
+        people: [{ ...ceo, do_not_contact: true }],
+        suggested_channel_id: null,
+        greets: null,
+      }),
+    );
+    const entries = await contactEntries();
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(within(entry).getByText("On your do-not-contact list.")).toBeInTheDocument();
+      expect(within(entry).queryByRole("button", { name: /Write a draft|Ask Claude/ })).toBeNull();
+    }
+    expect(screen.queryByText("Suggested")).not.toBeInTheDocument();
+  });
+
+  it("shows the policy and makes the application page the main action", async () => {
+    const reason = `They ask for applications through their page only: “${QUOTE}”`;
+    const blocked = { ...cto, status: "ineligible" as const, reasons: [reason] };
+    const create = vi.spyOn(api, "createDraft").mockResolvedValue(draft);
+    const requests = vi.spyOn(globalThis, "fetch");
+    showProspect(
+      detail({ application_policy: "page_only", application_policy_quote: QUOTE }),
+      eligibility({ channels: [blocked, page], suggested_channel_id: 13 }),
+    );
+    const open = await screen.findByRole("link", { name: /Open application page/ });
+    expect(open).toHaveAttribute("href", PAGE);
+    expect(open).toHaveAttribute("target", "_blank");
+    expect(open).toHaveAttribute("rel", "noopener noreferrer");
+    const entries = await contactEntries();
+    // The reason stands above the list and at every address it blocks.
+    expect(screen.getAllByText(reason)).toHaveLength(2);
+    expect(within(entries[0]).getByText(reason)).toBeInTheDocument();
+    // One main button: the draft for the page is still there, but steps back.
+    const write = within(entries[2]).getByRole("button", { name: "Write a draft" });
+    expect(open.className).toContain("bg-primary");
+    expect(write.className).not.toContain("bg-primary");
+    expect(create).not.toHaveBeenCalled();
+    expect(requests).not.toHaveBeenCalled();
+  });
+
+  it("does not send the user to a blocked application page", async () => {
+    showProspect(
+      detail({ application_policy: "no_unsolicited", application_policy_quote: null }),
+      eligibility({
+        channels: [{ ...page, status: "ineligible", reasons: ["On your do-not-contact list."] }],
+        suggested_channel_id: null,
+      }),
+    );
+    expect(await screen.findByText("They do not accept unsolicited messages.")).toBeInTheDocument();
+    await contactEntries();
+    expect(screen.queryByRole("link", { name: /Open application page/ })).not.toBeInTheDocument();
+  });
+
+  it("explains an empty list", async () => {
+    showProspect(detail(), eligibility({ channels: [], people: [], suggested_channel_id: null }));
+    expect(await screen.findByText(/No published contact channel yet/)).toBeInTheDocument();
+  });
+
+  it("orders client contacts the same way and keeps the country rules", async () => {
+    showProspect(
+      detail({ kind: "client", signal: null, position: null }),
+      eligibility({ purpose: "client", channels: [cto] }),
+    );
+    expect(await screen.findByText("Who to write to")).toBeInTheDocument();
+    expect(await contactEntries()).toHaveLength(2);
+    expect(screen.getByText(/country rules apply/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tailor résumé" })).not.toBeInTheDocument();
+  });
+
+  it.each(["job", "research"] as const)("leaves the card of %s prospects as it is", async (kind) => {
+    showProspect(
+      detail({ kind, signal: null, position: null }),
+      eligibility({ people: [], channels: [channel(12, 99, { rank_label: "Other" })] }),
+    );
+    expect(await screen.findByText("Outreach")).toBeInTheDocument();
+    expect(await screen.findByText("jobs@acme.example.com")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write a draft" })).toBeInTheDocument();
+    expect(screen.queryByText("Who to write to")).not.toBeInTheDocument();
+    expect(screen.queryByText("Other")).not.toBeInTheDocument();
+    expect(screen.queryByText("Suggested")).not.toBeInTheDocument();
+    expect(screen.getByText("Opportunity")).toBeInTheDocument();
+    expect(screen.getByText("Deadline")).toBeInTheDocument();
+  });
+});
+
+// --- growth sign and research ---------------------------------------------------------------
+
+describe("Growth sign and research", () => {
+  it("shows a startup's growth sign, its date and the position", async () => {
+    showProspect(detail());
+    expect(await screen.findByText("Growth sign")).toBeInTheDocument();
+    expect(screen.queryByText("Opportunity")).not.toBeInTheDocument();
+    expect(screen.queryByText("Deadline")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Acme Example raises a seed round/ })).toHaveAttribute(
+      "href",
+      "https://news.example.org/acme/seed",
+    );
+    const day = new Date("2026-12-10T12:00:00Z").toLocaleDateString();
+    expect(screen.getByText(new RegExp(`Funding · ${day}`))).toBeInTheDocument();
+    expect(screen.getByText("Junior full-time job")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tailor résumé" })).toBeInTheDocument();
+  });
+
+  it("shows only the year of a professor's publication", async () => {
+    showProspect(professor);
+    expect(await screen.findByText("Research")).toBeInTheDocument();
+    expect(screen.getByText("Publication · 2026")).toBeInTheDocument();
+    expect(screen.getByText("Doctorate")).toBeInTheDocument();
+    expect(screen.getByText("Data and databases")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tailor résumé" })).toBeInTheDocument();
+  });
+
+  it("shows the card without a sign that is missing", async () => {
+    showProspect(detail({ signal: null, position: null, summary: "Builds an ordering API." }));
+    expect(await screen.findByText("Growth sign")).toBeInTheDocument();
+    expect(screen.getByText("Builds an ordering API.")).toBeInTheDocument();
+  });
+
+  it("does not link a sign whose address is not a web page", async () => {
+    showProspect(
+      detail({ title: "Acme Example", signal: { ...detail().signal!, url: "javascript:alert(1)" } }),
+    );
+    expect(await screen.findByText("Acme Example raises a seed round")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /raises a seed round/ })).not.toBeInTheDocument();
+  });
+});
+
+// --- drafts ---------------------------------------------------------------------------------
+
+describe("Warnings of a draft", () => {
+  const warned: Draft = { ...draft, warnings: [WARNING] };
+  const approve = () => screen.getByRole("button", { name: "I checked it: approve" });
+  const confirm = () => screen.getByRole("checkbox", { name: "These sentences are true" });
+
+  it("needs the confirmation before approval", async () => {
+    const approved = vi.spyOn(api, "approveDraft").mockResolvedValue({ ...warned, status: "approved" });
+    const user = userEvent.setup();
+    showDraft(warned);
+    const warning = await screen.findByText(WARNING);
+    // Above the text, so that it is read first.
+    expect(
+      warning.compareDocumentPosition(screen.getByLabelText("Text")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(confirm()).not.toBeChecked();
+    expect(approve()).toBeDisabled();
+    await user.click(confirm());
+    await user.click(approve());
+    expect(approved).toHaveBeenCalledWith(5, true);
+    expect(await screen.findByText("Approved.")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
+  it("asks again after every edit", async () => {
+    vi.spyOn(api, "updateDraft").mockImplementation(async (_id, data) => ({ ...warned, body: data.body! }));
+    const user = userEvent.setup();
+    showDraft(warned);
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    await user.type(screen.getByLabelText("Text"), " More.");
+    expect(confirm()).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    expect(confirm()).not.toBeChecked();
+    expect(approve()).toBeDisabled();
+  });
+
+  it("asks again for another draft", async () => {
+    vi.spyOn(api, "draft").mockImplementation(async (id) => ({ ...warned, id }));
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/drafts/5", "/drafts/6"]} initialIndex={0}>
+        <Routes>
+          <Route path="/drafts/:id" element={<><NextDraft /><DraftPage /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    await user.click(screen.getByRole("link", { name: "next draft" }));
+    await waitFor(() => expect(api.draft).toHaveBeenCalledWith(6));
+    await waitFor(() => expect(confirm()).not.toBeChecked());
+  });
+
+  it("shows the refusal of the backend", async () => {
+    const refusal = "Check the marked sentences and confirm that they are true before approving.";
+    vi.spyOn(api, "approveDraft").mockRejectedValue(new ApiError(409, refusal, refusal));
+    const user = userEvent.setup();
+    showDraft(draft);
+    await user.click(await screen.findByRole("button", { name: "I checked it: approve" }));
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+  });
+
+  it("sends the confirmation only when it was given", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify(draft)));
+    await api.approveDraft(5);
+    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
+    await api.approveDraft(5, true);
+    expect(fetchMock.mock.calls[1][1]?.body).toBe('{"confirm_warnings":true}');
+  });
+});
+
+describe("Résumé of a draft", () => {
+  const choices: Draft["resume_choices"] = [
+    { id: 9, version: 2, language: "en" },
+    { id: 8, version: 1, language: "fr" },
+  ];
+  const withResume: Draft = { ...draft, resume_id: 9, resume_choices: choices };
+  const labels = (select: HTMLElement) =>
+    within(select).getAllByRole("option").map((option) => option.textContent);
+
+  it("lets the user choose another résumé or none", async () => {
+    const update = vi
+      .spyOn(api, "updateDraft")
+      .mockImplementation(async (_id, data) => ({ ...withResume, resume_id: data.resume_id ?? null }));
+    const user = userEvent.setup();
+    showDraft(withResume);
+    const select = await screen.findByLabelText("Résumé");
+    expect(select).toHaveValue("9");
+    expect(labels(select)).toEqual(["No résumé", "Version 2 (en)", "Version 1 (fr)"]);
+
+    await user.selectOptions(select, "8");
+    expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(update).toHaveBeenLastCalledWith(5, expect.objectContaining({ resume_id: 8 }));
+    await user.selectOptions(await screen.findByLabelText("Résumé"), "No résumé");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(update).toHaveBeenLastCalledWith(5, expect.objectContaining({ resume_id: null }));
+  });
+
+  it("keeps text that is not saved yet when another résumé is chosen", async () => {
+    const update = vi.spyOn(api, "updateDraft").mockResolvedValue(withResume);
+    const user = userEvent.setup();
+    showDraft(withResume);
+    await user.type(await screen.findByLabelText("Text"), " More.");
+    await user.selectOptions(screen.getByLabelText("Résumé"), "8");
+    expect(screen.getByLabelText("Text")).toHaveValue(`${draft.body} More.`);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(update).toHaveBeenCalledWith(5, {
+      subject: draft.subject,
+      body: `${draft.body} More.`,
+      resume_id: 8,
+    });
+  });
+
+  it("shows a chosen résumé that changed since as an option of its own", async () => {
+    vi.spyOn(api, "resumes").mockResolvedValue([
+      { ...resume, id: 10, version: 3, status: "draft", outputs: { tex: true, pdf: false } },
+    ]);
+    showDraft({ ...withResume, resume_id: 10 });
+    const select = await screen.findByLabelText("Résumé");
+    expect(select).toHaveValue("10");
+    expect(await within(select).findByRole("option", { name: "Version 3, changed since" })).toBeInTheDocument();
+    expect(select).toHaveValue("10");
+  });
+
+  it.each([
+    ["a job", { ...draft, prospect_kind: "job" as const }],
+    ["a client", { ...draft, prospect_kind: "client" as const, purpose: "client" as const }],
+    ["an application page", pageDraft],
+  ])("has no select for %s", async (_name, data) => {
+    showDraft(data);
+    expect(await screen.findByLabelText("Text")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Résumé")).not.toBeInTheDocument();
+    expect(screen.queryByText(/has no attachment/)).not.toBeInTheDocument();
+  });
+
+  it("says that an email without a built résumé has no attachment", async () => {
+    showDraft(draft);
+    expect(await screen.findByText(/No résumé PDF is ready .* so the email file has no attachment\./)).toBeInTheDocument();
+  });
+
+  it("reminds the user to add the PDF next to copied text", async () => {
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: draft.recipient, subject: draft.subject, text: "The text", is_email: true,
+    });
+    const user = userEvent.setup();
+    showDraft({ ...withResume, status: "approved" });
+    expect(await screen.findByLabelText("Résumé")).toBeInTheDocument();
+    expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show the final text" }));
+    expect(await screen.findByText("Add this PDF yourself")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download résumé version 2 (PDF)" })).toBeInTheDocument();
+  });
+
+  it("says next to copied text that the chosen résumé has no current PDF", async () => {
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: draft.recipient, subject: draft.subject, text: "The text", is_email: true,
+    });
+    const user = userEvent.setup();
+    showDraft({ ...withResume, resume_id: 10, status: "approved" });
+    await user.click(await screen.findByRole("button", { name: "Show the final text" }));
+    expect(
+      await screen.findByText("The chosen résumé was changed since: build it again, or choose another or none."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+
+  it("has no reminder when no résumé is chosen", async () => {
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: draft.recipient, subject: draft.subject, text: "The text", is_email: true,
+    });
+    const user = userEvent.setup();
+    showDraft({ ...withResume, resume_id: null, status: "approved" });
+    await user.click(await screen.findByRole("button", { name: "Show the final text" }));
+    expect(await screen.findByLabelText("Final text")).toBeInTheDocument();
+    expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+
+  it("offers the newest built PDF next to the text for an application page", async () => {
+    vi.spyOn(api, "resumes").mockResolvedValue([
+      { ...resume, id: 9, version: 3, status: "approved", outputs: { tex: true, pdf: false } },
+      { ...resume, id: 7, version: 1 },
+      { ...resume, id: 8, version: 2 },
+    ]);
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("x", { headers: { "Content-Disposition": 'attachment; filename="resume.pdf"' } }),
+    );
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const user = userEvent.setup();
+    showDraft(pageDraft);
+    await user.click(await screen.findByRole("button", { name: "Show the final text" }));
+    expect(await screen.findByText("Add this PDF yourself")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Download résumé version 2 (PDF)" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/resumes/8/resume.pdf", expect.anything());
+  });
+
+  it("says in one sentence that there is no PDF for an application page", async () => {
+    vi.spyOn(api, "resumes").mockResolvedValue([{ ...resume, pdf_pages: null, outputs: { tex: true, pdf: false } }]);
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
+    });
+    const user = userEvent.setup();
+    showDraft(pageDraft);
+    await user.click(await screen.findByRole("button", { name: "Show the final text" }));
+    expect(await screen.findByText(/No résumé PDF is ready .* so there is no file to add\./)).toBeInTheDocument();
+    expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+
+  it("changes nothing for the application page of an advertised job", async () => {
+    vi.spyOn(api, "resumes").mockResolvedValue([resume]);
+    vi.spyOn(api, "exportDraft").mockResolvedValue({
+      recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
+    });
+    const user = userEvent.setup();
+    showDraft({ ...pageDraft, prospect_kind: "job" });
+    await user.click(await screen.findByRole("button", { name: "Show the final text" }));
+    expect(await screen.findByLabelText("Final text")).toBeInTheDocument();
+    expect(api.resumes).not.toHaveBeenCalled();
+    expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+});
+
+function NextDraft() {
+  return <Link to="/drafts/6">next draft</Link>;
+}
+
+// --- résumé page ----------------------------------------------------------------------------
+
+describe("Résumé page for direct applications", () => {
+  const LESS = "This résumé is less specific, because the site says little about their work.";
+  const show = (data: Resume) => {
+    vi.spyOn(api, "resume").mockResolvedValue(data);
+    vi.spyOn(api, "facts").mockResolvedValue([]);
+    renderAt("/resumes/8", "/resumes/:id", <ResumePage />);
+  };
+
+  it.each(["startup", "professor"] as const)("lists what a %s works on", async (kind) => {
+    show({ ...resume, kind });
+    expect(await screen.findByText("What they work on")).toBeInTheDocument();
+    expect(screen.queryByText("Requirements")).not.toBeInTheDocument();
+    expect(screen.getByText("Our ordering API runs on FastAPI.")).toBeInTheDocument();
+    expect(screen.queryByText(LESS)).not.toBeInTheDocument();
+  });
+
+  it("says when the site gives fewer than 3 topics", async () => {
+    show({ ...resume, requirements: resume.requirements.slice(0, 2) });
+    expect(await screen.findByText(LESS)).toBeInTheDocument();
+  });
+
+  it("never asks whether a job is still open", async () => {
+    show({
+      ...resume,
+      snapshot: { method: "stored", fetched_at: "2026-12-22T10:00:00Z", needs_confirmation: true },
+    });
+    expect(await screen.findByText("What they work on")).toBeInTheDocument();
+    expect(screen.queryByText(/still open/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the requirements of a posting", async () => {
+    show({ ...resume, kind: "job", requirements: [{ kind: "required", text: "Python" }] });
+    expect(await screen.findByText("Requirements")).toBeInTheDocument();
+    expect(screen.queryByText("What they work on")).not.toBeInTheDocument();
+    expect(screen.queryByText(LESS)).not.toBeInTheDocument();
+  });
+});
+
+// --- settings -------------------------------------------------------------------------------
+
+describe("Waiting period", () => {
+  const LABEL = "Days between messages to the same startup or research group";
+  const rules: OutreachRules = {
+    reviewed: "2026-12-21",
+    client_cooldown_days: 60,
+    direct_cooldown_days: 90,
+    outcomes: { allowed: "Allowed", consent: "Needs consent", review: "Decide yourself", unknown: "Unknown" },
+    requirements: {} as OutreachRules["requirements"],
+    rules: [],
+  };
+
+  beforeEach(() => {
+    vi.spyOn(api, "outreachRules").mockResolvedValue(rules);
+    vi.spyOn(api, "options").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "suppression").mockResolvedValue([]);
+  });
+
+  const open = async () => {
+    render(
+      <MemoryRouter>
+        <OutreachSettingsCard />
+      </MemoryRouter>,
+    );
+    const input = await screen.findByLabelText(LABEL);
+    await waitFor(() => expect(input).toHaveValue(90));
+    const save = within(input.parentElement!).getByRole("button", { name: "Save" });
+    return { input, save };
+  };
+
+  it("is saved without touching the one for clients", async () => {
+    const put = vi
+      .spyOn(api, "setCooldowns")
+      .mockResolvedValue({ ...rules, direct_cooldown_days: 0 });
+    const user = userEvent.setup();
+    const { input, save } = await open();
+    expect(save).toBeDisabled();
+    expect(screen.getByText(/After you mark a message to one of them as sent/)).toBeInTheDocument();
+    await user.clear(input);
+    await user.type(input, "0");
+    await user.click(save);
+    expect(put).toHaveBeenCalledWith({ client_cooldown_days: 60, direct_cooldown_days: 0 });
+    expect(await screen.findByText(/^Saved\./)).toBeInTheDocument();
+    expect(input).toHaveValue(0);
+  });
+
+  it.each(["3651", "-1", "1.5"])("does not accept %s days", async (days) => {
+    const user = userEvent.setup();
+    const { input, save } = await open();
+    await user.clear(input);
+    await user.type(input, days);
+    expect(save).toBeDisabled();
+  });
+});
+
+// --- labels ---------------------------------------------------------------------------------
+
+describe("Startups and professors in lists", () => {
+  // A type that a later version adds must not break the pages of this one.
+  const unknown = "company_visit" as ProspectKind;
+  const kinds: ProspectKind[] = ["startup", "professor", unknown];
+  const campaign = (id: number, kind: ProspectKind): Campaign => ({
+    id,
+    name: `Search ${id}`,
+    kind,
+    status: "active",
+    daily_target: 0,
+    target_countries: [],
+    keywords: [],
+    scoring_weights: { fit: 35, relevance: 25, evidence: 15, location: 15, freshness: 10 },
+    uses_default_weights: true,
+    is_demo: false,
+    created_at: "2026-12-20T10:00:00Z",
+    prospect_count: 1,
+    new_today: 0,
+    average_score: null,
+    by_status: {},
+    run_count: 0,
+    last_run_at: null,
+  });
+
+  it("names them in the prospect list and its filter", async () => {
+    vi.spyOn(api, "campaigns").mockResolvedValue([]);
+    vi.spyOn(api, "prospectFilters").mockResolvedValue({ countries: [], sources: [] });
+    const list = vi.spyOn(api, "prospects").mockResolvedValue({
+      items: kinds.map((kind, i) => ({ ...row, id: i + 1, kind })),
+      total: 3,
+    });
+    const user = userEvent.setup();
+    render(<MemoryRouter><ProspectsPage /></MemoryRouter>);
+    expect(await screen.findByText("Startup")).toBeInTheDocument();
+    expect(screen.getByText("Professor")).toBeInTheDocument();
+    expect(screen.getByText("company visit")).toBeInTheDocument();
+    const filter = screen.getByLabelText("Type");
+    expect(within(filter).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "All", "Jobs", "Clients", "Research", "Startups", "Professors",
+    ]);
+    await user.selectOptions(filter, "Professors");
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "professor" })),
+    );
+  });
+
+  it("names them for campaigns", async () => {
+    vi.spyOn(api, "options").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "scoringCriteria").mockResolvedValue([]);
+    vi.spyOn(api, "campaigns").mockResolvedValue(kinds.map((kind, i) => campaign(i + 1, kind)));
+    const user = userEvent.setup();
+    render(<MemoryRouter><CampaignsPage /></MemoryRouter>);
+    expect(await screen.findByText("Startups")).toBeInTheDocument();
+    expect(screen.getByText("Professors")).toBeInTheDocument();
+    expect(screen.getByText("company visit")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "New campaign" }));
+    expect(within(screen.getByLabelText("Prospects")).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Jobs", "Clients", "Research", "Startups", "Professors", "Mixed",
+    ]);
+  });
+
+  it("names them in the tracker", async () => {
+    vi.spyOn(api, "campaigns").mockResolvedValue([]);
+    vi.spyOn(api, "tracker").mockResolvedValue(
+      kinds.map((kind, i): TrackerRow => ({
+        prospect_id: i + 1, kind, title: `Entry ${i + 1}`, organization_name: "Acme Example",
+        campaign_id: 1, campaign_name: "Autumn search", status: "applied", eligibility_status: "eligible",
+        follow_up_at: null, overdue: false, sent_at: null, last_activity: null, is_demo: false,
+      })),
+    );
+    render(<MemoryRouter><TrackerPage /></MemoryRouter>);
+    expect(await screen.findByText("Acme Example · Startup · Autumn search")).toBeInTheDocument();
+    expect(screen.getByText("Acme Example · Professor · Autumn search")).toBeInTheDocument();
+    expect(screen.getByText("Acme Example · company visit · Autumn search")).toBeInTheDocument();
+  });
+
+  it("opens a prospect of an unknown type", async () => {
+    showProspect(detail({ kind: unknown, signal: null }));
+    expect(await screen.findByText("company visit")).toBeInTheDocument();
+    expect(screen.getByText("Opportunity")).toBeInTheDocument();
+  });
+
+  it("does not offer their searches yet", async () => {
+    vi.spyOn(api, "campaigns").mockResolvedValue([]);
+    vi.spyOn(api, "runs").mockResolvedValue([]);
+    vi.spyOn(api, "agents").mockResolvedValue([
+      { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true },
+      { id: "startup_hunter", title: "Startup Hunter", description: "Finds startups.", kind: "startup", runs_research: true },
+      { id: "professor_hunter", title: "Professor Hunter", description: "Finds professors.", kind: "professor", runs_research: true },
+    ]);
+    const profile = { id: 1, claude_mode: "manual", target_countries: [] } as unknown as Profile;
+    render(<MemoryRouter><ResearchPage profile={profile} /></MemoryRouter>);
+    expect(await screen.findByRole("option", { name: "Job Hunter" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Startup|Professor/ })).not.toBeInTheDocument();
+  });
+});
+
+// --- dashboard and daily targets ------------------------------------------------------------
+
+describe("Counts and targets", () => {
+  it("shows both on the dashboard and names the next phase", async () => {
+    vi.spyOn(api, "analytics").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "summary").mockResolvedValue({
+      today: { job: 1, client: 2, research: 3, startup: 4, professor: 6 },
+      total: { job: 10, client: 20, research: 30, startup: 41, professor: 52 },
+      demo_prospects: 0,
+      runs_waiting: 0,
+      claude_code_running: null,
+    });
+    const profile = {
+      display_name: "Alex Example",
+      claude_mode: "manual",
+      target_countries: [],
+      skills: [],
+      target_roles: [],
+      daily_targets: { job: 15, client: 10, research: 5, startup: 7, professor: 8 },
+    } as unknown as Profile;
+    render(<MemoryRouter><Dashboard profile={profile} /></MemoryRouter>);
+    expect(await screen.findByText("41 in total")).toBeInTheDocument();
+    expect(screen.getByText("52 in total")).toBeInTheDocument();
+    expect(screen.getByText("Startups found today").nextElementSibling).toHaveTextContent("4 / 7");
+    expect(screen.getByText("Professors found today").nextElementSibling).toHaveTextContent("6 / 8");
+    expect(screen.getByText("Phase 8")).toBeInTheDocument();
+    expect(screen.queryByText("Phase 6")).not.toBeInTheDocument();
+  });
+
+  it("lets the user set both targets", async () => {
+    const change = vi.fn();
+    const user = userEvent.setup();
+    const targets = { job: 15, client: 10, research: 5, startup: 5, professor: 5 };
+    render(<DailyStep draft={{ daily_targets: targets }} onChange={change} />);
+    expect(screen.getByLabelText("Startups")).toHaveValue(5);
+    expect(screen.getByText(/Total: 40 per day/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Professors"), "0");
+    expect(change).toHaveBeenCalledWith({ daily_targets: { ...targets, professor: 50 } });
+  });
+});

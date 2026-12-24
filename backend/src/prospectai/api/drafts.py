@@ -48,6 +48,7 @@ def _out(session: SessionDep, draft: Draft) -> DraftOut:
     return DraftOut(
         id=draft.id,
         prospect_id=prospect.id,
+        prospect_kind=prospect.kind,
         prospect_title=opportunity.title
         if opportunity
         else (organization.name if organization else ""),
