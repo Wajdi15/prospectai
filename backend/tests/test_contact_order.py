@@ -630,6 +630,110 @@ def test_long_titles_stay_fast(word):
     assert time.monotonic() - start < 5
 
 
+# Who leads an institute, chair, lab or group, and who is named for applications.
+LEADERS = {
+    "institutes": {
+        "Director of the Institute for Information Systems": 1,
+        "Head of the Institute of Computer Science": 1,
+        "Institute Director": 1,
+        "Director at the Max Planck Institute for Examples": 1,
+        "Institutsleiterin": 1,
+        "Institutsdirektor": 1,
+        "Leiter des Instituts f\u00fcr Informatik": 1,
+        "Direktorin des Instituts f\u00fcr Technische Informatik": 1,
+        "Direktor am Institut f\u00fcr Informatik": 1,
+        "Direktorin des Max-Planck-Instituts f\u00fcr Beispiele": 1,
+        "Komm. Leiterin des Instituts": 1,
+        "Dean, Director of the Institute for Data Science": 1,
+        "Directrice de l'Institut d'informatique": 1,
+        "Directeur de l'institut": 1,
+    },
+    "chairs, labs and groups": {
+        "Head of the Data Systems Lab": 1,
+        "Head of the Chair of Databases": 1,
+        "Leader of the Data Systems Group": 1,
+        "Leiterin des Fachgebiets": 1,
+        "Leiterin des Fachgebiets Datenbanken": 1,
+        "Leitung des Fachgebiets IT-Sicherheit": 1,
+        "Leiterin des Labors f\u00fcr Robotik": 1,
+        "Leiter der Nachwuchsgruppe": 1,
+        "Leitung der Forschungsgruppe Datenbanken": 1,
+        "Responsable du laboratoire": 1,
+        "Responsable de la chaire": 1,
+        "Directrice de l'unit\u00e9 de recherche": 1,
+        "Cheffe de groupe": 1,
+    },
+    "not the leader of one": {
+        "Dean": OTHER,
+        "Dekanin": OTHER,
+        "Doyen": OTHER,
+        "Head of Department": OTHER,
+        "Head of the Department of Computer Science": OTHER,
+        "Leiter der Abteilung Informatik": OTHER,
+        "Directeur du d\u00e9partement": OTHER,
+        "Managing Director": OTHER,
+        "Managing Director of the Institute": OTHER,
+        "Managing Director of the Data Systems Lab": OTHER,
+        "Gesch\u00e4ftsf\u00fchrender Direktor des Instituts f\u00fcr Informatik": OTHER,
+        "Administrative Director of the Institute": OTHER,
+        "Head of the Institute Office": OTHER,
+        "Head of Institute Administration": OTHER,
+        "Head of Administration of the Institute": OTHER,
+        "Leiterin des Institutsb\u00fcros": OTHER,
+        "Leiter der Verwaltung des Instituts": OTHER,
+        "Leiterin der Institutsbibliothek": OTHER,
+        "Leiterin Bibliothek Fachgebiet Informatik": OTHER,
+        "Leiter Verwaltung des Instituts": OTHER,
+        "Deputy Director of the Institute": OTHER,
+        "Associate Director of the Institute": OTHER,
+        "Stellvertretende Institutsleiterin": OTHER,
+        "Directeur adjoint de l'institut": OTHER,
+        "Mitarbeiterin der Institutsleitung": OTHER,
+        "Referent der Institutsleitung": OTHER,
+        "Programme Director at the Institute": OTHER,
+        "IT Director of the Institute": OTHER,
+        "Former Director of the Institute for Data Science": OTHER,
+        "Institute for Information Systems": OTHER,
+        "Assistant to the Institute Director": OTHER,
+    },
+    "applications": {
+        "Contact person for applications": 2,
+        "Contact for doctoral applications": 2,
+        "Contact person for PhD applications": 2,
+        "Kontaktperson f\u00fcr Bewerbungen": 2,
+        "Ansprechpartner:in f\u00fcr Bewerbungen": 2,
+        "Ansprechpartnerin f\u00fcr Promotionsbewerbungen": 2,
+        "Kontakt f\u00fcr Bewerbungen zur Promotion": 2,
+        "Personne de contact pour les candidatures": 2,
+        "Contact pour les candidatures en doctorat": 2,
+        "Interlocutrice pour les candidatures": 2,
+        "Responsable des candidatures": 2,
+        "Postdoc, contact person for applications": 2,
+        "Contact person for applications of machine learning": OTHER,
+        "Contact person for industry": OTHER,
+        "Contact person for candidates": OTHER,
+    },
+}
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(LEADERS))
+def test_leaders_and_application_contacts(title, rank):
+    assert person_rank(ProspectKind.PROFESSOR, title) == rank
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "head of the ", "direktor des ", "leiter des x ", "institut ", "contact person for ",
+        "personne de contact pour les ", "director at x ",
+    ],
+)  # fmt: skip
+def test_long_leader_titles_stay_fast(word):
+    start = time.monotonic()
+    person_rank(ProspectKind.PROFESSOR, word * 20_000)
+    assert time.monotonic() - start < 5
+
+
 def test_kinds_without_an_order():
     assert {ProspectKind.STARTUP, ProspectKind.PROFESSOR, ProspectKind.CLIENT} == ORDERED_KINDS
     assert person_rank(ProspectKind.JOB, "CTO") == OTHER
@@ -647,6 +751,46 @@ def test_addresses():
     for local in ("info", "press"):
         assert rank_of(ProspectKind.STARTUP, f"{local}@example.com") == 5
     assert rank_of(ProspectKind.PROFESSOR, "jobs@example.org") == 3
+
+
+@pytest.mark.parametrize(
+    ("address", "rank"),
+    [
+        ("info@uni.example.org", OTHER),
+        ("Kontakt@uni.example.org", OTHER),
+        ("contact@uni.example.org", OTHER),
+        ("mail@uni.example.org", OTHER),
+        ("poststelle@uni.example.org", OTHER),
+        ("info-en@uni.example.org", OTHER),
+        ("jobs@uni.example.org", OTHER),
+        ("bewerbung@uni.example.org", OTHER),
+        ("office@uni.example.org", 3),
+        ("dbis-office@uni.example.org", 3),
+        ("info-dbis@uni.example.org", 3),
+        ("jobs-dbis@uni.example.org", 3),
+        ("info@dbis.uni.example.org", 3),
+        ("jobs@cs.uni.example.org", 3),
+        ("info@other.example.com", 3),
+    ],
+)
+def test_general_address_of_a_university(address, rank):
+    """It reaches nobody who knows the professor."""
+
+    def rank_at(kind, university):
+        return channel_rank(
+            kind,
+            ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL,
+            address,
+            named=False,
+            role_title=None,
+            university=university,
+        )
+
+    assert rank_at(ProspectKind.PROFESSOR, "uni.example.org") == rank
+    # The university may be known by a subdomain. Without any domain nobody can tell.
+    assert rank_at(ProspectKind.PROFESSOR, "www2.uni.example.org") == rank
+    assert rank_at(ProspectKind.PROFESSOR, None) == 3
+    assert rank_at(ProspectKind.STARTUP, "uni.example.org") in (4, 5)
 
 
 def test_pages_and_forms():

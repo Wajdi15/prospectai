@@ -225,9 +225,39 @@ GROUP_TITLES = (
     "responsable scientifique", "chef de groupe", "investigateur principal",
     "titulaire de la chaire", "inhaber der professur", "inhaberin der professur",
     "leitung des lehrstuhls", "arbeitsgruppenleitung", "forschungsgruppenleitung",
+    "leitung der forschungsgruppe", "leitung der ag", "nachwuchsgruppenleitung",
+    "leiter der nachwuchsgruppe", "leiterin der nachwuchsgruppe", "leitung der nachwuchsgruppe",
+    "laborleitung", "leiter des labors", "leiterin des labors", "leitung des labors",
+    "responsable du laboratoire", "responsable de laboratoire", "responsable de groupe",
+    "directeur de l unité de recherche", "directrice de l unité de recherche",
+    "cheffe de groupe", "investigatrice principale",
 )  # fmt: skip
 # "Head of the Data Systems Group": up to four words name the group.
 HEAD_OF_GROUP = r"(?:head|director) of (?:(?!(?:for|of) )\w+ ){0,4}(?:group|lab|laboratory|chair)"
+# "Director of the Institute for Data Science", "Leiterin des Fachgebiets Datenbanken". An
+# institute also has directors of its library or office, so only the words in BEFORE_A_UNIT may
+# stand before such a title, and what follows must be the name of the institute.
+UNIT_HEADS_EN = (
+    r"(?:head|director|leader) (?:of|at) (?:(?!(?:for|of|at) )\w+ ){0,4}(?:institute|chair)|"
+    r"leader of (?:(?!(?:for|of|at) )\w+ ){0,4}(?:group|lab|laboratory)|"
+    r"institute (?:head|director|leader)"
+)
+UNIT_HEADS = (
+    r"instituts?(?:leit(?:er(?:in)?|ung)|direktor(?:in)?|vorst(?:and|eher(?:in)?))|"
+    r"fachgebietsleitung|"
+    r"(?:leit(?:er(?:in)?|ung)|direktor(?:in)?) "
+    r"(?:des (?:(?!(?:am|der|des|fuer|im|und) )\w+ ){0,3})?"
+    r"(?:instituts|fachgebiet(?:e?s)?|lehrstuhls?)|"
+    r"(?:leit(?:er(?:in)?|ung)) (?:der )?professur|"
+    r"direktor(?:in)? (?:am|im) (?:(?!(?:am|der|des|fuer|im|und) )\w+ ){0,3}institut|"
+    r"(?:directeur|directrice|responsable) (?:du|de la|de l|de|d) (?:institut|chaire)"
+)
+BEFORE_A_UNIT = (
+    "founding", "acting", "interim", "scientific", "academic", "current", "kommissarischer",
+    "kommissarische", "komm", "wissenschaftlicher", "wissenschaftliche",
+)  # fmt: skip
+# After "de l'institut" these make a deputy.
+DEPUTIES_AFTER_A_UNIT = frozenset({"adjoint", "adjointe"})
 # With one of these the group title is a job in running the place.
 FUNCTION_WORDS = (
     "administration", "operations", "services", "it", "communications", "finance",
@@ -264,8 +294,13 @@ APPLICATION_CONTACTS = (
     "ansprechperson für bewerbungen", "contact pour les candidatures",
     "contact pour candidatures", "contact candidatures", "contact for prospective phd students",
     "admissions", "responsable des admissions", "personalstelle", "assistante du laboratoire",
-    "assistante d équipe", "assistante de prof",
+    "assistante d équipe", "assistante de prof", "responsable des candidatures",
 )  # fmt: skip
+# And by pattern: "Contact person for doctoral applications", but not "for applications of AI".
+NAMED_FOR_APPLICATIONS = (
+    rf"{_CONTACT}(?: (?:for|fuer|pour))?(?: (?:the|die|les))?(?: (?:phd|doctoral|doctorate|open))?"
+    r" (?:applications|(?:promotions|doktoranden|initiativ)?bewerbungen|candidatures)(?! of\b)"
+)
 
 # Words of people who work for, study under or advise someone who holds the title. One of
 # them anywhere rules out a company head and a professor.
@@ -288,6 +323,11 @@ RELATION_WORDS = (
 # Before a group title, also a lesser place in the group.
 DEPUTY_WORDS = (
     "deputy", "vice", "member", "stellvertretender", "stellvertretende", "stellv", "stv",
+)  # fmt: skip
+# And these mean the business of the place, not its research.
+MANAGING_WORDS = (
+    "managing", "administrative", "geschäftsführender", "geschäftsführende", "kaufmännischer",
+    "kaufmännische",
 )  # fmt: skip
 # Academic ranks that contain a blocking word.
 JUNIOR_RANK = (
@@ -319,6 +359,18 @@ COMPANY_LABELS = (
     "Head of engineering", "Company head", "Influences hiring", "Address for applications",
     "General address", "Application page", "Contact form",
 )  # fmt: skip
+# Addresses of a whole university on its main domain: these words, or one for applications, and
+# at most a language or the university behind them. "dbis-office" and "info-dbis" say more.
+GENERAL_LOCAL_PARTS = frozenset(
+    {
+        "info", "infos", "information", "contact", "contacts", "kontakt", "mail", "email", "post",
+        "poststelle", "zentrale", "accueil", "hello", "webmaster",
+    }
+)  # fmt: skip
+GENERAL_ADDITIONS = frozenset(
+    {"de", "en", "fr", "uni", "university", "universitaet", "universite", "team", "central"}
+)
+
 PROFESSOR_LABELS = (
     "Professor or group leader", "Contact for applications", "Office address",
     "Application page", "Contact form",
@@ -399,13 +451,17 @@ _SUBJECT = _words(SUBJECT_WORDS)
 _GROUP = _any_of(GROUP_TITLES, HEAD_OF_GROUP)
 _FUNCTION = _any_of(FUNCTION_WORDS)
 _DEPARTMENT = _any_of(DEPARTMENTS + FUNCTION_WORDS)
+_FUNCTIONS_ONLY = re.compile(rf"(?:{_FUNCTION.pattern} ?)+")
 _AFTER_GROUP = _words(AFTER_A_GROUP_TITLE)
+_UNIT_EN = re.compile(rf"\b(?:{UNIT_HEADS_EN})\b")
+_UNIT = re.compile(rf"\b(?:{UNIT_HEADS})\b")
+_BEFORE_UNIT = _RANK_WORDS | _words(PROFESSOR_WORDS) | _words(BEFORE_A_UNIT)
 _OWNED = _words(OWNED_WORDS)
 _BODY = _any_of(BODIES)
-_APPLICATION_CONTACT = _any_of(APPLICATION_CONTACTS)
+_APPLICATION_CONTACT = _any_of(APPLICATION_CONTACTS, NAMED_FOR_APPLICATIONS)
 _SUPPORT = _any_of(SUPPORT_AND_STUDENT_WORDS)
 _RELATION = _any_of(RELATION_WORDS)
-_NOT_BEFORE_GROUP = _any_of(RELATION_WORDS + DEPUTY_WORDS)
+_NOT_BEFORE_GROUP = _any_of(RELATION_WORDS + DEPUTY_WORDS + MANAGING_WORDS)
 
 
 def _may_follow(head: str, rest: list[str]) -> bool:
@@ -467,6 +523,24 @@ def _names_professor(part: str, *, first: bool) -> bool:
     )
 
 
+def _leads_unit(part: str, *, first: bool) -> bool:
+    """Whether this part of a title is the head of an institute, a chair or a "Fachgebiet"."""
+    in_english = _UNIT_EN.search(part)
+    unit = in_english or _UNIT.search(part)
+    if unit is None or not _BEFORE_UNIT.issuperset(part[: unit.start()].split()):
+        return False
+    after = part[unit.end() :].split()
+    if not after or after[0] in _AFTER_GROUP:
+        return DEPUTIES_AFTER_A_UNIT.isdisjoint(after)
+    # In German the name may follow at once: "Leiterin des Fachgebiets IT-Sicherheit".
+    return (
+        first
+        and not in_english
+        and DEPUTIES_AFTER_A_UNIT.isdisjoint(after)
+        and not _FUNCTIONS_ONLY.fullmatch(" ".join(after))
+    )
+
+
 def _leads(part: str, *, first: bool) -> bool:
     """Whether this part of a title names a professor or the leader of a group."""
     group = _GROUP.search(part)
@@ -477,7 +551,7 @@ def _leads(part: str, *, first: bool) -> bool:
         is_job = _FUNCTION.search(part[group.end() :] if named else part)
         if not is_job and (first or not after or after[0] in _AFTER_GROUP):
             return True
-    if _names_professor(part, first=first):
+    if _names_professor(part, first=first) or _leads_unit(part, first=first):
         return True
     return first and bool(re.match(CHAIR_OR_LECTURER, part)) and not _BODY.search(part)
 
@@ -535,6 +609,20 @@ def is_application_address(value: str) -> bool:
     return re.split(r"[._+-]", value.partition("@")[0].casefold())[0] in APPLICATION_LOCAL_PARTS
 
 
+def is_general_address(value: str, university: str) -> bool:
+    """Whether an address is for the whole university: "info@" or "jobs@" on its main domain.
+
+    Nobody behind it knows the professor. The university may be stored with a subdomain, so a
+    host above its own is the main domain too.
+    """
+    local, _, host = value.casefold().partition("@")
+    if host != university and not university.endswith(f".{host}"):
+        return False
+    first, *others = re.split(r"[._+-]", local)
+    is_general = first in GENERAL_LOCAL_PARTS or first in APPLICATION_LOCAL_PARTS
+    return is_general and GENERAL_ADDITIONS.issuperset(others)
+
+
 def channel_rank(
     kind: ProspectKind,
     channel_type: ChannelType,
@@ -542,10 +630,12 @@ def channel_rank(
     *,
     named: bool,
     role_title: str | None,
+    university: str | None = None,
 ) -> int:
     """Order of one way to write. Pages and forms keep their place even with a name on them.
 
     A person's phone number stands with the person, although no draft is ever written for it.
+    `university` is the domain of the university of a professor, if it is known.
     """
     if kind not in ORDERED_KINDS:
         return OTHER
@@ -559,7 +649,7 @@ def channel_rank(
     if channel_type not in EMAIL_TYPES:
         return OTHER
     if professor:
-        return 3
+        return OTHER if university and is_general_address(value, university) else 3
     return 4 if is_application_address(value) else 5
 
 
