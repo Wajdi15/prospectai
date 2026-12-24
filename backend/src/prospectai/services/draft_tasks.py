@@ -204,7 +204,7 @@ def _decoded(url: str) -> str:
 
 def _named_in_link(names: ListedNames, url: str) -> str | None:
     host, _, path = _decoded(url).partition("://")[2].partition("/")
-    return names.named_in(host) or names.named_in(path, in_path=True)
+    return names.named_in(host, in_link=True) or names.named_in(path, in_path=True)
 
 
 class _DirectTexts(_Texts):

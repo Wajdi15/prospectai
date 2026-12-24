@@ -691,12 +691,27 @@ def _folded(text: str) -> tuple[str, list[int]]:
     return "".join(folded), places
 
 
+# "@samlee", "https://example.org/samlee" and "samlee.example.org"
+_IN_A_LINK = re.compile(r"://|\bwww\.|[\w-]\.[^\W\d_]{2,}\b", re.IGNORECASE)
+_LOOK_AROUND = 200
+
+
+def _is_handle_or_link(text: str, start: int, stop: int) -> bool:
+    before = re.split(r"\s", text[max(0, start - _LOOK_AROUND) : start])[-1]
+    after = re.split(r"\s", text[stop : stop + _LOOK_AROUND], maxsplit=1)[0]
+    return "@" in before or bool(_IN_A_LINK.search(before + text[start:stop] + after))
+
+
 class ListedNames:
     """Finds the people on the do-not-contact list in texts from web pages, and takes them out.
 
     `listed` are the full names of everybody on the list. `own` are those at the organization that
     is written to: of them a first or last name alone counts too, as in "Meet Sam, our CTO" or
     "Prof. Sample". It stays inside the names in `kept`, those of the organization and of others.
+
+    Of people elsewhere only the full name counts, and it stays inside a kept name as well: "Kim
+    Example University". Written as one word it can be an ordinary word or somebody else's name,
+    so there it counts only behind an "@" and in a link.
     """
 
     def __init__(self, listed: Iterable[str], own: Iterable[str], kept: Iterable[str]) -> None:
@@ -712,56 +727,103 @@ class ListedNames:
             for words, name in near.items()
             for word in (words.split()[0], words.split()[-1])
         }
-        joined = {name.replace(" ", "") for name in names if " " in name}
-        long = sorted(name for name in joined if len(name) >= MIN_JOINED)
-        whole = [f"{name}s?" for name in (*names, *sorted(joined.difference(long)))]
-        if long:
-            whole.append(rf"\S*(?:{'|'.join(long)})\S*")
-        others = {normalize_name(name) for name in kept} - {""}
-        others = {o for o in others if not any(f" {name} " in f" {o} " for name in names)}
+        joined = {words.replace(" ", ""): words for words in names if " " in words}
+        self._joined = {word: people[words] for word, words in joined.items()}
+        self._own_joined = {word for word, words in joined.items() if words in near}
+
+        # The whole name of a listed person is never kept, also when others have the same.
+        stay = {normalize_name(name) for name in kept} - {""}
+        stay = {o for o in stay if name_words(o) not in people}
+        stay = {o for o in stay if not any(f" {name} " in f" {o} " for name in near)}
+        around = {o for o in stay if any(f" {name} " in f" {o} " for name in names)}
+        self._kept_words = {word for name in stay for word in name.split()}
+        self._kept_joined = {name.replace(" ", "") for name in stay if " " in name}
+
+        def longest_first(words: Iterable[str]) -> list[str]:
+            return [f"{word}s?" for word in sorted(words, key=lambda word: (-len(word), word))]
+
+        def anywhere(words: Iterable[str]) -> list[str]:
+            """Long names count inside a word too, as in "teamsamsample"."""
+            long = sorted(word for word in words if len(word) >= MIN_JOINED)
+            return [rf"\S*(?:{'|'.join(long)})\S*"] if long else []
+
+        short = {word for word in joined if len(word) < MIN_JOINED}
         groups = (
             f"(?P<{group}>{'|'.join(words)})"
             for group, words in (
-                ("whole", whole),
-                ("kept", [f"{name}s?" for name in sorted(others, key=len, reverse=True)]),
-                ("single", [f"{word}s?" for word in sorted(self._single)]),
+                ("around", longest_first(around)),
+                (
+                    "whole",
+                    [
+                        *longest_first(names),
+                        *longest_first(short & self._own_joined),
+                        *anywhere(self._own_joined),
+                    ],
+                ),
+                ("kept", longest_first(stay)),
+                ("single", longest_first(self._single)),
+                (
+                    "joined",
+                    [
+                        *(rf"{word}\d*" for word in longest_first(short)),
+                        *anywhere(set(joined) - self._own_joined),
+                    ],
+                ),
             )
             if words
         )
         # Names in this form have only letters and digits, so nothing needs to be escaped.
         self._pattern = re.compile(rf"(?<!\S)(?:{'|'.join(groups)})(?!\S)") if names else None
 
-    def _find(self, text: str, in_path: bool) -> Iterator[tuple[int, int, str]]:
+    def _in_one_word(self, found: str) -> str | None:
+        """Whose name this handle or part of a link is."""
+        handle = found.rstrip("0123456789")
+        for word, name in self._joined.items():
+            is_here = word in found if len(word) >= MIN_JOINED else handle in (word, f"{word}s")
+            if is_here and (word in self._own_joined or not self._is_kept(handle, word)):
+                return name
+        return None
+
+    def _is_kept(self, handle: str, word: str) -> bool:
+        """As in "@christian" and "@christianmeyer": Christian Meyer, not Chris Tian."""
+        return handle in self._kept_words or any(
+            word in kept and kept in handle for kept in self._kept_joined
+        )
+
+    def _find(
+        self, text: str, in_path: bool = False, in_link: bool = False
+    ) -> Iterator[tuple[int, int, str]]:
         """Start and end of each place in the text, and who is named there."""
         if self._pattern is None:
             return
         folded, places = _folded(text)
         for match in self._pattern.finditer(folded):
-            start, found = places[match.start()], match[0]
+            start, stop, found = places[match.start()], places[match.end() - 1] + 1, match[0]
+            name = None
             if match.lastgroup == "whole":
-                name = next(
-                    name
-                    for words, name in self._people.items()
-                    if words in found or words.replace(" ", "") in found
+                name = next((n for words, n in self._people.items() if words in found), None)
+                name = name or next(
+                    n for w, n in self._joined.items() if w in self._own_joined and w in found
                 )
-            elif match.lastgroup == "single" and (in_path or text[start].isupper()):
-                name = self._single.get(found) or self._single[found[:-1]]
-            else:
-                continue
-            yield start, places[match.end() - 1] + 1, name
+            elif match.lastgroup in ("single", "joined"):
+                if match.lastgroup == "single" and (in_path or text[start].isupper()):
+                    name = self._single.get(found) or self._single[found[:-1]]
+                elif in_path or in_link or _is_handle_or_link(text, start, stop):
+                    name = self._in_one_word(found)
+            if name is not None:
+                yield start, stop, name
 
-    def named_in(self, text: str, *, in_path: bool = False) -> str | None:
+    def named_in(self, text: str, *, in_path: bool = False, in_link: bool = False) -> str | None:
         """Who would be taken out of this text first, if anybody."""
-        found = self._find(_INVISIBLE.sub("", text), in_path)
+        found = self._find(_INVISIBLE.sub("", text), in_path, in_link)
         return next((name for _, _, name in found), None)
 
-    def removed_from(self, text: str, *, in_path: bool = False) -> str:
-        """`in_path`: a name alone counts in lower case too, which in a sentence is a word."""
+    def removed_from(self, text: str) -> str:
         if self._pattern is None:
             return text
         text = _INVISIBLE.sub("", text)
         parts, end = [], 0
-        for start, stop, _ in self._find(text, in_path):
+        for start, stop, _ in self._find(text):
             parts += [text[end:start], NAME_REMOVED]
             end = stop
         return "".join((*parts, text[end:]))

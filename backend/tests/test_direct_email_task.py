@@ -774,9 +774,85 @@ def test_names_of_others_on_the_list() -> None:
     assert names.named_in("by sam") is None
 
 
-@pytest.mark.parametrize("unit", ["Sam ", "samsample", "s", "Sam Sam Sample ", "\u0301", "sample-"])
+KEPT = ["Christian Meyer", "Kim Example University", "Data Systems Group"]
+
+
+@pytest.mark.parametrize(
+    ("listed", "text", "cleaned"),
+    [
+        # Joined, these are ordinary words or the names of others.
+        ("Li Ke", "We like what others like. LIKE!", "We like what others like. LIKE!"),
+        ("Chris Tian", "Dear Professor Christian Meyer,", "Dear Professor Christian Meyer,"),
+        ("Chris Tian", "Christian and @christianmeyer", "Christian and @christianmeyer"),
+        ("Chris Tian", "https://example.org/christian", "https://example.org/christian"),
+        ("Pro Gramming", "Functional programming in C++", "Functional programming in C++"),
+        # Part of a name that stays.
+        ("Kim Example", "At Kim Example University.", "At Kim Example University."),
+        ("Kim Example", "KIM EXAMPLE UNIVERSITY", "KIM EXAMPLE UNIVERSITY"),
+        ("Kim Example", "@kimexampleuniversity", "@kimexampleuniversity"),
+        # Still found: the full name, a handle and the address of a page.
+        ("Kim Example", "Kim Example, Berlin", "(name removed), Berlin"),
+        ("Kim Example", "See @kimexample.", "See @(name removed)."),
+        (
+            "Kim Example",
+            "See @kimexample42 or @realkimexample",
+            "See @(name removed) or @(name removed)",
+        ),
+        (
+            "Li Ke",
+            "Ask @like or @like7, not @likewise",
+            "Ask @(name removed) or @(name removed), not @likewise",
+        ),
+        ("Pro Gramming", "https://example.org/programming", "https://example.org/(name removed)"),
+        ("Pro Gramming", "www.example.org/team/programming", "www.example.org/team/(name removed)"),
+        ("Pro Gramming", "example.org/programming", "example.org/(name removed)"),
+        ("Pro Gramming", "Functional/programming", "Functional/programming"),
+    ],
+)
+def test_people_of_other_organizations_in_one_word(listed: str, text: str, cleaned: str) -> None:
+    names = ListedNames([listed], own=[], kept=KEPT)
+    assert names.removed_from(text) == cleaned
+    assert names.named_in(text) == (listed if cleaned != text else None)
+
+
+def test_same_name_here_and_on_the_list() -> None:
+    """Whether they are the same person is not known, so nobody of this name is mentioned."""
+    names = ListedNames(["Kim Example"], own=[], kept=["Dr. Kim Example", "Kim Example GmbH"])
+    assert names.removed_from("Kim Example and Dr. Kim Example") == (
+        "(name removed) and Dr. (name removed)"
+    )
+    assert names.removed_from("Kim Example GmbH") == "Kim Example GmbH"
+
+
+def test_short_handles_of_the_organizations_own_people() -> None:
+    names = ListedNames(["Sam Lee"], own=["Sam Lee"], kept=["Robin Lee"])
+    assert names.removed_from("Follow @samlee, @samlee42 or github.com/samlee7") == (
+        "Follow @(name removed), @(name removed) or github.com/(name removed)"
+    )
+    assert (
+        names.removed_from("We assembled Sam Lee's team.") == "We assembled (name removed)'s team."
+    )
+
+
+def test_links_with_a_name_in_one_word(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session)
+    kim = elsewhere(session, "Kim Example")[0]
+    page = add_source(session, prospect, "News.", source_url="https://news.example.org/kimexample")
+    host = add_source(session, prospect, "News.", source_url="https://kimexample.example.org/")
+    do_not_contact(onboarded, session, kim.full_name)
+    task = task_of(app_paths, start_run(onboarded, prospect, CTO))
+    urls = {item["id"]: item["url"] for item in task["evidence"]}
+    assert urls[page.id] is None and urls[host.id] is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["Sam ", "samsample", "s", "Sam Sam Sample ", "\u0301", "sample-", "@samsample/", "@sample"],
+)
 def test_long_texts_stay_fast(unit: str) -> None:
-    names = listed_names("Sam Sample", "Robin Sample")
+    names = ListedNames(["Sam Sample", "Sam Ple"], own=["Sam Sample"], kept=["Robin Sample"])
     started = time.perf_counter()
     names.removed_from(unit * (32_000 // len(unit)))
     # Far below a second when it is linear, and minutes when it is not.
