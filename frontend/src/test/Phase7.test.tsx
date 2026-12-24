@@ -1164,6 +1164,9 @@ describe("Search for startups", () => {
     positions: [],
     fields: [],
     max_count: 100,
+    default_campaign_id: null,
+    default_count: 5,
+    campaign_counts: {},
     ...extra,
   });
   const agents = [
@@ -1261,16 +1264,15 @@ describe("Search for startups", () => {
   it("shows the Claude runs of a full round next to the daily limit", async () => {
     const { user } = await open();
     const note = (runs: number) =>
-      `A full round needs about ${runs} Claude runs: 1 search, then 1 email and 1 résumé per startup. Your daily limit is 5.`;
+      `A full round needs about ${runs} Claude runs: 1 search, then 1 email and 1 résumé per startup. Your daily limit is 5. ` +
+      "It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat.";
     expect(await screen.findByText(note(11))).toBeInTheDocument();
     await user.type(count(), "3");
     expect(screen.getByText(note(7))).toBeInTheDocument();
-    // The limit counts only the runs that the app starts itself.
-    for (const mode of ["Manual chat (copy and paste)", "Cowork (exchange folder)"]) {
+    // A round can mix the modes, so what the limit counts is said in all of them.
+    for (const mode of ["Manual chat (copy and paste)", "Cowork (exchange folder)", "Claude Code (local CLI)"]) {
       await user.selectOptions(screen.getByLabelText("Run with"), mode);
-      expect(
-        screen.getByText(`${note(7)} It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat.`),
-      ).toBeInTheDocument();
+      expect(screen.getByText(note(7))).toBeInTheDocument();
     }
     await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
     expect(screen.queryByText(/A full round needs/)).not.toBeInTheDocument();
@@ -1282,31 +1284,21 @@ describe("Search for startups", () => {
     expect(screen.queryByText(/daily limit/)).not.toBeInTheDocument();
   });
 
-  // The same cases as in backend/tests/test_direct_runs.py and services/campaigns.py.
-  it.each<[string, Partial<Campaign>[], number, string]>([
-    ["the profile's target", [], 4, "4"],
-    ["5 without a target", [], 0, "5"],
-    ["at most what the agent finds", [], 50, "10"],
-    ["the oldest active campaign", [{ id: 9, daily_target: 8 }, { id: 4, daily_target: 3 }], 5, "3"],
-    ["a paused campaign when none is active", [{ id: 4, daily_target: 2, status: "paused" }], 5, "2"],
-    ["no archived campaign", [{ id: 4, daily_target: 2, status: "archived" }], 6, "6"],
-    ["no mixed campaign", [{ id: 4, daily_target: 2, kind: "mixed" }], 6, "6"],
-    ["the profile's when the campaign has none", [{ id: 4, daily_target: 0 }], 6, "6"],
-  ])("shows as default: %s", async (_name, campaigns, target, expected) => {
-    await open({
-      campaigns: campaigns.map((c) => campaign(c.id!, c)),
-      changes: { daily_targets: { ...profile.daily_targets, startup: target } },
-    });
-    expect(count()).toHaveAttribute("placeholder", expected);
-    expect(screen.getByText(new RegExp(`about ${1 + 2 * Number(expected)} Claude runs`))).toBeInTheDocument();
+  it.each([3, 10])("shows the default count that the backend names: %i", async (expected) => {
+    const list = agents.map((a) => ({ ...a, default_count: expected }));
+    await open({ list, campaigns: [campaign(4, { daily_target: 7 })] });
+    expect(count()).toHaveAttribute("placeholder", String(expected));
+    expect(screen.getByText(new RegExp(`about ${1 + 2 * expected} Claude runs`))).toBeInTheDocument();
   });
 
   it("uses the chosen campaign", async () => {
     const own = campaign(2, { name: "Berlin", daily_target: 50, target_countries: ["FR"], keywords: ["payments"] });
-    const { create, user } = await open({ campaigns: [campaign(1, { daily_target: 3 }), own] });
+    const list = agents.map((a) => ({ ...a, default_count: 3, campaign_counts: { 1: 3, 2: 9 } }));
+    const { create, user } = await open({ list, campaigns: [campaign(1, { daily_target: 3 }), own] });
     expect(count()).toHaveAttribute("placeholder", "3");
     await user.selectOptions(screen.getByLabelText("Campaign"), "Berlin");
-    expect(count()).toHaveAttribute("placeholder", "10");
+    expect(count()).toHaveAttribute("placeholder", "9");
+    expect(screen.getByText(/about 19 Claude runs/)).toBeInTheDocument();
     expect(screen.getByText(/Countries: FR \(from the campaign\)\. Keywords: payments/)).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
     await user.click(createButton());
@@ -1314,8 +1306,18 @@ describe("Search for startups", () => {
   });
 
   it("names the countries and keywords of the campaign it will go to", async () => {
-    await open({ campaigns: [campaign(1, { target_countries: ["NL"], keywords: ["robotics"] })] });
+    const campaigns = [
+      campaign(1, { target_countries: ["FR"] }),
+      campaign(2, { target_countries: ["NL"], keywords: ["robotics"], status: "paused" }),
+    ];
+    const list = agents.map((a) => ({ ...a, default_campaign_id: 2 }));
+    await open({ list, campaigns });
     expect(screen.getByText(/Countries: NL \(from the campaign\)\. Keywords: robotics/)).toBeInTheDocument();
+  });
+
+  it("names the countries of the profile when the campaign is yet to be made", async () => {
+    await open({ campaigns: [campaign(1, { target_countries: ["FR"], status: "archived" })] });
+    expect(screen.getByText("Countries: DE (from your profile).")).toBeInTheDocument();
   });
 
   it.each(["11", "0", "2.5"])("does not accept %s startups", async (value) => {

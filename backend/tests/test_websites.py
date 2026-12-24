@@ -17,10 +17,11 @@ from prospectai.services.html_extract import (
     parse_page,
 )
 from tests.conftest import FakeWeb
-from tests.direct_data import add_channel, add_prospect, make_professor
+from tests.direct_data import add_channel, add_prospect, make_professor, make_startup
 from tests.research_data import PERSONAL_DOMAIN, make_item
 from tests.source_data import add_organization, enable
 from tests.test_outreach import by_value, eligibility, import_items
+from tests.test_providers import FAKE_KEY
 
 SITE = "https://www.acme.example.com"
 HOME = """<html><head><title>Acme Example</title><script>var x = "evil@acme.example.com";</script>
@@ -274,10 +275,7 @@ def test_contact_page_with_form_is_recorded(
 ) -> None:
     serve(fake_web, f"/{path}", **{path: MESSAGE})
     org = add_organization(session)
-    outcome = scan(onboarded, org)
-    assert outcome["created"] == 1
-    # The user may look at a job there, where the form is not listed.
-    assert outcome["messages"] == ["Contact forms are used only for startups and professors."]
+    scan(onboarded, org)
     channel = session.scalars(sa.select(ContactChannel)).one()
     assert channel.organization_id == org
     assert channel.channel_type == ChannelType.CONTACT_FORM
@@ -287,8 +285,42 @@ def test_contact_page_with_form_is_recorded(
     assert (evidence.source_url, evidence.excerpt) == (channel.value, "Write to us")
     # Only the pages that were read before: a form needs no request of its own.
     assert fake_web.urls() == [f"{SITE}/robots.txt", f"{SITE}/", f"{SITE}/{path}"]
-    again = scan(onboarded, org)
-    assert again["created"] == 0 and again["unchanged"] == 1
+    scan(onboarded, org)
+    assert stored(session) == {f"{SITE}/{path}": ChannelType.CONTACT_FORM}
+
+
+@pytest.mark.parametrize(
+    ("kinds", "shown"),
+    [
+        ([], False),
+        ([ProspectKind.JOB, ProspectKind.CLIENT, ProspectKind.RESEARCH], False),
+        ([ProspectKind.JOB, ProspectKind.STARTUP], True),
+        ([ProspectKind.CLIENT, ProspectKind.PROFESSOR], True),
+    ],
+)
+def test_only_startups_and_professors_hear_of_a_contact_form(
+    onboarded: TestClient,
+    session: Session,
+    fake_web: FakeWeb,
+    kinds: list[ProspectKind],
+    shown: bool,
+) -> None:
+    """The others cannot use it, so neither the scan nor the list of sources offers it."""
+    serve(fake_web, "/contact", contact=MESSAGE)
+    organization = session.get(Organization, add_organization(session))
+    assert organization is not None
+    ids = [
+        add_prospect(session, organization, kind, "Something", f"https://example.org/{kind}").id
+        for kind in kinds
+    ]
+    first, again = scan(onboarded, organization.id), scan(onboarded, organization.id)
+    assert (first["created"], again["unchanged"]) == ((1, 1) if shown else (0, 0))
+    assert (again["created"], first["unchanged"]) == (0, 0)
+    assert first["messages"] == first["skipped"] == []
+    assert stored(session) == {f"{SITE}/contact": ChannelType.CONTACT_FORM}
+    (evidence,) = onboarded.get("/api/evidence").json()["items"]
+    assert evidence["supports"]["label"] == f"contact form: {SITE}/contact"
+    assert evidence["supports"]["prospect_id"] == (ids[-1] if shown else None)
 
 
 def test_newsletter_and_search_forms_are_not(
@@ -421,3 +453,79 @@ def test_a_research_group_has_no_website_scan(
     assert response.status_code == 422
     assert response.json()["detail"] == "Website tools are not available for research groups."
     assert fake_web.requests == []
+
+
+# --- startups on a site shared with others --------------------------------------------------
+
+HUB = "https://incubator.example.org"
+SHARED = "This website is a page on a site shared with others. Add the startup's own website first."
+
+
+def serve_incubator(fake_web: FakeWeb, start: str) -> None:
+    """Pages of the incubator and of another startup, all linked from the page `start`."""
+    others = {
+        "/contact": f"office@incubator.example.org{MESSAGE}",
+        "/imprint": "Phone: +44 20 7946 0123",
+        "/jobs": "Write to jobs@incubator.example.org",
+        "/startups/beta/contact": "Write to beta@incubator.example.org",
+    }
+    menu = " ".join(f'<a href="{path}">Contact</a>' for path in others)
+    fake_web.add(f"{HUB}{start}", text=f"<p>Alpha Works</p>{menu}")
+    for path, body in others.items():
+        fake_web.add(f"{HUB}{path}", text=f"<p>{body}</p>")
+
+
+@pytest.mark.parametrize("tool", ["scan-website", "hunter"])
+@pytest.mark.parametrize("path", ["/startups/alpha", "/alpha", "/show?id=1"])
+def test_a_startup_on_a_shared_site_gets_no_addresses_of_others(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, path: str, tool: str
+) -> None:
+    serve_incubator(fake_web, path)
+    enable(onboarded, "websites")
+    enable(onboarded, "hunter", api_key=FAKE_KEY)
+    startup = make_startup(
+        session, name="Alpha Works", domain="incubator.example.org", website_url=f"{HUB}{path}"
+    )
+    # A job at the same organization does not make the site theirs.
+    add_prospect(session, startup.organization, ProspectKind.JOB, "Developer", f"{HUB}/jobs/1")
+    before = stored(session)
+    response = onboarded.post(f"/api/organizations/{startup.organization_id}/{tool}")
+    assert (response.status_code, response.json()["detail"]) == (422, SHARED)
+    assert fake_web.requests == []  # not even the balance is asked for
+    assert stored(session) == before
+    sources = {s["id"]: s for s in onboarded.get("/api/sources").json()}
+    for source in ("websites", "hunter"):
+        assert sources[source]["usage"]["request_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "website"),
+    [
+        *(("Alpha Works", f"{HUB}{path}") for path in ("", "/en", "/home", "/de/home.html")),
+        ("Acme Example", "https://acme.example.com/product"),
+    ],
+)
+def test_a_startup_on_its_own_site_is_scanned(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, name: str, website: str
+) -> None:
+    host = "/".join(website.split("/")[:3])
+    domain = host.removeprefix("https://")
+    fake_web.add(website, text='<a href="/contact">Contact</a>')
+    fake_web.add(f"{host}/contact", text=f"Write to office@{domain}")
+    startup = make_startup(session, name=name, domain=domain, website_url=website)
+    assert scan(onboarded, startup.organization_id)["created"] == 1
+    assert f"office@{domain}" in stored(session)
+
+
+@pytest.mark.parametrize("kind", [ProspectKind.JOB, ProspectKind.CLIENT, ProspectKind.RESEARCH])
+def test_other_organizations_are_scanned_as_before(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, kind: ProspectKind
+) -> None:
+    serve_incubator(fake_web, "/startups/alpha")
+    org = add_organization(session, "Alpha Works", domain="incubator.example.org")
+    organization = session.get(Organization, org)
+    assert organization is not None
+    organization.website_url = f"{HUB}/startups/alpha"
+    add_prospect(session, organization, kind, "Something", f"{HUB}/something")
+    assert scan(onboarded, org)["created"] > 0
+    assert "jobs@incubator.example.org" in stored(session)

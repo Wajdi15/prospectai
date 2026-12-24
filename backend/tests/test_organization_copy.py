@@ -30,6 +30,7 @@ from tests.direct_data import make_professor, make_startup
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 SITE = "https://acme.example.com"
+HUB = "https://incubator.example.org"
 GROUP = "https://cs.example.edu/cs/data-systems"
 PROFILE = "https://www.example.edu/people/sam-sample.html"
 
@@ -286,6 +287,59 @@ def test_no_new_page_after_a_minute(session: Session, fake_web: FakeWeb) -> None
     snapshot = copy(session, fake_web, make_startup(session), clock=lambda: seconds[0])
     assert visited(fake_web) == [SITE, f"{SITE}/product"]
     assert blocks(snapshot) == [SITE, f"{SITE}/product"]
+
+
+@pytest.mark.parametrize("path", ["/startups/alpha", "/alpha", "/show?id=1"])
+def test_startup_on_a_shared_site_reads_only_its_own_page(
+    session: Session, fake_web: FakeWeb, path: str
+) -> None:
+    """The product page there is the incubator's or another startup's."""
+    own = f"{HUB}{path}"
+    others = ["/product", "/about", "/startups/beta/product", "/startups/alpha/product"]
+    fake_web.add(own, text=page("alpha", *((other, "Product") for other in others)))
+    serve(fake_web, *(f"{HUB}{other}" for other in others))
+    startup = make_startup(
+        session, name="Alpha Works", domain="incubator.example.org", website_url=own
+    )
+    assert blocks(copy(session, fake_web, startup)) == [own]
+    assert visited(fake_web) == [own]
+
+
+def test_page_on_a_shared_site_that_leads_to_its_start_page_is_not_used(
+    session: Session, fake_web: FakeWeb
+) -> None:
+    own = f"{HUB}/startups/alpha"
+    redirect(fake_web, own, f"{HUB}/")
+    serve(fake_web, f"{HUB}/")
+    description = "Alpha Works builds an ordering API with Python and FastAPI. " * 5
+    startup = make_startup(
+        session,
+        name="Alpha Works",
+        domain="incubator.example.org",
+        website_url=own,
+        description=description,
+    )
+    snapshot = copy(session, fake_web, startup)
+    assert snapshot.method == SnapshotMethod.STORED
+    assert "start page" not in snapshot.text and description.strip() in snapshot.text
+
+
+@pytest.mark.parametrize(
+    ("name", "website"),
+    [
+        *(("Alpha Works", f"{HUB}{path}") for path in ("", "/en", "/home", "/de/home.html")),
+        ("Acme Example", f"{SITE}/product"),
+    ],
+)
+def test_startup_on_its_own_site_reads_more_pages(
+    session: Session, fake_web: FakeWeb, name: str, website: str
+) -> None:
+    host = "/".join(website.split("/")[:3])
+    fake_web.add(website, text=page("start", ("/about", "About us")))
+    serve(fake_web, f"{host}/about")
+    domain = host.removeprefix("https://")
+    startup = make_startup(session, name=name, domain=domain, website_url=website)
+    assert blocks(copy(session, fake_web, startup)) == [website, f"{host}/about"]
 
 
 def test_invalid_website_of_a_startup(session: Session, fake_web: FakeWeb) -> None:

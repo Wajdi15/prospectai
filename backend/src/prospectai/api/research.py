@@ -31,6 +31,7 @@ from prospectai.services.preferences import (
     load_preferences,
     save_preferences,
 )
+from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_import import (
     AlreadyImportedError,
     ResultFileError,
@@ -47,6 +48,7 @@ from prospectai.services.research_tasks import (
     cowork_instruction,
     create_run,
     max_count,
+    run_defaults,
     run_position,
 )
 from prospectai.services.run_prompts import RunPromptError, prompt_for_run
@@ -116,23 +118,31 @@ def _runner(request: Request) -> ClaudeRunner:
 
 
 @router.get("/agents", response_model=list[AgentOut])
-def list_agents() -> list[AgentOut]:
-    return [
-        AgentOut(
-            id=spec.id,
-            title=spec.title,
-            description=spec.description,
-            kind=AGENT_KIND.get(agent) if spec.returns_prospects else None,
-            runs_research=spec.returns_prospects,
-            positions=[
-                PositionOut(id=position, label=POSITION_LABELS[position])
-                for position in AGENT_POSITIONS.get(agent, ())
-            ],
-            fields=list(AGENT_FIELDS.get(agent, ())),
-            max_count=max_count(agent),
+def list_agents(session: SessionDep) -> list[AgentOut]:
+    profile = ProfileService(session).get()
+    listed = []
+    for spec in AGENTS.values():
+        agent = ResearchAgent(spec.id)
+        defaults = run_defaults(session, profile, agent)
+        listed.append(
+            AgentOut(
+                id=spec.id,
+                title=spec.title,
+                description=spec.description,
+                kind=AGENT_KIND.get(agent) if spec.returns_prospects else None,
+                runs_research=spec.returns_prospects,
+                positions=[
+                    PositionOut(id=position, label=POSITION_LABELS[position])
+                    for position in AGENT_POSITIONS.get(agent, ())
+                ],
+                fields=list(AGENT_FIELDS.get(agent, ())),
+                max_count=max_count(agent),
+                default_campaign_id=defaults.campaign_id,
+                default_count=defaults.count,
+                campaign_counts=defaults.campaign_counts,
+            )
         )
-        for agent, spec in ((ResearchAgent(spec.id), spec) for spec in AGENTS.values())
-    ]
+    return listed
 
 
 @router.post("/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)

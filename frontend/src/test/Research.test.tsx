@@ -40,15 +40,15 @@ const baseRun: ResearchRun = {
 };
 
 /** What every agent has that does not look for startups or professors. */
-const plain = { positions: [], fields: [], max_count: 100 };
+const plain = { positions: [], fields: [], max_count: 100, default_campaign_id: null, campaign_counts: {} };
 
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(api, "campaigns").mockResolvedValue([]);
   vi.spyOn(api, "agents").mockResolvedValue([
-    { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true, ...plain },
-    { id: "company_researcher", title: "Company Researcher", description: "Named orgs.", kind: "client", runs_research: true, ...plain },
-    { id: "email_writer", title: "Email Writer", description: "Drafts.", kind: null, runs_research: false, ...plain },
+    { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true, ...plain, default_count: 12 },
+    { id: "company_researcher", title: "Company Researcher", description: "Named orgs.", kind: "client", runs_research: true, ...plain, default_count: null },
+    { id: "email_writer", title: "Email Writer", description: "Drafts.", kind: null, runs_research: false, ...plain, default_count: null },
   ]);
   vi.spyOn(api, "runs").mockResolvedValue([baseRun]);
   vi.spyOn(api, "researchSettings").mockRejectedValue(new Error("not needed"));
@@ -90,9 +90,9 @@ describe("Research page", () => {
     );
     const agent = await screen.findByLabelText("Agent");
     await waitFor(() => expect(agent.querySelectorAll("option")).toHaveLength(2));
-    // One day's target, as the backend uses it when the field stays empty.
+    // What the backend says it uses when the field stays empty.
     const count = screen.getByLabelText("Number of items (optional)");
-    expect(count).toHaveAttribute("placeholder", "15");
+    expect(count).toHaveAttribute("placeholder", "12");
     expect(count).toHaveAttribute("max", "100");
     await user.selectOptions(agent, "company_researcher");
     expect(screen.getByRole("button", { name: "Create research task" })).toBeDisabled();

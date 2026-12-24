@@ -41,6 +41,7 @@ from prospectai.services.direct_import import (
     DirectItemError,
     check_startup,
     is_newer,
+    is_own_site,
     is_same_organization,
 )
 from prospectai.services.draft_tasks import build_draft_task
@@ -972,6 +973,36 @@ def test_names_without_letters_are_not_the_same() -> None:
     found = ResultOrganization(name="***", website=f"{HUB}/startups/1")
     stored = Organization(name="+++", domain="incubator.example.org", website_url=HUB)
     assert not is_same_organization(found, stored)
+
+
+@pytest.mark.parametrize(
+    ("name", "website", "expected"),
+    [
+        # Nothing but a start page: the whole host is theirs.
+        *(("Alpha Works", f"{HUB}{path}", True) for path in (
+            "", "/", "/en", "/en-gb/", "/home", "/Home.html", "/de/home.html", "/index.php",
+            "/de/start", "/welcome", "/startseite.html", "/?lang=de", "/?utm_source=news",
+        )),
+        # One page among others.
+        *(("Alpha Works", f"{HUB}{path}", False) for path in (
+            "/startups/alpha", "/alpha", "/alpha.html", "/de/alpha", "/start/alpha", "/show?id=1",
+            "/?id=1", "/home?id=1", "/../alpha", ":8443/",
+        )),
+        # The name is in the host, so the page may be any.
+        ("Acme Example GmbH", "https://acme.example.com/product", True),
+        ("Acme Example GmbH", "https://www.get-acme.example.com/show?id=1", True),
+        ("Älpha Works", "https://alpha.example.com/en/product", True),
+        ("Acme", "https://acme.example.com:8443/product", True),
+        # These words do not tell whose host it is.
+        ("Alpha Digital Labs", "https://digital-labs.example.org/alpha", False),
+        ("Alpha GmbH", "https://gmbh-founders.example.org/alpha", False),
+        ("Q2 Robotics", "https://q2.example.org/robotics", False),
+        ("Alpha Org", f"{HUB}/alpha", False),
+        ("***", f"{HUB}/startups/1", False),
+    ],
+)  # fmt: skip
+def test_whose_site_a_page_is_on(name: str, website: str, expected: bool) -> None:
+    assert is_own_site(name, website) is expected
 
 
 def test_refused_startup_is_not_listed_twice(onboarded: TestClient, session: Session) -> None:

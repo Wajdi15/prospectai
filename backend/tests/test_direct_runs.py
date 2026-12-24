@@ -132,6 +132,94 @@ def test_a_high_target_in_the_profile_is_lowered_too(
     assert response.json()["detail"] == "This agent finds at most 100 results per run."
 
 
+def agent_list(client: TestClient) -> dict[str, dict[str, Any]]:
+    return {agent["id"]: agent for agent in client.get("/api/research/agents").json()}
+
+
+def add_campaign(client: TestClient, number: int, **values: Any) -> int:
+    """A campaign for startups unless `kind` says otherwise."""
+    status = values.pop("status", "active")
+    body = {"name": f"Search {number}", "kind": "startup", **values}
+    campaign = client.post("/api/campaigns", json=body).json()["id"]
+    assert client.patch(f"/api/campaigns/{campaign}", json={"status": status}).status_code == 200
+    return campaign
+
+
+@pytest.mark.parametrize(
+    ("campaigns", "target", "chosen", "expected"),
+    [
+        ([], 4, None, 4),
+        ([], 0, None, 5),
+        ([], 50, None, 10),
+        ([{"daily_target": 3}, {"daily_target": 8}], 5, 0, 3),
+        ([{"daily_target": 2, "status": "paused"}, {"daily_target": 8}], 5, 1, 8),
+        ([{"daily_target": 2, "status": "paused"}], 5, 0, 2),
+        ([{"daily_target": 2, "status": "archived"}], 6, None, 6),
+        ([{"daily_target": 2, "kind": "mixed"}], 6, None, 6),
+        ([{"daily_target": 2, "kind": "job"}], 6, None, 6),
+        ([{"daily_target": 0}], 6, 0, 6),
+        ([{"daily_target": 50}], 6, 0, 10),
+    ],
+)
+def test_the_form_is_told_what_an_empty_run_gets(
+    onboarded: TestClient,
+    session: Session,
+    campaigns: list[dict[str, Any]],
+    target: int,
+    chosen: int | None,
+    expected: int,
+) -> None:
+    onboarded.put("/api/profile", json={"daily_targets": {"startup": target}})
+    ids = [add_campaign(onboarded, i, **values) for i, values in enumerate(campaigns)]
+    told = agent_list(onboarded)["startup_hunter"]
+    assert told["default_campaign_id"] == (None if chosen is None else ids[chosen])
+    assert told["default_count"] == expected
+    # Looking at the form makes no campaign. The run does, and gets what was said.
+    assert len(session.scalars(sa.select(Campaign)).all()) == len(ids)
+    run = startup_run(onboarded)
+    assert run["requested_count"] == expected
+    if chosen is not None:
+        assert run["campaign_id"] == ids[chosen]
+
+
+def test_the_form_is_told_the_count_of_every_campaign(onboarded: TestClient) -> None:
+    onboarded.put("/api/profile", json={"daily_targets": {"job": 15, "startup": 7}})
+    own = add_campaign(onboarded, 1, daily_target=3)
+    without = add_campaign(onboarded, 2, daily_target=0)
+    mixed = add_campaign(onboarded, 3, daily_target=50, kind="mixed")
+    jobs = add_campaign(onboarded, 4, daily_target=20, kind="job")
+    paused = add_campaign(onboarded, 5, daily_target=4, status="paused")
+    agents = agent_list(onboarded)
+    counts = agents["startup_hunter"]["campaign_counts"]
+    assert counts == {str(own): 3, str(without): 7, str(mixed): 10}
+    assert agents["job_hunter"]["campaign_counts"] == {str(mixed): 50, str(jobs): 20}
+    for campaign, count in counts.items():
+        run = startup_run(onboarded, campaign_id=int(campaign))
+        assert run["requested_count"] == count
+    assert ask(onboarded, position="junior_job", campaign_id=paused).status_code == 422
+
+
+def test_other_agents_have_defaults_too(onboarded: TestClient) -> None:
+    onboarded.put("/api/profile", json={"daily_targets": {"job": 150, "client": 6}})
+    add_campaign(onboarded, 1, kind="client", daily_target=9)
+    agents = agent_list(onboarded)
+    assert agents["job_hunter"]["default_count"] == new_run(onboarded)["requested_count"] == 100
+    assert agents["client_hunter"]["default_count"] == 9
+    # One result for each organization that the user names, whatever the target.
+    assert agents["company_researcher"]["default_count"] is None
+    assert agents["company_researcher"]["campaign_counts"] == {}
+    names = ["Acme Example", "Beta Example"]
+    assert new_run(onboarded, "company_researcher", organizations=names)["requested_count"] == 2
+    assert agents["email_writer"]["default_count"] is None
+    assert agents["email_writer"]["default_campaign_id"] is None
+
+
+def test_agents_are_listed_before_there_is_a_profile(client: TestClient) -> None:
+    agents = agent_list(client)
+    assert agents["startup_hunter"]["default_campaign_id"] is None
+    assert agents["startup_hunter"]["campaign_counts"] == {}
+
+
 # --- the task -------------------------------------------------------------------------------
 
 
@@ -240,7 +328,7 @@ def test_two_startups_with_one_name_take_one_place(
 
 
 def test_agent_list_has_positions(onboarded: TestClient) -> None:
-    agents = {agent["id"]: agent for agent in onboarded.get("/api/research/agents").json()}
+    agents = agent_list(onboarded)
     startup = agents["startup_hunter"]
     assert startup["title"] == "Startup Hunter"
     assert startup["kind"] == "startup" and startup["runs_research"] is True

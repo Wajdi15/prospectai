@@ -49,7 +49,6 @@ from prospectai.services.normalize import domain_of
 from prospectai.services.sources.websites import is_denied_host
 from prospectai.services.suppression import SuppressionIndex
 
-FORMS_ARE_FOR_DIRECT = "Contact forms are used only for startups and professors."
 POLICY_TEXTS = {
     ApplicationPolicy.PAGE_ONLY: "They ask for applications through their page only",
     ApplicationPolicy.NO_UNSOLICITED: "They do not accept unsolicited messages",

@@ -3,7 +3,8 @@
 A startup or a research group has no posting, so a few of its own public pages stand in for
 one: the start page and up to three more about its work.
 
-* A startup's pages may be anywhere on its own site.
+* A startup's pages may be anywhere on its own site. When its website is one page among those
+  of others, as at an incubator, only that page counts.
 * A group shares its host with other groups, so only pages below the group page count, plus
   the professor's official profile. A colleague's page must never end up in the copy.
 * When the pages say too little, the text stored with the prospect is used instead.
@@ -29,6 +30,7 @@ from prospectai.db.enums import ProspectKind, ResumeLanguage, SnapshotMethod
 from prospectai.db.models import Evidence, Opportunity, Organization, PostingSnapshot, Prospect
 from prospectai.schemas.direct import read_request, read_signal
 from prospectai.services.direct import organization_label, own_evidence
+from prospectai.services.direct_import import is_own_site
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.html_extract import Page
 from prospectai.services.http_client import SafeHttpClient
@@ -147,7 +149,7 @@ class _Site:
 
 @dataclass(frozen=True)
 class _GroupArea:
-    """A group page and what lies in its directory on the same host."""
+    """The page of a group, or of a startup on a shared site, and what lies in its directory."""
 
     page: PageAddress
     directory: tuple[str, ...] | None  # None: nothing but the page itself
@@ -314,6 +316,8 @@ def _organization_pages(
         area = _group_area(start, address, organization.parent)
         # The opportunity of a professor is stored with the official profile.
         return _read_pages(collector, start, area, opportunity.url)
+    if not is_own_site(organization.name, start):
+        return _read_pages(collector, start, _GroupArea(address, None))
     return _read_pages(collector, start, _Site(organization.domain or address.host))
 
 

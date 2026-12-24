@@ -47,6 +47,11 @@ class AgentOut(BaseModel):
     positions: list[PositionOut]
     fields: list[str]
     max_count: int
+    # What a run gets when the user chooses no campaign or number: see RunDefaults in
+    # services/research_tasks.py.
+    default_campaign_id: int | None
+    default_count: int | None
+    campaign_counts: dict[int, int]
 
 
 class RunCreate(BaseModel):

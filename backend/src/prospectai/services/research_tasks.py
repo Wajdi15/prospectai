@@ -36,7 +36,12 @@ from prospectai.schemas.research import (
     TaskProfile,
     TaskSearch,
 )
-from prospectai.services.campaigns import CampaignError, campaign_for_run
+from prospectai.services.campaigns import (
+    CampaignError,
+    campaign_for_run,
+    open_campaigns,
+    stored_default,
+)
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.profile_service import ProfileService
 
@@ -101,6 +106,51 @@ def research_agent(agent: ResearchAgent) -> AgentSpec:
 
 def max_count(agent: ResearchAgent) -> int:
     return MAX_DIRECT_COUNT if AGENT_KIND.get(agent) in DIRECT_KINDS else MAX_RESULT_ITEMS
+
+
+def default_count(
+    agent: ResearchAgent, profile: UserProfile, campaign: Campaign | None
+) -> int | None:
+    """How many results a run asks for when the user names no number.
+
+    None: one for each organization that the user names.
+    """
+    if agent == ResearchAgent.COMPANY_RESEARCHER:
+        return None
+    target = (
+        (campaign.daily_target if campaign else 0)
+        or int((profile.daily_targets or {}).get(AGENT_KIND[agent].value, 5))
+        or 5
+    )
+    # A target is per day and may be higher than one run can fulfil.
+    return min(target, max_count(agent))
+
+
+@dataclass(frozen=True)
+class RunDefaults:
+    """What the search form shows before a run is made."""
+
+    campaign_id: int | None = None  # None: the run makes a campaign from the profile
+    count: int | None = None
+    campaign_counts: dict[int, int] = field(default_factory=dict)
+
+
+def run_defaults(
+    session: Session, profile: UserProfile | None, agent: ResearchAgent
+) -> RunDefaults:
+    """What a run gets without a campaign or a number. Looking at it makes no campaign."""
+    kind = AGENT_KIND.get(agent)
+    if profile is None or kind is None:
+        return RunDefaults()
+    campaign = stored_default(session, profile, kind)
+    counts = {
+        c.id: default_count(agent, profile, c) for c in open_campaigns(session, profile, kind)
+    }
+    return RunDefaults(
+        campaign_id=campaign.id if campaign else None,
+        count=default_count(agent, profile, campaign),
+        campaign_counts={id_: count for id_, count in counts.items() if count is not None},
+    )
 
 
 def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) -> None:
@@ -187,16 +237,10 @@ def build_task(
     if request.count is not None and request.count > limit:
         raise TaskError(f"This agent finds at most {limit} results per run.")
     kind = AGENT_KIND[request.agent]
-    default_count = (
-        (campaign.daily_target if campaign else 0)
-        or int((profile.daily_targets or {}).get(kind.value, 5))
-        or 5
-    )
-    count = request.count or (
-        len(request.organizations)
-        if request.agent == ResearchAgent.COMPANY_RESEARCHER
-        # A target is per day and may be higher than one run can fulfil.
-        else min(default_count, limit)
+    count = (
+        request.count
+        or default_count(request.agent, profile, campaign)
+        or len(request.organizations)
     )
     direct = kind in DIRECT_KINDS
     task_id = uuid.uuid4().hex

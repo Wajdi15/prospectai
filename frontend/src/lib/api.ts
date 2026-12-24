@@ -186,6 +186,12 @@ export interface AgentInfo {
   positions: { id: string; label: string }[];
   fields: string[];
   max_count: number;
+  /** Where a run goes when no campaign is chosen. Null: the run makes one from the profile. */
+  default_campaign_id: number | null;
+  /** How many results a run without a number asks for. Null: one per named organization. */
+  default_count: number | null;
+  /** The same for each campaign that can be chosen, by its id. */
+  campaign_counts: Record<number, number>;
 }
 
 export interface ItemReport {

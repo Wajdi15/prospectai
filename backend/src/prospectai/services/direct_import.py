@@ -32,7 +32,12 @@ from prospectai.services.normalize import (
     normalize_name,
     normalize_url,
 )
-from prospectai.services.page_address import is_same_page
+from prospectai.services.page_address import (
+    PAGE_FILE,
+    is_language_directory,
+    is_same_page,
+    page_address,
+)
 from prospectai.services.sources.websites import SHARED_HOSTS, is_denied_host, same_site
 
 MAX_SIGN_AGE_DAYS = 183
@@ -52,6 +57,11 @@ FILLER_WORDS = LEGAL_FORMS | {
     "tech", "technologies", "technology", "group", "gruppe", "hub", "lab", "labs", "startup",
     "studio", "studios",
 }  # fmt: skip
+# Names of a start page, on top of the index files that `page_address` leaves out.
+START_PAGES = frozenset({
+    "home", "homepage", "start", "startpage", "startseite", "index", "default", "welcome",
+    "willkommen", "accueil", "bienvenue",
+})  # fmt: skip
 # "S.A.S.", "e.V." or "A/S": single letters that are one word.
 _ABBREVIATION = re.compile(r"(?<!\w)\w(?:[./] ?\w)+(?!\w)")
 # Policies that stop the user from writing, so they must be proven.
@@ -249,6 +259,26 @@ def is_same_organization(found: ResultOrganization, stored: Organization) -> boo
     own_page = stored.website_url if domain_of(stored.website_url or "") == stored.domain else None
     is_same = is_same_page(found.website or "", own_page or f"https://{stored.domain}/")
     return is_same or is_same_name(found.name, stored.name)
+
+
+def is_own_site(name: str, website: str) -> bool:
+    """Whether the whole host of this website belongs to the startup.
+
+    The page of a startup at an incubator shares its host with others, whose people and addresses
+    must never be stored for this startup. So the host is only theirs when the website is its
+    start page, or when the host has a word of their name. An address that cannot be taken apart
+    counts as one page among others.
+    """
+    page = page_address(website)
+    if page is not None and not page.query:
+        names = (PAGE_FILE.sub("", segment).lower() for segment in page.segments)
+        path = [name for name in names if name not in START_PAGES]
+        if not path or (len(path) == 1 and is_language_directory(path[0])):
+            return True
+    # Without the ending: ".org" says nothing about "Alpha Org".
+    host = (domain_of(website) or "").rpartition(".")[0]
+    telling = set(_words_of(name)) - FILLER_WORDS
+    return any(len(word) > 2 and word in host for word in telling)
 
 
 # --- startups -------------------------------------------------------------------------------

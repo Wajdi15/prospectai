@@ -36,10 +36,14 @@ class EvidenceQuery:
     include_demo: bool = True
 
 
-def _prospect_for(session: Session, column: sa.ColumnElement[int | None], value: int) -> int | None:
-    return session.scalar(
-        sa.select(Prospect.id).where(column == value).order_by(Prospect.id).limit(1)
-    )
+def _prospect_for(
+    session: Session,
+    column: sa.ColumnElement[int | None],
+    value: int,
+    *conditions: sa.ColumnElement[bool],
+) -> int | None:
+    found = sa.select(Prospect.id).where(column == value, *conditions)
+    return session.scalar(found.order_by(Prospect.id).limit(1))
 
 
 def _supports(session: Session, evidence: Evidence) -> SupportedRecord:
@@ -49,10 +53,13 @@ def _supports(session: Session, evidence: Evidence) -> SupportedRecord:
             org_id = channel.organization_id or (
                 channel.contact.organization_id if channel.contact else None
             )
+            # Only a prospect that shows the channel: see services/direct.py uses_channel.
+            is_form = channel.channel_type == ChannelType.CONTACT_FORM
+            shows = [Prospect.kind.in_(DIRECT_KINDS)] if is_form else []
             return SupportedRecord(
                 kind="channel",
                 label=f"{channel.channel_type.value.replace('_', ' ')}: {channel.value}",
-                prospect_id=_prospect_for(session, Prospect.organization_id, org_id)
+                prospect_id=_prospect_for(session, Prospect.organization_id, org_id, *shows)
                 if org_id
                 else None,
             )

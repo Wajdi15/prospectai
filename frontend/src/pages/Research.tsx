@@ -35,30 +35,16 @@ function folderMessage(outcomes: FolderImport[]): string {
     .join(" · ");
 }
 
-/**
- * The campaign a run goes to when none is chosen, as `default_campaign` in
- * services/campaigns.py picks it. Undefined: the backend makes one from the profile.
- */
-function defaultCampaign(campaigns: Campaign[], agent: AgentInfo | undefined): Campaign | undefined {
-  const own = campaigns.filter((c) => c.kind === agent?.kind).sort((a, b) => a.id - b.id);
-  return own.find((c) => c.status === "active") ?? own.find((c) => c.status === "paused");
-}
-
-/** How many results an empty field asks for, as `build_task` in services/research_tasks.py. */
-function defaultCount(agent: AgentInfo, campaign: Campaign | undefined, profile: Profile): number {
-  const target = campaign?.daily_target || (agent.kind && profile.daily_targets[agent.kind]) || 5;
-  return Math.min(target, agent.max_count);
-}
-
 /** What a full round costs, next to the limit the user has set for a day. */
-function runsNote(kind: string, count: number, mode: ClaudeMode, limit: number | null): string {
+function runsNote(kind: string, count: number, limit: number | null): string {
   const note =
     `A full round needs about ${1 + 2 * count} Claude runs: 1 search, then 1 email and ` +
     `1 résumé per ${labelOf(KIND_LABELS, kind).toLowerCase()}.`;
   if (limit === null) return note;
-  const others =
-    " It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat.";
-  return `${note} Your daily limit is ${limit}.${mode === "claude_code" ? "" : others}`;
+  return (
+    `${note} Your daily limit is ${limit}. ` +
+    "It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat."
+  );
 }
 
 export function ResearchPage({ profile }: { profile: Profile }) {
@@ -104,17 +90,15 @@ export function ResearchPage({ profile }: { profile: Profile }) {
     (c) => c.status === "active" && (c.kind === "mixed" || c.kind === selected?.kind),
   );
   const campaign = usable.find((c) => c.id === campaignId);
-  const goesTo = campaign ?? defaultCampaign(campaigns, selected);
+  const goesTo = campaign ?? campaigns.find((c) => c.id === selected?.default_campaign_id);
   const needsPosition = Boolean(selected?.positions.length);
   const needsRole = agent === "startup_hunter" && profile.target_roles.length === 0;
   const maxCount = selected?.max_count ?? 100;
   // What the backend uses when the field stays empty. 0: not known yet.
-  const emptyCount = needsOrganizations
-    ? organizations.length
-    : selected
-      ? defaultCount(selected, goesTo, profile)
-      : 0;
+  const defaultCount = campaign ? selected?.campaign_counts[campaign.id] : selected?.default_count;
+  const emptyCount = needsOrganizations ? organizations.length : (defaultCount ?? 0);
   const wanted = Number(count);
+  const roundSize = wanted || emptyCount;
   const countIsValid =
     count === "" || (Number.isInteger(wanted) && wanted >= 1 && wanted <= maxCount);
 
@@ -278,9 +262,9 @@ export function ResearchPage({ profile }: { profile: Profile }) {
             {goesTo && goesTo.keywords.length > 0 && keywords.length === 0 &&
               ` Keywords: ${goesTo.keywords.join(", ")} (from the campaign).`}
           </p>
-          {selected?.kind && isDirect(selected.kind) && countIsValid && (
+          {selected?.kind && isDirect(selected.kind) && countIsValid && roundSize > 0 && (
             <p className="text-sm text-muted-foreground">
-              {runsNote(selected.kind, wanted || emptyCount, mode, dailyLimit)}
+              {runsNote(selected.kind, roundSize, dailyLimit)}
             </p>
           )}
           {needsRole && (
