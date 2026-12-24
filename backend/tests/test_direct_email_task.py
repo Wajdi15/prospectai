@@ -59,7 +59,7 @@ from tests.direct_data import (
     record_sent,
     share_channel,
 )
-from tests.research_data import make_item
+from tests.research_data import approve_draft, make_item
 from tests.test_claude_drafts import paste, result
 from tests.test_claude_runner import FakeProcess, cli_output, make_runner
 from tests.test_direct_limits import (
@@ -231,7 +231,7 @@ def test_run_for_a_contact_form(onboarded: TestClient, session: Session) -> None
     assert imported.status_code == 200, imported.text
     draft = onboarded.get(f"/api/drafts/{imported.json()['run']['draft_id']}").json()
     assert draft["recipient"] == FORM and draft["resume_choices"] == []
-    assert onboarded.post(f"/api/drafts/{draft['id']}/approve").status_code == 200
+    assert approve_draft(onboarded, draft["id"]).status_code == 200
     exported = onboarded.post(f"/api/drafts/{draft['id']}/export").json()
     assert exported["is_email"] is False
 
@@ -1141,8 +1141,8 @@ def test_imported_text_with_a_risky_sentence_has_a_warning(
     draft_id = imported.json()["run"]["draft_id"]
     draft = onboarded.get(f"/api/drafts/{draft_id}").json()
     assert draft["warnings"] == [was_read(sentence)]
-    assert onboarded.post(f"/api/drafts/{draft_id}/approve").status_code == 409
-    confirmed = onboarded.post(f"/api/drafts/{draft_id}/approve", json={"confirm_warnings": True})
+    assert approve_draft(onboarded, draft_id).status_code == 409
+    confirmed = approve_draft(onboarded, draft_id, confirm_warnings=True)
     assert confirmed.status_code == 200
 
 

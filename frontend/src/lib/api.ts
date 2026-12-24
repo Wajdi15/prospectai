@@ -1118,13 +1118,18 @@ export const api = {
       "/api/drafts/claude",
       json("POST", { prospect_id: prospectId, channel_id: channelId, mode }),
     ),
-  /** Without `resume_id` the résumé stays as it is; null means no résumé. */
-  updateDraft: (id: number, data: { subject?: string; body?: string; resume_id?: number | null }) =>
-    request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
-  approveDraft: (id: number, confirmWarnings = false) =>
+  /**
+   * `updated_at` is the version that the user saw: saving and approving are refused (409) when the
+   * draft was changed since. Without `resume_id` the résumé stays as it is; null means no résumé.
+   */
+  updateDraft: (
+    id: number,
+    data: { updated_at: string; subject?: string; body?: string; resume_id?: number | null },
+  ) => request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
+  approveDraft: (id: number, updatedAt: string, confirmWarnings = false) =>
     request<Draft>(
       `/api/drafts/${id}/approve`,
-      confirmWarnings ? json("POST", { confirm_warnings: true }) : { method: "POST" },
+      json("POST", { updated_at: updatedAt, ...(confirmWarnings && { confirm_warnings: true }) }),
     ),
   exportDraft: (id: number) => request<DraftExport>(`/api/drafts/${id}/export`, { method: "POST" }),
   downloadEml: (id: number) => download(`/api/drafts/${id}/export.eml`, "POST"),

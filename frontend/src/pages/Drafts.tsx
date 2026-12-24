@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { PdfToAdd, ResumeSelect } from "@/components/DraftResume";
 import { DraftWarnings } from "@/components/DraftWarnings";
+import {
+  UnsavedDraft,
+  unsavedChanges,
+  type DraftFields,
+  type UnsavedChanges,
+} from "@/components/UnsavedDraft";
 import {
   DRAFT_STATUS_TEXT,
   REQUIREMENT_TEXT,
@@ -175,6 +181,12 @@ export function DraftPage() {
   return <DraftEditor key={id} id={id} />;
 }
 
+function isEdited(typed: DraftFields, draft: Draft): boolean {
+  return (
+    typed.subject !== draft.subject || typed.body !== draft.body || typed.resume_id !== draft.resume_id
+  );
+}
+
 function DraftEditor({ id }: { id: number }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [subject, setSubject] = useState("");
@@ -185,12 +197,21 @@ function DraftEditor({ id }: { id: number }) {
   const [sentDay, setSentDay] = useState(todayInput());
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [unsaved, setUnsaved] = useState<UnsavedChanges | null>(null);
+  // For answers that arrive later: what the page shows by then, and how often an action began or ended.
+  const typed: DraftFields = { subject, body, resume_id: resumeId };
+  const latest = useRef({ draft, typed });
+  const actions = useRef(0);
+  useEffect(() => {
+    latest.current = { draft, typed };
+  });
 
-  const show = useCallback((data: Draft) => {
+  /** Shows a version of the draft. What was typed after `sent` left the page stays. */
+  const show = useCallback((data: Draft, sent?: DraftFields) => {
     setDraft(data);
-    setSubject(data.subject);
-    setBody(data.body);
-    setResumeId(data.resume_id);
+    setSubject((now) => (sent && now !== sent.subject ? now : data.subject));
+    setBody((now) => (sent && now !== sent.body ? now : data.body));
+    setResumeId((now) => (sent && now !== sent.resume_id ? now : data.resume_id));
     setConfirmed(false);
   }, []);
 
@@ -201,7 +222,45 @@ function DraftEditor({ id }: { id: number }) {
       .catch((e: Error) => setMessage({ kind: "error", text: e.message }));
   }, [id, show]);
 
+  // The résumé is built on another page, and the draft may be open in a second tab.
+  useEffect(() => {
+    const reload = async () => {
+      const before = actions.current;
+      const fresh = await api.draft(id).catch(() => null);
+      const { draft: shown, typed: fields } = latest.current;
+      // An action that began or ended meanwhile brings its own version.
+      if (!fresh || !shown || actions.current !== before) return;
+      if (fresh.updated_at === shown.updated_at) {
+        setDraft(fresh);
+      } else if (isEdited(fields, shown)) {
+        // The typed text belongs to the version that was shown. Saving it tells what happened.
+        setDraft({ ...shown, resume_choices: fresh.resume_choices, pdf_to_add: fresh.pdf_to_add });
+      } else {
+        show(fresh);
+        setExported(null);
+        setMessage({
+          kind: "info",
+          text: "This draft was changed somewhere else. This is the current version.",
+        });
+      }
+    };
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [id, show]);
+
+  /** An action can be refused because the draft was changed in another tab. */
+  const showChanges = async () => {
+    const current = await api.draft(id).catch(() => null);
+    const { draft: shown, typed: fields } = latest.current;
+    if (!current || !shown || current.updated_at === shown.updated_at) return;
+    const lost = unsavedChanges(fields, shown, current);
+    if (lost) setUnsaved(lost);
+    show(current);
+    setExported(null);
+  };
+
   const run = async <T,>(action: () => Promise<T>, done?: (result: T) => string | null) => {
+    actions.current += 1;
     setBusy(true);
     setMessage(null);
     try {
@@ -211,8 +270,10 @@ function DraftEditor({ id }: { id: number }) {
       return result;
     } catch (e) {
       setMessage({ kind: "error", text: (e as Error).message });
+      await showChanges();
       return undefined;
     } finally {
+      actions.current += 1;
       setBusy(false);
     }
   };
@@ -224,7 +285,7 @@ function DraftEditor({ id }: { id: number }) {
   const sent = draft.sent_at !== null;
   const editable = !sent && draft.status !== "discarded";
   const otherResume = resumeId !== draft.resume_id;
-  const changed = subject !== draft.subject || body !== draft.body || otherResume;
+  const changed = isEdited(typed, draft);
   // The approval was for the résumé too. When that cannot go out any more, a new one is needed.
   const approved =
     (draft.status === "approved" || draft.status === "exported") && !draft.resume_problem;
@@ -236,13 +297,15 @@ function DraftEditor({ id }: { id: number }) {
     run(
       () =>
         api.updateDraft(draft.id, {
+          updated_at: draft.updated_at,
           subject,
           body,
           ...(otherResume && { resume_id: resumeId }),
         }),
       (updated) => {
-        show(updated);
+        show(updated, typed);
         setExported(null);
+        setUnsaved(null);
         return "Saved. Review it again before you send it.";
       },
     );
@@ -252,7 +315,7 @@ function DraftEditor({ id }: { id: number }) {
       async () => {
         const result = await api.exportDraft(draft.id);
         setExported(result);
-        show(await api.draft(draft.id));
+        show(await api.draft(draft.id), draft);
         return result;
       },
       () => null,
@@ -285,6 +348,21 @@ function DraftEditor({ id }: { id: number }) {
         </div>
       </div>
       {message && <Alert variant={message.kind}>{message.text}</Alert>}
+      {unsaved && (
+        <UnsavedDraft
+          unsaved={unsaved}
+          onUse={
+            editable
+              ? (text) => {
+                  setSubject(text.subject);
+                  setBody(text.body);
+                  setConfirmed(false);
+                  setUnsaved(null);
+                }
+              : undefined
+          }
+        />
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
         <Card>
@@ -398,7 +476,10 @@ function DraftEditor({ id }: { id: number }) {
                     size="sm"
                     disabled={busy || changed || approved || unconfirmed}
                     onClick={() =>
-                      run(() => api.approveDraft(draft.id, confirmed), (d) => (show(d), "Approved."))
+                      run(
+                        () => api.approveDraft(draft.id, draft.updated_at, confirmed),
+                        (d) => (show(d, draft), "Approved."),
+                      )
                     }
                   >
                     {approved ? "Approved" : "I checked it: approve"}
@@ -447,7 +528,7 @@ function DraftEditor({ id }: { id: number }) {
                         run(
                           async () => {
                             const name = await api.downloadEml(draft.id);
-                            show(await api.draft(draft.id));
+                            show(await api.draft(draft.id), draft);
                             return name;
                           },
                           (name) => `Saved ${name}. Open it with your mail program, check it and send it.`,

@@ -21,7 +21,7 @@ from prospectai.schemas.direct import read_signal
 from prospectai.services.contact_store import record_channel
 from prospectai.services.direct import own_evidence
 from tests.direct_data import record_sent
-from tests.research_data import new_run
+from tests.research_data import approve_draft, new_run
 from tests.test_direct_email_task import shown
 from tests.test_direct_limits import (
     LISTED,
@@ -606,7 +606,7 @@ def test_listed_after_the_draft(onboarded: TestClient, session: Session) -> None
     (report,) = import_into(onboarded, run, research_item(channels=[own(SAM, SITE)]))
     draft = write_to(onboarded, session.get(Prospect, report["prospect_id"]), SAM).json()
     do_not_contact(onboarded, session, "Sam Sample")
-    approved = onboarded.post(f"/api/drafts/{draft['id']}/approve", json={"confirm_warnings": True})
+    approved = approve_draft(onboarded, draft["id"], confirm_warnings=True)
     assert approved.status_code == 409 and LISTED in approved.json()["detail"]
 
 
@@ -846,7 +846,7 @@ def test_address_that_was_written_to_for_another_group(
     """The letter was about Sam's group, but it went to Robin."""
     sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=helper())
     draft = write_to(onboarded, robins, ROBIN).json()
-    assert onboarded.post(f"/api/drafts/{draft['id']}/approve").status_code == 200
+    assert approve_draft(onboarded, draft["id"]).status_code == 200
     send(onboarded, sams, ROBIN)
     found = eligibility(onboarded, robins.id)
     assert statuses(onboarded, robins) == {ROBIN: CLOSED, OFFICE: OPEN}

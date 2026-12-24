@@ -28,6 +28,7 @@ from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.writer import back_to_draft
 from tests.conftest import make_pdf
 from tests.direct_data import add_prospect, make_professor, make_startup
+from tests.research_data import approve_draft, edit_draft
 from tests.test_claude_drafts import paste, result
 
 PDF = make_pdf("Alex Example")
@@ -92,7 +93,7 @@ def new_draft(
 
 def approve(client: TestClient, draft: dict[str, Any]) -> str:
     url = f"/api/drafts/{draft['id']}"
-    response = client.post(f"{url}/approve")
+    response = approve_draft(client, url)
     assert response.status_code == 200, response.text
     return url
 
@@ -236,8 +237,7 @@ def test_missing_and_large_pdf_stop_the_export(
 
     pdf.unlink()
     reason = "The PDF of résumé version 3 is missing. Build it again, or choose another or none."
-    for step in ("export.eml", "approve"):
-        missing = client.post(f"{url}/{step}")
+    for missing in (client.post(f"{url}/export.eml"), approve_draft(client, url)):
         assert (missing.status_code, missing.json()["detail"]) == (409, reason)
     assert client.get(url).json()["resume_problem"] == reason
 
@@ -272,8 +272,8 @@ def test_damaged_or_outdated_pdf_stops_the_export(
         "The PDF of résumé version 2 is damaged or out of date. "
         "Build it again, or choose another or none."
     )
-    for path in ("export", "export.eml", "approve"):
-        response = client.post(f"{url}/{path}")
+    exports = [client.post(f"{url}/{path}") for path in ("export", "export.eml")]
+    for response in (*exports, approve_draft(client, url)):
         assert response.status_code == 409
         assert response.json()["detail"] == reason
     assert status_of(client, url) == "approved"
@@ -287,14 +287,14 @@ def test_changing_the_resume_needs_a_new_review(
     new = add_resume(session, app_paths, startup, version=2)
     url = approve(client, new_draft(client, startup))
 
-    changed = client.patch(url, json={"resume_id": old.id}).json()
+    changed = edit_draft(client, url, resume_id=old.id).json()
     assert (changed["resume_id"], changed["status"]) == (old.id, "draft")
     assert changed["approved_at"] is None
 
     # Left out: unchanged. Null: no résumé, so no line and no file.
-    assert client.patch(url, json={"subject": "Hello"}).json()["resume_id"] == old.id
+    assert edit_draft(client, url, subject="Hello").json()["resume_id"] == old.id
     approve(client, changed)
-    removed = client.patch(url, json={"resume_id": None}).json()
+    removed = edit_draft(client, url, resume_id=None).json()
     assert (removed["resume_id"], removed["status"]) == (None, "draft")
     assert "Attachment" not in removed["closing"]
     assert [choice["id"] for choice in removed["resume_choices"]] == [new.id, old.id]
@@ -310,7 +310,7 @@ def test_text_can_be_saved_while_the_attached_resume_is_being_changed(
     back_to_draft(resume)
     session.commit()
 
-    response = client.patch(url, json={"subject": "Hello", "resume_id": resume.id})
+    response = edit_draft(client, url, subject="Hello", resume_id=resume.id)
 
     assert response.status_code == 200, response.text
     assert response.json()["resume_id"] == resume.id
@@ -326,7 +326,7 @@ def test_resume_of_another_prospect_is_refused(
     url = approve(client, draft)
 
     for resume_id in (other.id, unbuilt.id, 999_999):
-        response = client.patch(url, json={"subject": "Changed", "resume_id": resume_id})
+        response = edit_draft(client, url, subject="Changed", resume_id=resume_id)
         assert response.status_code == 409
         assert response.json()["detail"] == NOT_A_CHOICE
 
@@ -343,7 +343,7 @@ def test_application_page_drafts_carry_no_file(
 
     assert (draft["resume_id"], draft["resume_choices"]) == (None, [])
     assert "Attachment" not in draft["closing"]
-    response = client.patch(f"/api/drafts/{draft['id']}", json={"resume_id": resume.id})
+    response = edit_draft(client, draft["id"], resume_id=resume.id)
     assert response.status_code == 409
     assert response.json()["detail"] == ONLY_EMAILS
 
@@ -406,7 +406,7 @@ def test_job_drafts_never_get_an_attachment(
     assert (draft["resume_id"], draft["resume_choices"]) == (None, [])
     assert "Attachment" not in draft["closing"]
     url = f"/api/drafts/{draft['id']}"
-    response = client.patch(url, json={"resume_id": resume.id})
+    response = edit_draft(client, url, resume_id=resume.id)
     assert response.status_code == 409
     assert response.json()["detail"] == ONLY_EMAILS
     approve(client, draft)

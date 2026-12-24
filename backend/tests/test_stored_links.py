@@ -31,7 +31,7 @@ from prospectai.services.normalize import (
 )
 from tests.conftest import FakeWeb
 from tests.direct_data import make_professor, make_startup
-from tests.research_data import make_item
+from tests.research_data import approve_draft, make_item
 from tests.source_data import enable
 from tests.test_direct_limits import start_run
 from tests.test_outreach import ALLOWED, eligibility, import_items
@@ -95,7 +95,7 @@ def write(client: TestClient, prospect: Prospect, channel: dict[str, Any]) -> st
     created = client.post("/api/drafts", json=body)
     assert created.status_code == 201, created.text
     url = f"/api/drafts/{created.json()['id']}"
-    approved = client.post(f"{url}/approve", json={"confirm_warnings": True})
+    approved = approve_draft(client, url, confirm_warnings=True)
     assert approved.status_code == 200, approved.text
     exported = client.post(f"{url}/export")
     assert exported.status_code == 200, exported.text

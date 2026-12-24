@@ -166,7 +166,9 @@ def update_draft(
     try:
         draft = service.get_draft(session, draft_id)
         resume_id = body.resume_id if "resume_id" in body.model_fields_set else service.UNSET
-        draft = service.update_draft(session, paths, draft, body.subject, body.body, resume_id)
+        draft = service.update_draft(
+            session, paths, draft, body.updated_at, body.subject, body.body, resume_id
+        )
         return _out(session, draft, paths)
     except service.DraftError as exc:
         session.rollback()
@@ -175,13 +177,14 @@ def update_draft(
 
 @router.post("/{draft_id}/approve", response_model=DraftOut)
 def approve_draft(
-    draft_id: int, session: SessionDep, paths: PathsDep, body: DraftApprove | None = None
+    draft_id: int, body: DraftApprove, session: SessionDep, paths: PathsDep
 ) -> DraftOut:
-    confirmed = body is not None and body.confirm_warnings
     try:
         draft = service.get_draft(session, draft_id)
         outreach = load_preferences(paths).outreach
-        draft = service.approve_draft(session, paths, outreach, draft, confirmed)
+        draft = service.approve_draft(
+            session, paths, outreach, draft, body.updated_at, body.confirm_warnings
+        )
         return _out(session, draft, paths)
     except service.DraftError as exc:
         session.rollback()

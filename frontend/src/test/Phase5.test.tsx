@@ -193,7 +193,11 @@ describe("Draft page", () => {
     await user.type(body, "Hello again");
     expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(update).toHaveBeenCalledWith(5, { subject: draft.subject, body: "Hello again" });
+    expect(update).toHaveBeenCalledWith(5, {
+      updated_at: draft.updated_at,
+      subject: draft.subject,
+      body: "Hello again",
+    });
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeEnabled(),
     );

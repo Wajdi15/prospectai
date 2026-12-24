@@ -31,6 +31,7 @@ from tests.direct_data import (
     make_startup,
     share_channel,
 )
+from tests.research_data import approve_draft, edit_draft
 from tests.test_claude_drafts import paste, result
 from tests.test_direct_limits import (
     CTO,
@@ -829,13 +830,13 @@ def test_long_text_stays_fast(unit: str) -> None:
 
 
 def edit(client: TestClient, draft_id: int, **changes: Any) -> dict[str, Any]:
-    response = client.patch(f"/api/drafts/{draft_id}", json=changes)
+    response = edit_draft(client, draft_id, **changes)
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def approve(client: TestClient, draft_id: int, body: Any = None) -> tuple[int, str]:
-    response = client.post(f"/api/drafts/{draft_id}/approve", json=body)
+def approve(client: TestClient, draft_id: int, **body: Any) -> tuple[int, str]:
+    response = approve_draft(client, draft_id, **body)
     return response.status_code, response.json().get("detail") or response.json()["status"]
 
 
@@ -844,12 +845,12 @@ def test_negated_sentence_only_warns(onboarded: TestClient, session: Session) ->
     sentence = "I know that this is not an advertised position."
     draft = edit(onboarded, draft_id, body=f"Hello,\n\n{sentence}")
     assert draft["warnings"] == [advertised(sentence)]
-    for body in (None, {}, {"confirm_warnings": False}):
-        assert approve(onboarded, draft_id, body) == (409, CONFIRM)
+    assert approve(onboarded, draft_id) == (409, CONFIRM)
+    assert approve(onboarded, draft_id, confirm_warnings=False) == (409, CONFIRM)
     session.expire_all()
     assert session.get(Draft, draft_id).status.value == "draft"
-    assert onboarded.post(f"/api/drafts/{draft_id}/approve", json={"sure": True}).status_code == 422
-    assert approve(onboarded, draft_id, {"confirm_warnings": True}) == (200, "approved")
+    assert approve_draft(onboarded, draft_id, sure=True).status_code == 422
+    assert approve(onboarded, draft_id, confirm_warnings=True) == (200, "approved")
     assert onboarded.post(f"/api/drafts/{draft_id}/export").status_code == 200
 
 
@@ -857,7 +858,7 @@ def test_editing_recomputes_warnings(onboarded: TestClient, session: Session) ->
     draft_id = write_to(onboarded, make_startup(session), CTO).json()["id"]
     risky = "I read your blog."
     assert edit(onboarded, draft_id, body=risky)["warnings"] == [was_read(risky)]
-    assert approve(onboarded, draft_id, {"confirm_warnings": True})[0] == 200
+    assert approve(onboarded, draft_id, confirm_warnings=True)[0] == 200
     # The confirmation was for the earlier text, whatever was changed since.
     draft = edit(onboarded, draft_id, subject="Your vacancy")
     assert draft["warnings"] == [advertised("Your vacancy"), was_read(risky)]

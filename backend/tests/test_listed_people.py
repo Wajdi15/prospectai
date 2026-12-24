@@ -17,7 +17,7 @@ from prospectai.db.models import Contact, ContactChannel, Prospect
 from prospectai.paths import AppPaths
 from prospectai.services.identity import can_be_address_of
 from tests.direct_data import add_channel, make_professor, make_startup, share_channel
-from tests.research_data import make_item
+from tests.research_data import approve_draft, edit_draft, make_item
 from tests.source_data import enable
 from tests.test_direct_email_task import shown
 from tests.test_direct_limits import (
@@ -95,7 +95,7 @@ def email_file(client: TestClient, prospect: Prospect, value: str) -> Any:
         assert LISTED in created.json()["detail"]
         return None
     url = f"/api/drafts/{created.json()['id']}"
-    assert client.post(f"{url}/approve", json={"confirm_warnings": True}).status_code == 200
+    assert approve_draft(client, url, confirm_warnings=True).status_code == 200
     exported = client.post(f"{url}/export.eml")
     assert exported.status_code == 200, exported.text
     assert client.post(f"{url}/discard").status_code == 200
@@ -235,9 +235,9 @@ def test_listed_person_is_not_named(onboarded: TestClient, session: Session, kin
     draft = write_to(onboarded, prospect, JOBS).json()
     url = f"/api/drafts/{draft['id']}"
     body = "Hello,\n\nI read that Dr. Sam Sample leads your platform team.\n\nKind regards,"
-    assert onboarded.patch(url, json={"body": body}).status_code == 200
+    assert edit_draft(onboarded, url, body=body).status_code == 200
     do_not_contact(onboarded, session, "Dr. Sam Sample")
-    refused = onboarded.post(f"{url}/approve", json={"confirm_warnings": True})
+    refused = approve_draft(onboarded, url, confirm_warnings=True)
     assert refused.status_code == 409, refused.text
     assert "who is on your do-not-contact list" in refused.json()["detail"]
 

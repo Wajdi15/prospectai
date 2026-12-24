@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
@@ -35,7 +36,7 @@ from tests.direct_data import (
     record_sent,
     share_channel,
 )
-from tests.research_data import make_item
+from tests.research_data import approve_draft, make_item
 from tests.test_claude_drafts import paste, result
 from tests.test_outreach import ALLOWED, by_value, eligibility, import_items
 
@@ -70,12 +71,18 @@ def write_to(client: TestClient, prospect: Prospect, value: str, *, claude: bool
     return client.post("/api/drafts", json=body)
 
 
+def export(client: TestClient, draft_id: int) -> Response:
+    return client.post(f"/api/drafts/{draft_id}/export")
+
+
 def send(client: TestClient, prospect: Prospect, value: str) -> int:
     """Write, approve, export and mark as sent, as the user does."""
     created = write_to(client, prospect, value)
     assert created.status_code == 201, created.text
     draft_id = created.json()["id"]
-    for step in ("approve", "export", "sent"):
+    approved = approve_draft(client, draft_id)
+    assert approved.status_code == 200, approved.text
+    for step in ("export", "sent"):
         response = client.post(
             f"/api/drafts/{draft_id}/{step}", json={} if step == "sent" else None
         )
@@ -479,9 +486,9 @@ def test_advertised_job_stays_possible(onboarded: TestClient, session: Session) 
     # Not blocked by an open direct message, and not blocking one either.
     direct_id = write_to(onboarded, prospect, CTO).json()["id"]
     draft_id = write_to(onboarded, job, INFO).json()["id"]
-    for step in ("approve", "export"):
-        assert onboarded.post(f"/api/drafts/{draft_id}/{step}").status_code == 200
-        assert onboarded.post(f"/api/drafts/{direct_id}/{step}").status_code == 200
+    for finish in (approve_draft, export):
+        assert finish(onboarded, draft_id).status_code == 200
+        assert finish(onboarded, direct_id).status_code == 200
     assert onboarded.post(f"/api/drafts/{direct_id}/sent", json={}).status_code == 200
     assert set(statuses(onboarded, job).values()) == {"eligible"}
     assert write_to(onboarded, job, JOBS).status_code == 201
@@ -574,8 +581,8 @@ def test_one_open_message_per_startup(onboarded: TestClient, session: Session) -
             refused = write_to(onboarded, other, INFO, claude=claude)
             assert refused.status_code == 409 and refused.json()["detail"] == what
     # Approving or exporting does not free the place; discarding does.
-    for step in ("approve", "export"):
-        assert onboarded.post(f"/api/drafts/{draft_id}/{step}").status_code == 200
+    for finish in (approve_draft, export):
+        assert finish(onboarded, draft_id).status_code == 200
         assert write_to(onboarded, prospect, INFO).status_code == 409
     assert onboarded.post(f"/api/drafts/{draft_id}/discard").status_code == 200
 
@@ -670,12 +677,14 @@ def test_message_sent_in_the_meantime_stops_the_draft(
     prospect = make_startup(session)
     draft_id = write_to(onboarded, prospect, CTO).json()["id"]
     if step != "approve":
-        assert onboarded.post(f"/api/drafts/{draft_id}/approve").status_code == 200
+        assert approve_draft(onboarded, draft_id).status_code == 200
+    seen = onboarded.get(f"/api/drafts/{draft_id}").json()["updated_at"]
     job = add_prospect(
         session, prospect.organization, ProspectKind.JOB, "Engineer", "https://example.org/job"
     )
     record_sent(session, job)
-    refused = onboarded.post(f"/api/drafts/{draft_id}/{step}")
+    body = {"updated_at": seen} if step == "approve" else None
+    refused = onboarded.post(f"/api/drafts/{draft_id}/{step}", json=body)
     assert refused.status_code == 409
     assert "You wrote to Acme Example on" in refused.json()["detail"]
     session.expire_all()
@@ -689,10 +698,10 @@ def test_two_open_drafts_cannot_both_be_finished(onboarded: TestClient, session:
     second = Draft(prospect_id=prospect.id, subject="Hello", body="Hello.")
     session.add(second)
     session.commit()
-    refused = onboarded.post(f"/api/drafts/{first}/approve")
+    refused = approve_draft(onboarded, first)
     assert refused.status_code == 409 and f"(draft {second.id})" in refused.json()["detail"]
     assert onboarded.post(f"/api/drafts/{second.id}/discard").status_code == 200
-    assert onboarded.post(f"/api/drafts/{first}/approve").status_code == 200
+    assert approve_draft(onboarded, first).status_code == 200
 
 
 def test_result_of_the_waiting_run_is_stored(onboarded: TestClient, session: Session) -> None:

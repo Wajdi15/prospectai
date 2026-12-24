@@ -110,10 +110,13 @@ def test_startup_from_search_to_email_file(
     assert draft["resume_id"] == started["id"]
     url = f"/api/drafts/{draft['id']}"
     longer = draft["body"].replace("\n\nKind regards", " I read your blog.\n\nKind regards")
-    edited = onboarded.patch(url, json={"subject": draft["subject"], "body": longer}).json()
+    # As the page does it: every answer names the version that comes next.
+    changes = {"subject": draft["subject"], "body": longer, "updated_at": draft["updated_at"]}
+    edited = onboarded.patch(url, json=changes).json()
     assert len(edited["warnings"]) == 1
-    post(onboarded, f"{url}/approve", status=409)
-    approved = post(onboarded, f"{url}/approve", {"confirm_warnings": True}).json()
+    seen = {"updated_at": edited["updated_at"]}
+    post(onboarded, f"{url}/approve", seen, status=409)
+    approved = post(onboarded, f"{url}/approve", {**seen, "confirm_warnings": True}).json()
     assert approved["status"] == "approved"
 
     # 6. The email file.

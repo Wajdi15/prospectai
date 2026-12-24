@@ -29,6 +29,7 @@ from prospectai.db.models import (
 from prospectai.paths import AppPaths
 from prospectai.services.normalize import domain_of
 from tests.conftest import FakeWeb
+from tests.research_data import approve_draft
 from tests.test_outreach import eligibility
 
 RESERVED = ("example.com", "example.org", "example.net")
@@ -314,7 +315,7 @@ def test_nothing_is_fetched_for_a_demo_startup_or_professor(
         assert draft.status_code == 201, draft.text
         assert draft.json()["warnings"] == [] and draft.json()["is_demo"]
         url = f"/api/drafts/{draft.json()['id']}"
-        assert onboarded.post(f"{url}/approve").status_code == 200
+        assert approve_draft(onboarded, url).status_code == 200
         exported = onboarded.post(f"{url}/export.eml")
         assert exported.status_code == 200
         message = email.message_from_bytes(exported.content, policy=policy.default)

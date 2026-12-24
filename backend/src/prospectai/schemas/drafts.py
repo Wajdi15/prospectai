@@ -235,6 +235,8 @@ class DraftRunCreate(DraftCreate):
 class DraftUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The version that the user edited, as the answer before gave it.
+    updated_at: AwareDatetime
     subject: Annotated[str, StringConstraints(max_length=300)] | None = None
     body: Annotated[str, StringConstraints(max_length=8000)] | None = None
     # Left out: unchanged. Null: no résumé.
@@ -244,6 +246,8 @@ class DraftUpdate(BaseModel):
 class DraftApprove(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The version that the user read, as the answer before gave it.
+    updated_at: AwareDatetime
     # The user checked the sentences in `warnings`.
     confirm_warnings: bool = False
 

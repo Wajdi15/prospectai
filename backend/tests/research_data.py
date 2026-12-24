@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from tests.test_profile_api import FICTIONAL_ONBOARDING
 
@@ -86,6 +87,23 @@ def make_result(task_id: str, items: list[dict[str, Any]], **extra: Any) -> dict
 def onboard(client: TestClient) -> None:
     assert client.put("/api/profile", json=FICTIONAL_ONBOARDING).status_code == 200
     assert client.post("/api/profile/complete-onboarding").status_code == 200
+
+
+def _draft_url(draft: str | int) -> str:
+    return draft if isinstance(draft, str) else f"/api/drafts/{draft}"
+
+
+def approve_draft(client: TestClient, draft: str | int, **body: Any) -> Response:
+    """Approve the text as it is now: the API asks which version the user saw."""
+    url = _draft_url(draft)
+    seen = client.get(url).json()["updated_at"]
+    return client.post(f"{url}/approve", json={"updated_at": seen, **body})
+
+
+def edit_draft(client: TestClient, draft: str | int, **changes: Any) -> Response:
+    url = _draft_url(draft)
+    seen = client.get(url).json()["updated_at"]
+    return client.patch(url, json={"updated_at": seen, **changes})
 
 
 def new_run(client: TestClient, agent: str = "job_hunter", mode: str = "manual", **extra: Any):

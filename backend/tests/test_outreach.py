@@ -14,8 +14,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from prospectai.db.models import ContactChannel, Draft, Organization, Prospect
+from prospectai.paths import AppPaths
+from prospectai.services import drafts
 from prospectai.services.outreach_rules import DEFAULT_RULES, CountryRule
-from tests.research_data import TODAY, make_item, make_result, new_run
+from prospectai.services.preferences import load_preferences
+from tests.research_data import TODAY, approve_draft, edit_draft, make_item, make_result, new_run
 
 CLIENT_ITEM: dict[str, Any] = {
     "kind": "client",
@@ -362,15 +365,15 @@ def test_draft_lifecycle_and_eml(onboarded: TestClient, job: int, session: Sessi
     assert onboarded.post(f"{url}/export").status_code == 409
     assert onboarded.post(f"{url}/sent", json={}).status_code == 409
 
-    edited = onboarded.patch(
-        url, json={"subject": "Hello\r\nBcc: someone@example.org", "body": "Hi,\n\nThanks."}
+    edited = edit_draft(
+        onboarded, url, subject="Hello\r\nBcc: someone@example.org", body="Hi,\n\nThanks."
     )
     assert edited.status_code == 200 and edited.json()["status"] == "draft"
     assert "\n" not in edited.json()["subject"]
-    assert onboarded.post(f"{url}/approve").json()["status"] == "approved"
+    assert approve_draft(onboarded, url).json()["status"] == "approved"
     # Editing an approved draft sends it back for review.
-    assert onboarded.patch(url, json={"body": "Hi,\n\nThanks again."}).json()["status"] == "draft"
-    assert onboarded.post(f"{url}/approve").status_code == 200
+    assert edit_draft(onboarded, url, body="Hi,\n\nThanks again.").json()["status"] == "draft"
+    assert approve_draft(onboarded, url).status_code == 200
 
     exported = onboarded.post(f"{url}/export").json()
     assert exported["is_email"] and exported["recipient"] == "jobs@acme.example.com"
@@ -423,7 +426,7 @@ def test_day_of_sending_is_a_day_of_the_user(
     channel = channel_id(onboarded, job, "jobs@acme.example.com")
     draft = onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
     url = f"/api/drafts/{draft['id']}"
-    onboarded.post(f"{url}/approve")
+    approve_draft(onboarded, url)
     onboarded.post(f"{url}/export")
     stored = session.get_one(Draft, draft["id"])
     stored.created_at = local(-1, written)
@@ -452,7 +455,7 @@ def test_sent_today_is_never_later_than_now(onboarded: TestClient, job: int) -> 
     channel = channel_id(onboarded, job, "jobs@acme.example.com")
     draft = onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
     url = f"/api/drafts/{draft['id']}"
-    onboarded.post(f"{url}/approve")
+    approve_draft(onboarded, url)
     onboarded.post(f"{url}/export")
     late = {"sent_at": local(0, "23:59:59.999999").isoformat()}
     sent = onboarded.post(f"{url}/sent", json=late)
@@ -460,11 +463,120 @@ def test_sent_today_is_never_later_than_now(onboarded: TestClient, job: int) -> 
     assert datetime.fromisoformat(sent.json()["sent_at"]) <= datetime.now(UTC)
 
 
+CHANGED = (
+    "This draft was changed since you opened it, for example in another tab. "
+    "Read its current text first."
+)
+
+
+@pytest.fixture
+def open_page(onboarded: TestClient, job: int) -> dict[str, Any]:
+    """A draft as a page shows it that was opened now."""
+    channel = channel_id(onboarded, job, "jobs@acme.example.com")
+    return onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
+
+
+def test_only_the_text_that_was_shown_is_approved(
+    onboarded: TestClient, open_page: dict[str, Any]
+) -> None:
+    url, seen = f"/api/drafts/{open_page['id']}", {"updated_at": open_page["updated_at"]}
+    other_tab = edit_draft(onboarded, url, body="Hello from the other tab.").json()
+
+    approved = onboarded.post(f"{url}/approve", json={**seen, "confirm_warnings": True})
+    saved = onboarded.patch(url, json={**seen, "body": "Hello from this tab."})
+
+    for refused in (approved, saved):
+        assert (refused.status_code, refused.json()["detail"]) == (409, CHANGED)
+    # The page loads the draft again, and then both work.
+    shown = onboarded.get(url).json()
+    assert shown == other_tab and shown["body"] == "Hello from the other tab."
+    assert approve_draft(onboarded, url).json()["status"] == "approved"
+    # Approved, exported or discarded in another tab is a change too.
+    assert onboarded.patch(url, json={**seen, "body": "Late."}).json()["detail"] == CHANGED
+    onboarded.post(f"{url}/discard")
+    late = onboarded.patch(url, json={**seen, "body": "Late."})
+    assert late.json()["detail"] == "Sent and discarded drafts cannot be changed."
+    late = onboarded.post(f"{url}/approve", json=seen)
+    assert (late.status_code, late.json()["detail"]) == (409, "This draft was discarded.")
+
+
+def test_the_version_is_required(onboarded: TestClient, open_page: dict[str, Any]) -> None:
+    url = f"/api/drafts/{open_page['id']}"
+    for body in (None, {}, {"updated_at": None}, {"updated_at": "2026-12-24T10:00:00"}):
+        assert onboarded.post(f"{url}/approve", json=body).status_code == 422
+        assert onboarded.patch(url, json={**(body or {}), "subject": "Hi"}).status_code == 422
+    for year in ("0001", "9999"):
+        body = {"updated_at": f"{year}-12-31T23:59:59.999999Z"}
+        assert onboarded.post(f"{url}/approve", json=body).json()["detail"] == CHANGED
+    assert onboarded.get(url).json() == open_page
+
+
+def test_one_page_never_meets_the_refusal(onboarded: TestClient, open_page: dict[str, Any]) -> None:
+    """Each step sends the version of the answer before, without loading the draft in between."""
+    url, shown = f"/api/drafts/{open_page['id']}", open_page
+
+    def step(call: Any, target: str, status: int = 200, **body: Any) -> dict[str, Any]:
+        response = call(target, json={"updated_at": shown["updated_at"], **body})
+        assert response.status_code == status, response.text
+        return response.json()
+
+    shown = step(onboarded.patch, url, subject="First")
+    shown = step(onboarded.patch, url, subject="Second")
+    # Refused for another reason: the page still shows the current version.
+    step(onboarded.patch, url, status=409, subject=" ")
+    step(onboarded.patch, url, status=409, resume_id=999)
+    shown = step(onboarded.post, f"{url}/approve")
+    shown = step(onboarded.patch, url, body="Hello again.")
+    shown = step(onboarded.post, f"{url}/approve", confirm_warnings=True)
+    onboarded.post(f"{url}/export")
+    shown = onboarded.get(url).json()
+    shown = step(onboarded.patch, url, body="Hello once more.")
+    # What happens elsewhere in the app is no change of the text.
+    onboarded.get("/api/drafts")
+    eligibility(onboarded, open_page["prospect_id"])
+    entry = {"kind": "email", "value": "robin.sample@example.org", "reason": "They asked"}
+    assert onboarded.post("/api/outreach/suppression", json=entry).status_code == 201
+    shown = step(onboarded.post, f"{url}/approve")
+    assert (shown["status"], shown["body"]) == ("approved", "Hello once more.")
+
+
+def test_versions_differ_within_one_tick_of_the_clock(
+    onboarded: TestClient, open_page: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    monkeypatch.setattr("prospectai.services.drafts.utcnow", lambda: now)
+    url = f"/api/drafts/{open_page['id']}"
+    versions = [
+        edit_draft(onboarded, url, body=f"Hello {number}.").json()["updated_at"]
+        for number in range(3)
+    ]
+    versions.append(approve_draft(onboarded, url).json()["updated_at"])
+    assert versions == sorted(set(versions))
+
+
+def test_of_two_requests_at_the_same_time_one_is_refused(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, open_page: dict[str, Any]
+) -> None:
+    """The second one has read the draft before the first one stores its text."""
+    draft = session.get_one(Draft, open_page["id"])
+    seen = draft.updated_at
+    assert edit_draft(onboarded, draft.id, body="The first one.").status_code == 200
+    with pytest.raises(drafts.DraftError, match="changed since you opened it"):
+        drafts.update_draft(session, app_paths, draft, seen, body="The second one.")
+    session.rollback()
+    with pytest.raises(drafts.DraftError, match="changed since you opened it"):
+        outreach = load_preferences(app_paths).outreach
+        drafts.approve_draft(session, app_paths, outreach, draft, seen)
+    session.rollback()
+    shown = onboarded.get(f"/api/drafts/{draft.id}").json()
+    assert (shown["body"], shown["status"]) == ("The first one.", "draft")
+
+
 def test_application_page_drafts_are_copied_not_emailed(onboarded: TestClient, job: int) -> None:
     page = "https://jobs.example.com/acme/senior-backend-engineer/apply"
     channel = channel_id(onboarded, job, page)
     draft = onboarded.post("/api/drafts", json={"prospect_id": job, "channel_id": channel}).json()
-    onboarded.post(f"/api/drafts/{draft['id']}/approve")
+    approve_draft(onboarded, draft["id"])
     exported = onboarded.post(f"/api/drafts/{draft['id']}/export").json()
     assert not exported["is_email"] and exported["recipient"] == page
     assert onboarded.post(f"/api/drafts/{draft['id']}/export.eml").status_code == 409
@@ -486,7 +598,7 @@ def test_client_draft_closing_adds_required_notices(
     assert "I found your address on https://fournil.example.com/contact" in draft["closing"]
 
     # A rule change after approval blocks the export: checked again every time.
-    onboarded.post(f"/api/drafts/{draft['id']}/approve")
+    approve_draft(onboarded, draft["id"])
     onboarded.put("/api/outreach/rules/FR", json={**ALLOWED, "organizational": "consent"})
     blocked = onboarded.post(f"/api/drafts/{draft['id']}/export")
     assert blocked.status_code == 409 and "consent" in blocked.json()["detail"]
@@ -499,7 +611,7 @@ def test_client_cooldown_per_organization(onboarded: TestClient, client_prospect
         "/api/drafts", json={"prospect_id": client_prospect, "channel_id": channel}
     ).json()
     url = f"/api/drafts/{draft['id']}"
-    onboarded.post(f"{url}/approve")
+    approve_draft(onboarded, url)
     onboarded.post(f"{url}/export")
     assert onboarded.post(f"{url}/sent", json={}).status_code == 200
 

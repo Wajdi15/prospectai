@@ -89,6 +89,10 @@ OPT_OUT_LINE = (
 )
 AD_LINE = "This is an unsolicited commercial message offering my services."
 EARLY_STATUSES = (ProspectStatus.NEW, ProspectStatus.REVIEWING, ProspectStatus.SHORTLISTED)
+DRAFT_CHANGED = (
+    "This draft was changed since you opened it, for example in another tab. "
+    "Read its current text first."
+)
 CONFIRM_WARNINGS = "Check the marked sentences and confirm that they are true before approving."
 _LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u2028\u2029]+")
 
@@ -383,11 +387,35 @@ def create_template_draft(
     return draft
 
 
-def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -> DraftTarget:
+def _ensure_open(draft: Draft) -> None:
     if draft.status == DraftStatus.DISCARDED:
         raise DraftError("This draft was discarded.")
     if draft.sent_at is not None:
         raise DraftError("This draft was already sent.")
+
+
+def _claim(session: Session, draft: Draft, seen: datetime) -> None:
+    """Go on only with the version that the user saw: another tab may have changed it since.
+
+    The comparison is part of the update, so of two requests at the same time one is refused. The
+    next version is always a later one, also within the same tick of the clock.
+    """
+    if draft.updated_at != seen:
+        raise DraftError(DRAFT_CHANGED)
+    version = max(utcnow(), seen + timedelta(microseconds=1))
+    claimed = session.execute(
+        sa.update(Draft)
+        .where(Draft.id == draft.id, Draft.updated_at == seen)
+        .values(updated_at=version)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        raise DraftError(DRAFT_CHANGED)
+    draft.updated_at = version
+
+
+def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -> DraftTarget:
+    _ensure_open(draft)
     found = target(session, preferences, draft.prospect_id, draft.contact_channel_id)
     message = direct.open_message(session, found.prospect, exclude_draft_id=draft.id)
     if message is not None:
@@ -410,12 +438,15 @@ def update_draft(
     session: Session,
     paths: AppPaths,
     draft: Draft,
+    seen: datetime,
     subject: str | None = None,
     body: str | None = None,
     resume_id: int | Unset | None = UNSET,
 ) -> Draft:
+    """Save changes to the version that the user saw: `seen` is its `updated_at`."""
     if draft.status == DraftStatus.DISCARDED or draft.sent_at is not None:
         raise DraftError("Sent and discarded drafts cannot be changed.")
+    _claim(session, draft, seen)
     if resume_id is not UNSET:
         # Saving the résumé that is already chosen is not a choice: the approval checks it.
         if resume_id is not None and resume_id != draft.resume_id:
@@ -451,12 +482,16 @@ def approve_draft(
     paths: AppPaths,
     preferences: OutreachPreferences,
     draft: Draft,
+    seen: datetime,
     confirm_warnings: bool = False,
 ) -> Draft:
     """Approve the text and the résumé as they are now, also when they were approved before.
 
+    `seen` is the `updated_at` of the version that the user read. Nothing else is approved.
     The confirmation is not stored: it is for this text, and an edit asks for it again.
     """
+    _ensure_open(draft)
+    _claim(session, draft, seen)
     _recheck(session, preferences, draft)
     if draft.warnings and not confirm_warnings:
         raise DraftError(CONFIRM_WARNINGS)

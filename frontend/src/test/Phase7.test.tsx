@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -666,7 +666,7 @@ describe("Warnings of a draft", () => {
     expect(approve()).toBeDisabled();
     await user.click(confirm());
     await user.click(approve());
-    expect(approved).toHaveBeenCalledWith(5, true);
+    expect(approved).toHaveBeenCalledWith(5, warned.updated_at, true);
     expect(await screen.findByText("Approved.")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
@@ -709,14 +709,211 @@ describe("Warnings of a draft", () => {
     expect(await screen.findByText(refusal)).toBeInTheDocument();
   });
 
-  it("sends the confirmation only when it was given", async () => {
+  it("sends the version that was shown, and the confirmation only when it was given", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response(JSON.stringify(draft)));
-    await api.approveDraft(5);
-    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
-    await api.approveDraft(5, true);
-    expect(fetchMock.mock.calls[1][1]?.body).toBe('{"confirm_warnings":true}');
+    // The time goes back as it came: a Date would cut its microseconds.
+    const seen = "2026-12-24T10:00:00.123456Z";
+    await api.approveDraft(5, seen);
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(`{"updated_at":"${seen}"}`);
+    await api.approveDraft(5, seen, true);
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(`{"updated_at":"${seen}","confirm_warnings":true}`);
+  });
+});
+
+describe("Draft that was changed in another tab", () => {
+  const refusal =
+    "This draft was changed since you opened it, for example in another tab. Read its current text first.";
+  const refused = () => new ApiError(409, refusal, refusal);
+  const other: Draft = {
+    ...draft,
+    body: "The text from the other tab.",
+    updated_at: "2026-12-24T11:00:00.000001Z",
+  };
+  const text = () => screen.getByLabelText("Text");
+  const save = () => screen.getByRole("button", { name: "Save changes" });
+  const approve = () => screen.getByRole("button", { name: "I checked it: approve" });
+  const focus = () => act(async () => void window.dispatchEvent(new Event("focus")));
+
+  /** The page shows `draft`, then another tab stores `current`. */
+  async function openThenChange(current: Draft = other) {
+    showDraft(draft);
+    await screen.findByLabelText("Text");
+    vi.mocked(api.draft).mockResolvedValue(current);
+    return userEvent.setup();
+  }
+
+  it("shows the current text instead of approving an unread one", async () => {
+    const approved = vi.spyOn(api, "approveDraft").mockRejectedValueOnce(refused());
+    const user = await openThenChange();
+    await user.click(approve());
+    expect(await screen.findByDisplayValue(other.body)).toBe(text());
+    expect(screen.getByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.queryByText("Your changes were not saved")).not.toBeInTheDocument();
+
+    approved.mockResolvedValue({ ...other, status: "approved" });
+    await user.click(approve());
+    expect(approved).toHaveBeenNthCalledWith(1, 5, draft.updated_at, false);
+    expect(approved).toHaveBeenNthCalledWith(2, 5, other.updated_at, false);
+    expect(await screen.findByText("Approved.")).toBeInTheDocument();
+  });
+
+  it("keeps what was typed next to the current text", async () => {
+    const update = vi.spyOn(api, "updateDraft").mockRejectedValueOnce(refused());
+    const user = await openThenChange();
+    await user.type(text(), " Mine.");
+    await user.click(save());
+    expect(await screen.findByDisplayValue(other.body)).toBe(text());
+    expect(screen.getByText("Your changes were not saved")).toBeInTheDocument();
+    expect(screen.getByLabelText("What you typed")).toHaveValue(`${draft.body} Mine.`);
+    expect(screen.getByRole("button", { name: "Copy my text" })).toBeInTheDocument();
+    expect(save()).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Use my text" }));
+    expect(text()).toHaveValue(`${draft.body} Mine.`);
+    expect(screen.queryByText("Your changes were not saved")).not.toBeInTheDocument();
+    update.mockImplementation(async (_id, data) => ({ ...other, body: data.body!, updated_at: "later" }));
+    await user.click(save());
+    expect(update).toHaveBeenLastCalledWith(5, {
+      updated_at: other.updated_at,
+      subject: draft.subject,
+      body: `${draft.body} Mine.`,
+    });
+  });
+
+  it("keeps a typed subject, and says that the résumé must be chosen again", async () => {
+    vi.spyOn(api, "updateDraft").mockRejectedValue(refused());
+    const choices: Draft["resume_choices"] = [{ id: 9, version: 2, language: "en" }];
+    showDraft({ ...draft, resume_choices: choices });
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("Résumé"), "9");
+    vi.mocked(api.draft).mockResolvedValue({ ...other, resume_choices: choices });
+    await user.click(save());
+    expect(await screen.findByText("Choose the résumé again.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("What you typed")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Résumé")).toHaveValue("");
+
+    await user.type(screen.getByLabelText("Subject"), " now");
+    vi.mocked(api.draft).mockResolvedValue({ ...other, updated_at: "even later" });
+    await user.click(save());
+    expect(await screen.findByLabelText("What you typed")).toHaveValue(other.body);
+    expect(screen.getByText(`Subject: ${draft.subject} now`)).toBeInTheDocument();
+    expect(screen.queryByText("Choose the résumé again.")).not.toBeInTheDocument();
+  });
+
+  it("only offers a copy when the draft was sent in the other tab", async () => {
+    const reason = "Sent and discarded drafts cannot be changed.";
+    vi.spyOn(api, "updateDraft").mockRejectedValue(new ApiError(409, reason, reason));
+    const user = await openThenChange({ ...other, status: "exported", sent_at: "2026-12-24T11:00:00Z" });
+    await user.type(text(), " Mine.");
+    await user.click(save());
+    expect(await screen.findByLabelText("What you typed")).toHaveValue(`${draft.body} Mine.`);
+    expect(screen.getByRole("button", { name: "Copy my text" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use my text" })).not.toBeInTheDocument();
+  });
+
+  it("leaves the typed text alone when saving failed for another reason", async () => {
+    vi.spyOn(api, "updateDraft").mockRejectedValue(new ApiError(409, "The subject cannot be empty."));
+    showDraft(draft);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Text"), " Mine.");
+    await user.click(save());
+    expect(await screen.findByText("The subject cannot be empty.")).toBeInTheDocument();
+    expect(text()).toHaveValue(`${draft.body} Mine.`);
+    expect(screen.queryByText("Your changes were not saved")).not.toBeInTheDocument();
+    expect(save()).toBeEnabled();
+  });
+
+  it.each(["Save changes", "I checked it: approve"])("keeps what is typed during: %s", async (name) => {
+    let answer: (saved: Draft) => void = () => {};
+    const later = () => new Promise<Draft>((resolve) => (answer = resolve));
+    vi.spyOn(api, "updateDraft").mockImplementation(later);
+    vi.spyOn(api, "approveDraft").mockImplementation(later);
+    showDraft(draft);
+    const user = userEvent.setup();
+    await screen.findByLabelText("Text");
+    if (name === "Save changes") await user.type(text(), " One.");
+    const sent = (text() as HTMLTextAreaElement).value;
+    await user.click(screen.getByRole("button", { name }));
+    await user.type(text(), " Two.");
+    await act(async () => answer({ ...draft, body: sent, updated_at: "later" }));
+    expect(text()).toHaveValue(`${sent} Two.`);
+    expect(save()).toBeEnabled();
+    expect(approve()).toBeDisabled();
+  });
+
+  it("shows the current text when the user comes back to the page", async () => {
+    await openThenChange();
+    await focus();
+    expect(text()).toHaveValue(other.body);
+    expect(screen.getByText("This draft was changed somewhere else. This is the current version.")).toBeInTheDocument();
+  });
+
+  it("does not touch typed text when the user comes back", async () => {
+    const update = vi.spyOn(api, "updateDraft").mockRejectedValue(refused());
+    const user = await openThenChange();
+    await user.type(text(), " Mine.");
+    await focus();
+    expect(text()).toHaveValue(`${draft.body} Mine.`);
+    // Saving still names the version that the typed text is based on.
+    await user.click(save());
+    expect(update).toHaveBeenCalledWith(5, expect.objectContaining({ updated_at: draft.updated_at }));
+    expect(await screen.findByLabelText("What you typed")).toHaveValue(`${draft.body} Mine.`);
+  });
+});
+
+describe("Résumé choices of an open draft", () => {
+  const focus = () => act(async () => void window.dispatchEvent(new Event("focus")));
+  const built: Draft["resume_choices"] = [{ id: 9, version: 1, language: "en" }];
+
+  it("are loaded again when the user comes back from the résumé page", async () => {
+    showDraft({ ...draft, warnings: [WARNING] });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    expect(screen.queryByLabelText("Résumé")).not.toBeInTheDocument();
+    vi.mocked(api.draft).mockResolvedValue({ ...draft, warnings: [WARNING], resume_choices: built });
+    await focus();
+    expect(screen.getByRole("option", { name: "Version 1 (en)" })).toBeInTheDocument();
+    // Nothing else was changed, so the confirmation still holds and there is no message.
+    expect(screen.getByRole("checkbox", { name: "These sentences are true" })).toBeChecked();
+    expect(screen.queryByText(/changed somewhere else/)).not.toBeInTheDocument();
+  });
+
+  it("keep the typed text and the chosen résumé", async () => {
+    showDraft({ ...draft, resume_choices: built });
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Text"), " Mine.");
+    await user.selectOptions(screen.getByLabelText("Résumé"), "9");
+    const more = [{ id: 10, version: 2, language: "en" as const }, ...built];
+    vi.mocked(api.draft).mockResolvedValue({ ...draft, resume_choices: more });
+    await focus();
+    expect(screen.getByRole("option", { name: "Version 2 (en)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Text")).toHaveValue(`${draft.body} Mine.`);
+    expect(screen.getByLabelText("Résumé")).toHaveValue("9");
+  });
+
+  it("do not bring back an older version while something else is running", async () => {
+    let old: (stale: Draft) => void = () => {};
+    vi.spyOn(api, "approveDraft").mockResolvedValue({ ...draft, status: "approved", updated_at: "later" });
+    showDraft(draft);
+    const user = userEvent.setup();
+    await screen.findByLabelText("Text");
+    vi.mocked(api.draft).mockImplementation(() => new Promise((resolve) => (old = resolve)));
+    await focus();
+    await user.click(screen.getByRole("button", { name: "I checked it: approve" }));
+    expect(await screen.findByText("Approved.")).toBeInTheDocument();
+    await act(async () => old(draft));
+    expect(screen.getByRole("button", { name: "Approved" })).toBeInTheDocument();
+  });
+
+  it("stay as they are when loading fails", async () => {
+    showDraft({ ...draft, resume_choices: built });
+    await screen.findByLabelText("Text");
+    vi.mocked(api.draft).mockRejectedValue(new ApiError(0, "The backend does not answer."));
+    await focus();
+    expect(screen.getByRole("option", { name: "Version 1 (en)" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
@@ -757,6 +954,7 @@ describe("Résumé of a draft", () => {
     expect(screen.getByLabelText("Text")).toHaveValue(`${draft.body} More.`);
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(update).toHaveBeenCalledWith(5, {
+      updated_at: draft.updated_at,
       subject: draft.subject,
       body: `${draft.body} More.`,
       resume_id: 8,

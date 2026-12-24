@@ -19,6 +19,7 @@ from prospectai.services.resume import build
 from prospectai.services.resume.resumes import approve_resume, build_resume, update_resume
 from prospectai.services.resume.template import store_template
 from tests.direct_data import add_prospect, make_startup
+from tests.research_data import approve_draft, edit_draft
 from tests.test_draft_attachments import approve, eml, new_draft, status_of
 from tests.test_resume_build import ENGINE, FakeRunner
 from tests.test_resumes import NOW, TEMPLATE, written
@@ -143,7 +144,7 @@ def test_resume_with_a_changed_fact_is_not_preselected(
         [],
         None,
     )
-    refused = client.patch(f"/api/drafts/{draft['id']}", json={"resume_id": resume.id})
+    refused = edit_draft(client, draft["id"], resume_id=resume.id)
     assert refused.status_code == 409
     assert refused.json()["detail"] == "Choose a built résumé of this prospect."
     assert files(client, approve(client, draft)) == []
@@ -168,14 +169,14 @@ def test_chosen_resume_with_a_changed_fact_stops_approval_and_export(
     assert shown["resume_problem"] == CHANGES[how]
 
     # Not approved yet: the approval stops. The text can still be saved.
-    saved = client.patch(url, json={"subject": "Hello", "resume_id": resume.id})
+    saved = edit_draft(client, url, subject="Hello", resume_id=resume.id)
     assert saved.status_code == 200 and saved.json()["resume_problem"] == CHANGES[how]
-    refused = client.post(f"{url}/approve")
+    refused = approve_draft(client, url)
     assert (refused.status_code, refused.json()["detail"]) == (409, CHANGES[how])
     assert status_of(client, url) == "draft"
 
     # Without the résumé the message goes out.
-    without = client.patch(url, json={"resume_id": None}).json()
+    without = edit_draft(client, url, resume_id=None).json()
     assert without["resume_problem"] is None
     assert files(client, approve(client, without)) == []
 
@@ -317,7 +318,7 @@ def test_failed_and_missing_builds_name_their_own_reason(
     assert (shown["resume_choices"], shown["resume_problem"]) == (
         [], f"{missing} Build it again, or choose another or none."
     )  # fmt: skip
-    without = client.patch(url, json={"resume_id": None}).json()
+    without = edit_draft(client, url, resume_id=None).json()
     assert files(client, approve(client, without)) == []
 
 
@@ -329,7 +330,7 @@ def test_draft_without_a_resume_does_not_care_about_builds(
     make_pdf_again: Callable[..., Resume],
 ) -> None:
     draft = new_draft(client, startup)
-    without = client.patch(f"/api/drafts/{draft['id']}", json={"resume_id": None}).json()
+    without = edit_draft(client, draft["id"], resume_id=None).json()
     url = approve(client, without)
     make_pdf_again()
     change_fact(client, cited(session, resume), "rejected")

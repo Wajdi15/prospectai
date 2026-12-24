@@ -89,7 +89,8 @@ def test_professors_from_search_to_email_file(
     assert (draft["warnings"], draft["resume_id"]) == ([], started["id"])
     assert draft["body"].startswith("Dear Professor Robin Sample,")
     url = f"/api/drafts/{draft['id']}"
-    assert post(onboarded, f"{url}/approve").json()["status"] == "approved"
+    approved = post(onboarded, f"{url}/approve", {"updated_at": draft["updated_at"]})
+    assert approved.json()["status"] == "approved"
 
     # 6. The email file.
     exported = post(onboarded, f"{url}/export.eml")
