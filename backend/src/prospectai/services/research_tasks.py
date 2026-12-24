@@ -15,28 +15,44 @@ import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from prospectai.agents import AGENTS, instructions, result_format_guide
+from prospectai.agents import AGENTS, AgentSpec, instructions, result_format_guide
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ProspectKind,
     QualificationKind,
     ResearchAgent,
     ResearchMode,
     ResearchRunStatus,
+    WantedPosition,
 )
-from prospectai.db.models import Campaign, Opportunity, ResearchRun, UserProfile
+from prospectai.db.models import Campaign, Opportunity, Organization, ResearchRun, UserProfile
 from prospectai.paths import AppPaths
 from prospectai.schemas.research import (
     AGENT_KIND,
+    MAX_RESULT_ITEMS,
     ResearchTask,
     TaskOutput,
     TaskProfile,
     TaskSearch,
 )
 from prospectai.services.campaigns import CampaignError, campaign_for_run
+from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.profile_service import ProfileService
 
 MAX_EXCLUDE_URLS = 100
+# Each result means a personal message and a tailored résumé, so these searches stay small.
+MAX_DIRECT_COUNT = 10
+# What the user can look for with an agent. One without an entry does not ask for a position.
+AGENT_POSITIONS: dict[ResearchAgent, tuple[WantedPosition, ...]] = {
+    ResearchAgent.STARTUP_HUNTER: (
+        WantedPosition.JUNIOR_JOB,
+        WantedPosition.ANY_SOFTWARE,
+        WantedPosition.INTERNSHIP,
+    ),
+}
+# The research fields an agent offers. One without an entry does not use fields.
+AGENT_FIELDS: dict[ResearchAgent, tuple[str, ...]] = {}
 TASK_RULES = [
     "Every item needs evidence: the exact source URL and an excerpt copied from that page.",
     "Never invent or guess organizations, people, email addresses, phone numbers or opportunities.",
@@ -65,6 +81,42 @@ class RunRequest:
     countries: list[str] = field(default_factory=list)
     organizations: list[str] = field(default_factory=list)
     campaign_id: int | None = None
+    position: WantedPosition | None = None
+    fields: list[str] = field(default_factory=list)
+
+
+def research_agent(agent: ResearchAgent) -> AgentSpec:
+    """The entry of an agent that finds prospects.
+
+    Not every agent is listed: the résumé agents have their own tasks, and a stored run can
+    belong to an agent that this version does not have.
+    """
+    spec = AGENTS.get(agent.value)
+    if spec is None:
+        raise TaskError("This agent does not run research tasks.")
+    if not spec.returns_prospects or agent not in AGENT_KIND:
+        raise TaskError(f"{spec.title} does not run research tasks.")
+    return spec
+
+
+def max_count(agent: ResearchAgent) -> int:
+    return MAX_DIRECT_COUNT if AGENT_KIND.get(agent) in DIRECT_KINDS else MAX_RESULT_ITEMS
+
+
+def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) -> None:
+    """Refuse a run that lacks what its agent needs, or has what its agent would ignore."""
+    if request.agent == ResearchAgent.STARTUP_HUNTER and not profile.target_roles:
+        raise TaskError("Add at least one target role in Profile first.")
+    positions = AGENT_POSITIONS.get(request.agent, ())
+    if positions and request.position is None:
+        raise TaskError("Choose the position you are looking for.")
+    if request.position is not None and request.position not in positions:
+        if not positions:
+            raise TaskError(f"{spec.title} does not use a position.")
+        label = POSITION_LABELS[request.position]
+        raise TaskError(f"{spec.title} does not search for this position: {label}.")
+    if request.fields and request.agent not in AGENT_FIELDS:
+        raise TaskError(f"{spec.title} does not use research fields.")
 
 
 def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:
@@ -75,7 +127,7 @@ def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:
         if item.get("kind") != QualificationKind.EXPERIENCE
     ][:30]
     base = TaskProfile(headline=profile.headline, skills=list(profile.skills or [])[:40])
-    if agent == ResearchAgent.JOB_HUNTER:
+    if agent in (ResearchAgent.JOB_HUNTER, ResearchAgent.STARTUP_HUNTER):
         base.target_roles = list(profile.target_roles or [])
         base.target_industries = list(profile.target_industries or [])
         base.qualifications = qualifications
@@ -102,6 +154,20 @@ def known_urls(session: Session, kind: ProspectKind, *, demo: bool) -> list[str]
     return [url for url in rows if url]
 
 
+def known_organizations(session: Session, kind: ProspectKind, *, demo: bool) -> list[str]:
+    """Names of the startups or groups that were already found, the last one seen first."""
+    return list(
+        session.scalars(
+            sa.select(Organization.name)
+            .join(Opportunity, Opportunity.organization_id == Organization.id)
+            .where(Opportunity.kind == kind, Opportunity.is_demo == demo)
+            .group_by(Organization.name)
+            .order_by(sa.func.max(Opportunity.last_seen_at).desc(), Organization.name)
+            .limit(MAX_EXCLUDE_URLS)
+        )
+    )
+
+
 def build_task(
     session: Session,
     profile: UserProfile,
@@ -110,11 +176,13 @@ def build_task(
     demo: bool = False,
     campaign: Campaign | None = None,
 ) -> ResearchTask:
-    spec = AGENTS[request.agent.value]
-    if not spec.returns_prospects or request.agent not in AGENT_KIND:
-        raise TaskError(f"{spec.title} does not run research tasks.")
+    spec = research_agent(request.agent)
     if request.agent == ResearchAgent.COMPANY_RESEARCHER and not request.organizations:
         raise TaskError("Company Researcher needs at least one organization name or website.")
+    _check_wishes(spec, request, profile)
+    limit = max_count(request.agent)
+    if request.count is not None and request.count > limit:
+        raise TaskError(f"This agent finds at most {limit} results per run.")
     kind = AGENT_KIND[request.agent]
     default_count = (
         (campaign.daily_target if campaign else 0)
@@ -124,8 +192,10 @@ def build_task(
     count = request.count or (
         len(request.organizations)
         if request.agent == ResearchAgent.COMPANY_RESEARCHER
-        else default_count
+        # A target is per day and may be higher than one run can fulfil.
+        else min(default_count, limit)
     )
+    direct = kind in DIRECT_KINDS
     task_id = uuid.uuid4().hex
     return ResearchTask(
         task_id=task_id,
@@ -142,6 +212,10 @@ def build_task(
             keywords=request.keywords or list((campaign.keywords if campaign else None) or []),
             organizations=request.organizations,
             exclude_urls=known_urls(session, kind, demo=demo),
+            position=POSITION_LABELS[request.position] if request.position else None,
+            position_id=request.position,
+            fields=request.fields,
+            exclude_organizations=(known_organizations(session, kind, demo=demo) if direct else []),
         ),
         rules=TASK_RULES,
         output=TaskOutput(result_file=f"results/{task_id}.json"),
@@ -150,7 +224,7 @@ def build_task(
 
 def render_prompt(task: ResearchTask, mode: ResearchMode) -> str:
     """A self-contained prompt: agent instructions, rules, result format and the task."""
-    spec = AGENTS[task.agent.value]
+    spec = research_agent(task.agent)
     task_json = json.dumps(task.model_dump(mode="json"), indent=2, ensure_ascii=False)
     return (
         f"# ProspectAI research task: {spec.title}\n\n"
@@ -187,16 +261,14 @@ def create_run(
     profile = ProfileService(session).get()
     if profile is None or profile.onboarding_completed_at is None:
         raise TaskError("Finish onboarding before starting research.")
-    kind = AGENT_KIND.get(request.agent)
-    campaign = None
-    if kind is not None:
-        try:
-            campaign = campaign_for_run(session, profile, request.campaign_id, kind)
-        except CampaignError as exc:
-            raise TaskError(str(exc)) from exc
+    research_agent(request.agent)  # before a default campaign is made for it
+    try:
+        campaign = campaign_for_run(
+            session, profile, request.campaign_id, AGENT_KIND[request.agent]
+        )
+    except CampaignError as exc:
+        raise TaskError(str(exc)) from exc
     task = build_task(session, profile, request, demo=demo, campaign=campaign)
-    if campaign is None:  # pragma: no cover - build_task rejects agents without a kind
-        raise TaskError("This agent does not run research tasks.")
     run = ResearchRun(
         campaign_id=campaign.id,
         mode=request.mode,

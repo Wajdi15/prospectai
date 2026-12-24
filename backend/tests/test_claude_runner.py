@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prospectai.config import Settings
-from prospectai.db.enums import ResearchMode, ResearchRunStatus
+from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
 from prospectai.db.models import ResearchRun
 from prospectai.main import create_app
 from prospectai.paths import AppPaths
@@ -107,6 +108,17 @@ def test_structured_output_schema_drops_unsupported_constraints() -> None:
     for keyword in ("maxLength", "minLength", "maxItems", "$defs", '"pattern"'):
         assert keyword not in text
     assert "draft-07" in text and "#/definitions/" in text
+
+
+def test_only_direct_agents_are_offered_the_fields_of_direct_applications() -> None:
+    direct = ("signal", "ResultGroup", "application_policy", "contact_form")
+    startup = json.dumps(structured_output_schema(ResearchAgent.STARTUP_HUNTER))
+    assert all(f'"{name}"' in startup for name in direct)
+    for agent in ("job_hunter", "client_hunter", "research_hunter", "company_researcher"):
+        text = json.dumps(structured_output_schema(ResearchAgent(agent)))
+        assert not [name for name in direct if name in text]
+        used = set(re.findall(r"#/definitions/(\w+)", text))
+        assert used == set(json.loads(text)["definitions"])
 
 
 def test_billing_variables_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:

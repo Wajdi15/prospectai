@@ -35,12 +35,18 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import QuotaPeriod, ResearchAgent, ResearchMode, ResearchRunStatus
+from prospectai.db.enums import (
+    DIRECT_KINDS,
+    QuotaPeriod,
+    ResearchAgent,
+    ResearchMode,
+    ResearchRunStatus,
+)
 from prospectai.db.models import ResearchRun
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftResult
-from prospectai.schemas.research import ResearchResultDocument
+from prospectai.schemas.research import AGENT_KIND, DIRECT_ITEM_FIELDS, ResearchResultDocument
 from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
 from prospectai.services.draft_tasks import DraftTaskError, ensure_startable
@@ -129,6 +135,19 @@ RESULT_MODELS: dict[ResearchAgent, type[BaseModel]] = {
 }
 
 
+def _without_direct_fields(schema: dict[str, Any]) -> None:
+    """Leave out what only startups and professors have.
+
+    The import rejects a contact form from any other agent, so Claude must not be offered it.
+    """
+    definitions = schema["definitions"]
+    for name in DIRECT_ITEM_FIELDS:
+        del definitions["ResultItem"]["properties"][name]
+    for name in ("ResultSignal", "SignalType", "ResultGroup", "ApplicationPolicy"):
+        del definitions[name]
+    definitions["ResultChannel"]["properties"]["type"]["enum"].remove("contact_form")
+
+
 def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:
     """A draft-07 version of the result schema without constraints Claude does not support.
 
@@ -153,6 +172,8 @@ def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) ->
 
     model = RESULT_MODELS.get(agent, ResearchResultDocument)
     schema = simplify(model.model_json_schema())
+    if model is ResearchResultDocument and AGENT_KIND.get(agent) not in DIRECT_KINDS:
+        _without_direct_fields(schema)
     return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
 
 

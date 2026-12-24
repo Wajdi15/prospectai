@@ -54,6 +54,15 @@ AGENTS: dict[str, AgentSpec] = {
             True,
         ),
         AgentSpec(
+            "startup_hunter",
+            "startup-hunter",
+            "Startup Hunter",
+            "Finds young, growing companies the user can write to although no job is "
+            "advertised, for a ProspectAI research task, with source evidence for every item.",
+            ("WebSearch", "WebFetch"),
+            True,
+        ),
+        AgentSpec(
             "company_researcher",
             "company-researcher",
             "Company Researcher",

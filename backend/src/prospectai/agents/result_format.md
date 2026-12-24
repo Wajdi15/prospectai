@@ -6,7 +6,7 @@ out; never fill them with guesses.
 * `format`: always `"prospectai.research_result.v1"`.
 * `task_id`: copied from the task.
 * `items`: list of opportunities, each with:
-  * `kind`: `job`, `client` or `research` (the task's `search.kind`).
+  * `kind`: `job`, `client`, `research` or `startup` (the task's `search.kind`).
   * `title`, `url` (http or https, a public page).
   * `organization`: `name`, optional `website` (homepage), `country` (ISO 3166-1
     alpha-2, for example `DE`), `org_type` (`company`, `university`,
@@ -21,10 +21,17 @@ out; never fill them with guesses.
   * `channels` (optional, organization level): `type`, `value`, `source_url`, `excerpt`.
     Types: `published_professional_email`, `published_organizational_email`,
     `unverified_email`, `application_url`, `business_phone`. Emails and phone numbers
-    need an `excerpt` that contains them.
+    need an `excerpt` that contains them. Only for startups also `contact_form`, with the
+    page that has the form as `value`.
   * `contacts` (optional): `full_name`, `role_title`, `is_decision_maker`,
     `profile_url`, `source_url`, `excerpt` (must show the name), optional `channels`
     (no phone numbers for people).
+  * Only for startups:
+    * `signal`: the growth sign, with `type` (`funding`, `launch`, `growing_team`), `title`,
+      `url` and `date` (ISO date).
+    * `application_policy` (`email_ok`, `page_only`, `no_unsolicited`),
+      `application_policy_quote` and `application_policy_url`: what the startup says about
+      applications without an advertised job. Leave all three out when it says nothing.
 * `notes` (optional): anything the user should know, for example why fewer items were
   found.
 
@@ -88,5 +95,70 @@ Example with fictional data:
     }
   ],
   "notes": "Found 1 of 3 requested openings that match."
+}
+```
+
+One entry of `items` for a startup, also with fictional data (the outer object stays the same):
+
+```json
+{
+  "kind": "startup",
+  "title": "Beta Example raises 3 million euros for its warehouse robots",
+  "url": "https://beta.example.com",
+  "organization": {
+    "name": "Beta Example GmbH",
+    "website": "https://beta.example.com",
+    "country": "DE",
+    "org_type": "company",
+    "description": "Builds software that plans the routes of warehouse robots."
+  },
+  "signal": {
+    "type": "funding",
+    "title": "Beta Example raises 3 million euros for its warehouse robots",
+    "url": "https://news.example.org/beta-example-seed-round",
+    "date": "<YYYY-MM-DD>"
+  },
+  "summary": "Plans the routes of robots in warehouses. The backend uses Python and PostgreSQL.",
+  "fit_notes": "Python and PostgreSQL match the profile. No source gives the number of employees.",
+  "evidence": [
+    {
+      "source_url": "https://news.example.org/beta-example-seed-round",
+      "source_title": "Beta Example raises 3 million euros",
+      "source_type": "web_search",
+      "retrieved_at": "2026-12-15T09:30:00Z",
+      "excerpt": "Beta Example, founded in 2023, raises 3 million euros for its warehouse robots."
+    },
+    {
+      "source_url": "https://beta.example.com/product",
+      "source_type": "official_website",
+      "retrieved_at": "2026-12-15T09:32:00Z",
+      "excerpt": "Our route planner is written in Python and runs on PostgreSQL."
+    }
+  ],
+  "contacts": [
+    {
+      "full_name": "Robin Sample",
+      "role_title": "Mitgründerin & CTO",
+      "is_decision_maker": true,
+      "source_url": "https://beta.example.com/team",
+      "excerpt": "Robin Sample, Mitgründerin & CTO"
+    }
+  ],
+  "channels": [
+    {
+      "type": "published_organizational_email",
+      "value": "jobs@beta.example.com",
+      "source_url": "https://beta.example.com/careers",
+      "excerpt": "No open position fits? Write to jobs@beta.example.com anyway."
+    },
+    {
+      "type": "contact_form",
+      "value": "https://beta.example.com/contact",
+      "source_url": "https://beta.example.com/contact"
+    }
+  ],
+  "application_policy": "email_ok",
+  "application_policy_quote": "No open position fits? Write to jobs@beta.example.com anyway.",
+  "application_policy_url": "https://beta.example.com/careers"
 }
 ```

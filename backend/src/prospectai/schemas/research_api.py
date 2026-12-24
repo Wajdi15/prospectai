@@ -20,6 +20,7 @@ from prospectai.db.enums import (
     ResearchRunStatus,
     SourceType,
     VerificationStatus,
+    WantedPosition,
 )
 from prospectai.schemas.direct import DirectSignal
 from prospectai.schemas.profile import CountryList, ShortTextList
@@ -31,12 +32,21 @@ OrganizationName = Annotated[
 ]
 
 
+class PositionOut(BaseModel):
+    id: WantedPosition
+    label: str
+
+
 class AgentOut(BaseModel):
     id: str
     title: str
     description: str
     kind: ProspectKind | None
     runs_research: bool
+    # What the user must choose from before a run. Empty: the agent does not ask for it.
+    positions: list[PositionOut]
+    fields: list[str]
+    max_count: int
 
 
 class RunCreate(BaseModel):
@@ -44,11 +54,14 @@ class RunCreate(BaseModel):
 
     agent: ResearchAgent
     mode: RunMode
-    count: Annotated[int, Field(ge=1, le=100)] | None = None
+    # The upper limit depends on the agent, so services/research_tasks.py checks it.
+    count: Annotated[int, Field(ge=1)] | None = None
     keywords: ShortTextList = []
     countries: CountryList = []
     organizations: Annotated[list[OrganizationName], Field(max_length=20)] = []
     campaign_id: int | None = None
+    position: WantedPosition | None = None
+    fields: ShortTextList = []
 
 
 class ItemReport(BaseModel):

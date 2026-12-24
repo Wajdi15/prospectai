@@ -18,6 +18,7 @@ from prospectai.schemas.research_api import (
     FolderImportOut,
     ImportIn,
     ImportOut,
+    PositionOut,
     PromptOut,
     RunCreate,
     RunOut,
@@ -38,10 +39,14 @@ from prospectai.services.research_import import (
     parse_result_text,
 )
 from prospectai.services.research_tasks import (
+    AGENT_FIELDS,
+    AGENT_POSITIONS,
+    POSITION_LABELS,
     RunRequest,
     TaskError,
     cowork_instruction,
     create_run,
+    max_count,
 )
 from prospectai.services.run_prompts import RunPromptError, prompt_for_run
 
@@ -115,10 +120,16 @@ def list_agents() -> list[AgentOut]:
             id=spec.id,
             title=spec.title,
             description=spec.description,
-            kind=AGENT_KIND.get(ResearchAgent(spec.id)) if spec.returns_prospects else None,
+            kind=AGENT_KIND.get(agent) if spec.returns_prospects else None,
             runs_research=spec.returns_prospects,
+            positions=[
+                PositionOut(id=position, label=POSITION_LABELS[position])
+                for position in AGENT_POSITIONS.get(agent, ())
+            ],
+            fields=list(AGENT_FIELDS.get(agent, ())),
+            max_count=max_count(agent),
         )
-        for spec in AGENTS.values()
+        for agent, spec in ((ResearchAgent(spec.id), spec) for spec in AGENTS.values())
     ]
 
 
@@ -132,6 +143,8 @@ def create_research_run(body: RunCreate, session: SessionDep, paths: PathsDep) -
         countries=body.countries,
         organizations=body.organizations,
         campaign_id=body.campaign_id,
+        position=body.position,
+        fields=body.fields,
     )
     try:
         run = create_run(session, paths, request)
