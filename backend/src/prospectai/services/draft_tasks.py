@@ -92,6 +92,7 @@ from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.contact import (
     ADDRESS_REMOVED,
+    NUMBER_REMOVED,
     WRITTEN_EMAIL,
     has_email,
     without_addresses,
@@ -233,7 +234,8 @@ class _DirectTexts(_Texts):
 
 
 def _is_whole(text: str | None) -> bool:
-    return bool(text) and NAME_REMOVED not in text and ADDRESS_REMOVED not in text
+    marks = (NAME_REMOVED, ADDRESS_REMOVED, NUMBER_REMOVED)
+    return bool(text) and not any(mark in text for mark in marks)
 
 
 def _recipient(

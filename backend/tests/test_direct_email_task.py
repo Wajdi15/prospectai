@@ -861,6 +861,23 @@ def test_second_entry_for_a_listed_person_is_not_greeted(
     }
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_number_in_a_name_is_not_greeted(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, known: bool
+) -> None:
+    """A page can show the phone number inside the name, of a person and of the company."""
+    prospect = make_startup(session)
+    prospect.organization.name = "Acme Example 020 7946 0123"
+    for person in session.scalars(sa.select(Contact)):
+        if known:
+            person.full_name = f"{person.full_name} +44 20 7946 0123"
+        else:
+            person.role_title = "Office"
+    session.commit()
+    recipient = task_of(app_paths, start_run(onboarded, prospect, JOBS))["recipient"]
+    assert (recipient["name"], recipient["greeting"]) == (None, "Hello,")
+
+
 # --- the page copy --------------------------------------------------------------------------
 
 
