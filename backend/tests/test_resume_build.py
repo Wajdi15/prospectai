@@ -429,6 +429,40 @@ def test_write_output_and_zip(app_paths):
 
 
 @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="no TeX engine installed")
+def test_real_entries_have_no_comma_before_an_empty_part(app_paths):
+    import io
+
+    from pypdf import PdfReader
+
+    from prospectai.db.models import FactEntry
+    from prospectai.services.resume.latex import entry_line
+    from prospectai.services.resume.template import STARTER_SNIPPET
+
+    entries = {
+        ("Engineer", "Example Labs", "2021 - 2024", "Berlin"): (
+            "Engineer, Example Labs 2021 - 2024, Berlin"
+        ),
+        ("Engineer", "Example Labs", "2021 - 2024", None): "Engineer, Example Labs 2021 - 2024",
+        ("Engineer", "Example Labs", None, "Berlin"): "Engineer, Example Labs Berlin",
+        ("Engineer", None, "2021 - 2024", "Berlin"): "Engineer 2021 - 2024, Berlin",
+        ("Engineer", None, None, None): "Engineer",
+        ("Engineer", "& Co", "{2021}", "#1, Berlin"): "Engineer, & Co {2021}, #1, Berlin",
+    }
+    lines = [
+        entry_line(FactEntry(title=title, organization=company, dates_text=dates, location=place))
+        for title, company, dates, place in entries
+    ]
+    tex = (
+        f"\\documentclass{{article}}\n\\usepackage[T1]{{fontenc}}\n{STARTER_SNIPPET}"
+        "\\pagestyle{empty}\n\\begin{document}\n" + "\n".join(lines) + "\n\\end{document}\n"
+    )
+    result = compile_tex(app_paths, tex, ResumePreferences())
+    assert result.ok, result.log_excerpt
+    shown = PdfReader(io.BytesIO(result.pdf)).pages[0].extract_text().splitlines()
+    assert [" ".join(line.split()) for line in shown] == list(entries.values())
+
+
+@pytest.mark.skipif(shutil.which("pdflatex") is None, reason="no TeX engine installed")
 def test_real_compile_with_accents(app_paths):
     import io
 

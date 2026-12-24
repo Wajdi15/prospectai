@@ -135,7 +135,8 @@ Settings shows this starter snippet. Adapt each definition to your own macros, f
 ```tex
 \newcommand{\paSection}[1]{\section*{#1}}
 \newcommand{\paSummary}[1]{#1\par}
-\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}, #2 \hfill #3, #4\par}
+\newcommand{\paComma}[2]{\ifx\relax#1\relax\else\ifx\relax#2\relax\else, \fi\fi}
+\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}\paComma{#1}{#2}#2 \hfill #3\paComma{#3}{#4}#4\par}
 \newcommand{\paItemsBegin}{\begin{itemize}}
 \newcommand{\paItem}[1]{\item #1}
 \newcommand{\paItemsEnd}{\end{itemize}}

@@ -29,9 +29,12 @@ BLOCK_COMMANDS: dict[str, tuple[str, ...]] = {
     "education": _ENTRY_COMMANDS,
 }
 
+# An entry can have no organization, dates or place. \paComma writes a comma only between two parts
+# that are there: \ifx compares \relax with what follows, which is \relax again for an empty part.
 STARTER_SNIPPET = r"""\newcommand{\paSection}[1]{\section*{#1}}
 \newcommand{\paSummary}[1]{#1\par}
-\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}, #2 \hfill #3, #4\par}
+\newcommand{\paComma}[2]{\ifx\relax#1\relax\else\ifx\relax#2\relax\else, \fi\fi}
+\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}\paComma{#1}{#2}#2 \hfill #3\paComma{#3}{#4}#4\par}
 \newcommand{\paItemsBegin}{\begin{itemize}}
 \newcommand{\paItem}[1]{\item #1}
 \newcommand{\paItemsEnd}{\end{itemize}}
