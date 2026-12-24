@@ -9,6 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from prospectai.services.normalize import clean_text
+
+MAX_OWN_FIELDS = 5
+MAX_OWN_FIELD_LENGTH = 60
+
 FIELDS: dict[str, tuple[str, ...]] = {
     "AI and machine learning": (
         "artificial intelligence", "AI models", "AI systems", "AI methods", "AI algorithms",
@@ -100,6 +105,32 @@ FIELDS: dict[str, tuple[str, ...]] = {
     ),
 }  # fmt: skip
 _BY_LABEL = {label.casefold(): terms for label, terms in FIELDS.items()}
+_LABELS = {label.casefold(): label for label in FIELDS}
+
+
+class FieldError(ValueError):
+    """The chosen fields cannot be used. The text is shown to the user."""
+
+
+def check_fields(fields: list[str]) -> list[str]:
+    """The fields as they go into a task: known ones by their label, the user's own ones cleaned.
+
+    The order stays, because an email names the first field. What is there twice is dropped
+    without a word: nothing is lost.
+    """
+    chosen: dict[str, str] = {}
+    for field in map(clean_text, fields):
+        key = field.casefold()
+        if key:
+            chosen.setdefault(key, _LABELS.get(key, field))
+    if not chosen:
+        raise FieldError("Choose at least one research field.")
+    own = [field for key, field in chosen.items() if key not in _LABELS]
+    if len(own) > MAX_OWN_FIELDS:
+        raise FieldError(f"Add at most {MAX_OWN_FIELDS} fields of your own.")
+    if any(len(field) > MAX_OWN_FIELD_LENGTH for field in own):
+        raise FieldError(f"A field of your own can have at most {MAX_OWN_FIELD_LENGTH} characters.")
+    return list(chosen.values())
 
 
 def field_terms(fields: Iterable[str]) -> list[str]:

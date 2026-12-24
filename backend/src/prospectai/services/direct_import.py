@@ -1,4 +1,4 @@
-"""Checks for results about startups, where no job is advertised.
+"""Checks for results about startups and professors, where no job is advertised.
 
 A result item is refused when it lacks proof that the startup is growing, its website or a
 published way to reach it. Of an accepted item only what may be stored is kept: nothing from
@@ -329,6 +329,18 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
     return CheckedItem(allowed.model_copy(update=stored), signal, warnings)
 
 
+# --- professors -----------------------------------------------------------------------------
+
+
+def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
+    """Refuses every professor until there are checks for them.
+
+    Without an entry in DIRECT_CHECKS they would be stored like an advertised job.
+    """
+    raise DirectItemError("Professors cannot be imported yet.")
+
+
 DIRECT_CHECKS: dict[ProspectKind, Callable[..., CheckedItem]] = {
     ProspectKind.STARTUP: check_startup,
+    ProspectKind.PROFESSOR: check_professor,
 }

@@ -127,10 +127,24 @@ def test_startup_hunter_is_not_offered_what_belongs_to_professors() -> None:
     assert_no_unused_definitions(text)
 
 
+def test_professor_hunter_is_not_offered_what_belongs_to_startups() -> None:
+    schema = structured_output_schema(ResearchAgent.PROFESSOR_HUNTER)
+    definitions = schema["definitions"]
+    assert definitions["SignalType"]["enum"] == ["publication", "project"]
+    assert set(definitions["ResultSignal"]["properties"]) == {"type", "title", "url", "year"}
+    assert set(definitions["ResultGroup"]["properties"]) == {"name", "url"}
+    assert "group" in definitions["ResultItem"]["properties"]
+    text = json.dumps(schema)
+    for word in ("of the startup", "a startup", "growth", "funding", "job posting"):
+        assert word not in text
+    assert_no_unused_definitions(text)
+
+
 def test_only_direct_agents_are_offered_the_fields_of_direct_applications() -> None:
     direct = ("signal", "application_policy", "contact_form")
-    startup = json.dumps(structured_output_schema(ResearchAgent.STARTUP_HUNTER))
-    assert all(f'"{name}"' in startup for name in direct)
+    for agent in (ResearchAgent.STARTUP_HUNTER, ResearchAgent.PROFESSOR_HUNTER):
+        text = json.dumps(structured_output_schema(agent))
+        assert all(f'"{name}"' in text for name in direct)
     for agent in ("job_hunter", "client_hunter", "research_hunter", "company_researcher"):
         text = json.dumps(structured_output_schema(ResearchAgent(agent)))
         assert not [name for name in (*direct, "ResultGroup") if name in text]

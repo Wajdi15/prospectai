@@ -6,7 +6,8 @@ out; never fill them with guesses.
 * `format`: always `"prospectai.research_result.v1"`.
 * `task_id`: copied from the task.
 * `items`: list of opportunities, each with:
-  * `kind`: `job`, `client`, `research` or `startup` (the task's `search.kind`).
+  * `kind`: `job`, `client`, `research`, `startup` or `professor` (the task's
+    `search.kind`).
   * `title`, `url` (http or https, a public page).
   * `organization`: `name`, optional `website` (homepage), `country` (ISO 3166-1
     alpha-2, for example `DE`), `org_type` (`company`, `university`,
@@ -21,17 +22,22 @@ out; never fill them with guesses.
   * `channels` (optional, organization level): `type`, `value`, `source_url`, `excerpt`.
     Types: `published_professional_email`, `published_organizational_email`,
     `unverified_email`, `application_url`, `business_phone`. Emails and phone numbers
-    need an `excerpt` that contains them. Only for startups also `contact_form`, with the
-    page that has the form as `value`.
+    need an `excerpt` that contains them. Only for startups and professors also
+    `contact_form`, with the page that has the form as `value`.
   * `contacts` (optional): `full_name`, `role_title`, `is_decision_maker`,
     `profile_url`, `source_url`, `excerpt` (must show the name), optional `channels`
     (no phone numbers for people).
-  * Only for startups:
-    * `signal`: the growth sign, with `type` (`funding`, `launch`, `growing_team`), `title`,
-      `url` and `date` (ISO date).
+  * Only for startups and professors:
+    * `signal`, for a startup: the growth sign, with `type` (`funding`, `launch`,
+      `growing_team`), `title`, `url` and `date` (ISO date).
+    * `signal`, for a professor: the publication or funded project, with `type` (`publication`,
+      `project`), `title`, `url` and `year` (a number).
     * `application_policy` (`email_ok`, `page_only`, `no_unsolicited`),
-      `application_policy_quote` and `application_policy_url`: what the startup says about
-      applications without an advertised job. Leave all three out when it says nothing.
+      `application_policy_quote` and `application_policy_url`: what the startup or the research
+      group says about applications without an advertised job. Leave all three out when it says
+      nothing.
+  * Only for professors: `group`, the research group, with `name` and `url` (its page). The
+    `organization` is the university.
 * `notes` (optional): anything the user should know, for example why fewer items were
   found.
 
@@ -160,5 +166,88 @@ One entry of `items` for a startup, also with fictional data (the outer object s
   "application_policy": "email_ok",
   "application_policy_quote": "No open position fits? Write to jobs@beta.example.com anyway.",
   "application_policy_url": "https://beta.example.com/careers"
+}
+```
+
+One entry of `items` for a professor, also with fictional data:
+
+```json
+{
+  "kind": "professor",
+  "title": "Query planning for shared databases",
+  "url": "https://cs.uni.example.org/people/robin-sample",
+  "organization": {
+    "name": "Example University",
+    "website": "https://www.uni.example.org",
+    "country": "DE",
+    "org_type": "university"
+  },
+  "group": {
+    "name": "Data Systems Group",
+    "url": "https://cs.uni.example.org/data-systems"
+  },
+  "signal": {
+    "type": "publication",
+    "title": "Learned query plans for databases with many users",
+    "url": "https://publisher.example.com/articles/learned-query-plans",
+    "year": "<YYYY>"
+  },
+  "summary": "Studies how databases plan queries when many users share them. The group builds its prototypes in Python and PostgreSQL.",
+  "fit_notes": "Python, PostgreSQL and the field \"Data and databases\" match the profile and the search.",
+  "evidence": [
+    {
+      "source_url": "https://publisher.example.com/articles/learned-query-plans",
+      "source_title": "Learned query plans for databases with many users",
+      "source_type": "research_database",
+      "retrieved_at": "2026-12-15T09:30:00Z",
+      "excerpt": "Robin Sample and others. We learn query plans for databases that many users share."
+    },
+    {
+      "source_url": "https://cs.uni.example.org/people/robin-sample",
+      "source_type": "official_website",
+      "retrieved_at": "2026-12-15T09:32:00Z",
+      "excerpt": "Research topics: query planning for shared databases"
+    }
+  ],
+  "contacts": [
+    {
+      "full_name": "Robin Sample",
+      "role_title": "Professorin für Datenbanksysteme",
+      "is_decision_maker": true,
+      "source_url": "https://cs.uni.example.org/people/robin-sample",
+      "excerpt": "Prof. Dr. Robin Sample, Professorin für Datenbanksysteme",
+      "channels": [
+        {
+          "type": "published_professional_email",
+          "value": "robin.sample@cs.uni.example.org",
+          "source_url": "https://cs.uni.example.org/people/robin-sample",
+          "excerpt": "E-Mail: robin.sample@cs.uni.example.org"
+        }
+      ]
+    },
+    {
+      "full_name": "Sam Sample",
+      "role_title": "Ansprechpartner für Bewerbungen",
+      "is_decision_maker": false,
+      "source_url": "https://cs.uni.example.org/data-systems/join",
+      "excerpt": "Ansprechpartner für Bewerbungen: Sam Sample"
+    }
+  ],
+  "channels": [
+    {
+      "type": "published_organizational_email",
+      "value": "data-systems@cs.uni.example.org",
+      "source_url": "https://cs.uni.example.org/data-systems",
+      "excerpt": "Office of the group: data-systems@cs.uni.example.org"
+    },
+    {
+      "type": "application_url",
+      "value": "https://cs.uni.example.org/data-systems/join",
+      "source_url": "https://cs.uni.example.org/data-systems"
+    }
+  ],
+  "application_policy": "email_ok",
+  "application_policy_quote": "Doctoral candidates can apply to our group by email at any time.",
+  "application_policy_url": "https://cs.uni.example.org/data-systems/join"
 }
 ```

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import sqlalchemy as sa
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from prospectai.agents import AGENTS, AgentSpec, instructions, result_format_guide
 from prospectai.db.base import utcnow
@@ -42,8 +42,10 @@ from prospectai.services.campaigns import (
     open_campaigns,
     stored_default,
 )
+from prospectai.services.direct import organization_label
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.profile_service import ProfileService
+from prospectai.services.research_fields import FIELDS, FieldError, check_fields
 
 MAX_EXCLUDE_URLS = 100
 # Each result means a personal message and a tailored résumé, so these searches stay small.
@@ -55,9 +57,17 @@ AGENT_POSITIONS: dict[ResearchAgent, tuple[WantedPosition, ...]] = {
         WantedPosition.ANY_SOFTWARE,
         WantedPosition.INTERNSHIP,
     ),
+    ResearchAgent.PROFESSOR_HUNTER: (
+        WantedPosition.DOCTORATE,
+        WantedPosition.RESEARCH_JOB,
+        WantedPosition.RESEARCH_STAY,
+    ),
 }
-# The research fields an agent offers. One without an entry does not use fields.
-AGENT_FIELDS: dict[ResearchAgent, tuple[str, ...]] = {}
+# The research fields an agent offers, next to the user's own. One without an entry does not use
+# fields; the others need at least one.
+AGENT_FIELDS: dict[ResearchAgent, tuple[str, ...]] = {
+    ResearchAgent.PROFESSOR_HUNTER: tuple(FIELDS),
+}
 TASK_RULES = [
     "Every item needs evidence: the exact source URL and an excerpt copied from that page.",
     "Never invent or guess organizations, people, email addresses, phone numbers or opportunities.",
@@ -153,8 +163,11 @@ def run_defaults(
     )
 
 
-def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) -> None:
-    """Refuse a run that lacks what its agent needs, or has what its agent would ignore."""
+def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) -> list[str]:
+    """Refuse a run that lacks what its agent needs, or has what its agent would ignore.
+
+    Returns the research fields for the task, which are not always written as the user did.
+    """
     if request.agent == ResearchAgent.STARTUP_HUNTER and not profile.target_roles:
         raise TaskError("Add at least one target role in Profile first.")
     positions = AGENT_POSITIONS.get(request.agent, ())
@@ -165,11 +178,18 @@ def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) ->
             raise TaskError(f"{spec.title} does not use a position.")
         label = POSITION_LABELS[request.position]
         raise TaskError(f"{spec.title} does not search for this position: {label}.")
-    if request.fields and request.agent not in AGENT_FIELDS:
+    fields: list[str] = []
+    if request.agent in AGENT_FIELDS:
+        try:
+            fields = check_fields(request.fields)
+        except FieldError as exc:
+            raise TaskError(str(exc)) from exc
+    elif request.fields:
         raise TaskError(f"{spec.title} does not use research fields.")
     # The other agents get the names in their task, as they always did.
     if request.organizations and AGENT_KIND[request.agent] in DIRECT_KINDS:
         raise TaskError(f"{spec.title} does not use organization names.")
+    return fields
 
 
 def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:
@@ -187,6 +207,8 @@ def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:
     elif agent in (ResearchAgent.CLIENT_HUNTER, ResearchAgent.COMPANY_RESEARCHER):
         base.services_offered = list(profile.services_offered or [])
         base.target_industries = list(profile.target_industries or [])
+    elif agent == ResearchAgent.PROFESSOR_HUNTER:
+        base.qualifications = qualifications
     elif agent == ResearchAgent.RESEARCH_HUNTER:
         base.qualifications = qualifications
         base.target_industries = list(profile.target_industries or [])
@@ -208,17 +230,20 @@ def known_urls(session: Session, kind: ProspectKind, *, demo: bool) -> list[str]
 
 
 def known_organizations(session: Session, kind: ProspectKind, *, demo: bool) -> list[str]:
-    """Names of the startups or groups that were already found, the last one seen first."""
-    return list(
-        session.scalars(
-            sa.select(Organization.name)
-            .join(Opportunity, Opportunity.organization_id == Organization.id)
-            .where(Opportunity.kind == kind, Opportunity.is_demo == demo)
-            .group_by(Organization.name)
-            .order_by(sa.func.max(Opportunity.last_seen_at).desc(), Organization.name)
-            .limit(MAX_EXCLUDE_URLS)
-        )
+    """Names of the startups or groups that were already found, the last one seen first.
+
+    A group is named with its university, because many universities have one with the same name.
+    """
+    found = session.scalars(
+        sa.select(Organization)
+        .join(Opportunity, Opportunity.organization_id == Organization.id)
+        .where(Opportunity.kind == kind, Opportunity.is_demo == demo)
+        .group_by(Organization.id)
+        .order_by(sa.func.max(Opportunity.last_seen_at).desc(), Organization.name)
+        .options(selectinload(Organization.parent))
     )
+    # Two with the same name take one place.
+    return list(dict.fromkeys(map(organization_label, found)))[:MAX_EXCLUDE_URLS]
 
 
 def build_task(
@@ -232,7 +257,7 @@ def build_task(
     spec = research_agent(request.agent)
     if request.agent == ResearchAgent.COMPANY_RESEARCHER and not request.organizations:
         raise TaskError("Company Researcher needs at least one organization name or website.")
-    _check_wishes(spec, request, profile)
+    fields = _check_wishes(spec, request, profile)
     limit = max_count(request.agent)
     if request.count is not None and request.count > limit:
         raise TaskError(f"This agent finds at most {limit} results per run.")
@@ -261,7 +286,7 @@ def build_task(
             exclude_urls=known_urls(session, kind, demo=demo),
             position=POSITION_LABELS[request.position] if request.position else None,
             position_id=request.position,
-            fields=request.fields,
+            fields=fields,
             exclude_organizations=(known_organizations(session, kind, demo=demo) if direct else []),
         ),
         rules=TASK_RULES,

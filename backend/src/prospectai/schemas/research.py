@@ -61,6 +61,7 @@ AGENT_KIND: dict[ResearchAgent, ProspectKind] = {
     ResearchAgent.RESEARCH_HUNTER: ProspectKind.RESEARCH,
     ResearchAgent.COMPANY_RESEARCHER: ProspectKind.CLIENT,
     ResearchAgent.STARTUP_HUNTER: ProspectKind.STARTUP,
+    ResearchAgent.PROFESSOR_HUNTER: ProspectKind.PROFESSOR,
 }
 
 _COUNTRY_BY_NAME = {name.casefold(): code for code, name in COUNTRIES.items()}
@@ -286,8 +287,9 @@ class ResultOrganization(_ResultModel):
         return domain_of(self.website) if self.website else None
 
 
-# The signals of a startup. The others belong to professors.
+# The signals of a startup, and those of a professor.
 GROWTH_SIGNS = (SignalType.FUNDING, SignalType.LAUNCH, SignalType.GROWING_TEAM)
+RESEARCH_WORK = (SignalType.PUBLICATION, SignalType.PROJECT)
 
 
 class ResultSignal(_ResultModel):

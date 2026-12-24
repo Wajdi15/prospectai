@@ -51,6 +51,7 @@ from prospectai.schemas.research import (
     AGENT_KIND,
     DIRECT_ITEM_FIELDS,
     GROWTH_SIGNS,
+    RESEARCH_WORK,
     ResearchResultDocument,
 )
 from prospectai.schemas.resume import ResumeResult, ReviewResult
@@ -166,6 +167,13 @@ def _fit_to_kind(schema: dict[str, Any], kind: ProspectKind) -> None:
         signal["description"] = "The published growth sign of the startup."
         del signal["properties"]["year"]
         definitions["SignalType"]["enum"] = [sign.value for sign in GROWTH_SIGNS]
+    elif kind == ProspectKind.PROFESSOR:
+        item["description"] = "One professor to write to although no job is advertised."
+        signal = definitions["ResultSignal"]
+        signal["description"] = "One publication or funded project of the professor."
+        del signal["properties"]["date"]
+        definitions["SignalType"]["description"] = "What kind of work it is."
+        definitions["SignalType"]["enum"] = [work.value for work in RESEARCH_WORK]
 
 
 def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:

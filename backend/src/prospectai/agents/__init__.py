@@ -63,6 +63,15 @@ AGENTS: dict[str, AgentSpec] = {
             True,
         ),
         AgentSpec(
+            "professor_hunter",
+            "professor-hunter",
+            "Professor Hunter",
+            "Finds professors and research groups the user can write to although no position is "
+            "advertised, for a ProspectAI research task, with source evidence for every item.",
+            ("WebSearch", "WebFetch"),
+            True,
+        ),
+        AgentSpec(
             "company_researcher",
             "company-researcher",
             "Company Researcher",
