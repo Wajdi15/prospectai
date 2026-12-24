@@ -48,7 +48,10 @@ NAMES = [
     ("Sam Sample PhD", "Sam Sample", EQUAL),
     ("Prof. Sam Sample, M.Sc., MBA", "Sam Sample", EQUAL),
     ("Sam Sample, M.A.", "Sam Sample", EQUAL),
-    ("Dame Wendy Sample", "Wendy Sample", EQUAL),
+    # "Dame" can be a title or a first name, so it is in doubt.
+    ("Dame Wendy Sample", "Wendy Sample", POSSIBLE),
+    ("Dame Sample", "Sam Sample", OTHER),
+    ("Dame Sample", "D. Sample", POSSIBLE),
     # Endings, which say nothing about who it is.
     ("Robert Smith Jr.", "Robert Smith", EQUAL),
     ("Robert Smith, Jr.", "Robert Smith", EQUAL),
@@ -64,7 +67,28 @@ NAMES = [
     ("Sam Sample, FREng, FIEEE", "Sam Sample", EQUAL),
     ("Sam Sample (she/her)", "Sam Sample", EQUAL),
     ("Sam Sample (they/them), PhD", "Sam Sample", EQUAL),
+    ("Sam Sample (er/ihm)", "Sam Sample", EQUAL),
+    ("Sam Sample (any pronouns)", "Sam Sample", EQUAL),
+    ("Sam Sample (PhD)", "Sam Sample", EQUAL),
+    ("Sam Sample (Prof. Dr.)", "Sam Sample", EQUAL),
+    ("Sam Sample ()", "Sam Sample", EQUAL),
+    # Any other remark can be there to tell two people of one name apart.
+    ("Wei Zhang (Databases)", "Wei Zhang (Networks)", CLOSE),
+    ("Wei Zhang (Databases)", "Prof. Wei Zhang (databases)", EQUAL),
+    ("Wei Zhang (Databases)", "Wei Zhang", POSSIBLE),
+    ("Wei Zhang (Databases)", "W. Zhang", POSSIBLE),
+    ("Wei Zhang (Databases)", "Li Zhang (Databases)", OTHER),
     ("R. Smith Jr.", "Robert Smith", POSSIBLE),
+    # Written out behind first names it is the surname, and behind a comma it is not.
+    ("Robert Smith, Junior", "Robert Smith", EQUAL),
+    ("Smith Senior, Robert", "Robert Smith", CLOSE),
+    ("Robert Smith Junior", "Robert Smith", CLOSE),
+    ("Robert Smith Junior", "Robert Smith Jr.", CLOSE),
+    ("Robert Smith Junior", "Robert Smith Senior", OTHER),
+    ("Sam Alex Senior", "Sam Alex", CLOSE),
+    ("Sam Alex Senior", "Sam Senior", POSSIBLE),
+    ("Jo\u00e3o Alex J\u00fanior", "Joao Junior", POSSIBLE),
+    ("Jo\u00e3o Alex J\u00fanior", "Jo\u00e3o Alex Sample", OTHER),
     # But a father and a child are two people.
     ("Robert Smith Jr.", "Robert Smith Sr.", OTHER),
     ("Robert Smith II", "Robert Smith III", OTHER),
@@ -186,6 +210,16 @@ RULES = [
     ("Sam Sample", "Samuel Sample", {"address": True}, SAME),
     ("Sam Sample", "Samuel Sample", {"group": True}, UNCLEAR),
     ("Sam Sample", "Samuel Sample", {}, UNCLEAR),
+    # A remark on one side only: the page can be a list with both.
+    ("Wei Zhang (Databases)", "Wei Zhang", {"page": True}, UNCLEAR),
+    ("Wei Zhang (Databases)", "Wei Zhang", {"address": True}, SAME),
+    ("Wei Zhang (Databases)", "Wei Zhang (Networks)", {"address": True}, UNCLEAR),
+    ("Wei Zhang (Databases)", "Wei Zhang (Networks)", {"group": True}, DIFFERENT),
+    # On one page, but each with an address that the other one does not have.
+    ("Sam Sample", "Sam B. Sample", {"page": True, "apart": True}, UNCLEAR),
+    ("Sam Sample", "Sam B. Sample", {"page": True}, SAME),
+    ("Sam Sample", "Sam Sample", {"page": True, "apart": True}, SAME),
+    ("Sam Sample", "Sam Sample", {"group": True, "apart": True}, SAME),
     ("Sam A. Sample", "Sam Sample", {"address": True}, SAME),
     ("J. Robin Sample", "Robin Sample", {"address": True}, SAME),
     ("Joerg Mueller", "Prof. Dr. J\u00f6rg M\u00fcller", {"address": True}, SAME),
@@ -283,6 +317,17 @@ ADDRESSES = [
         "Sam Sample", {"sam.sample": PERSONAL, "informatik": PERSONAL},
         "S. Sample", {"informatik": PERSONAL}, True, False,
     ),
+    # Nor is it named after somebody whose last name it begins with.
+    (
+        "Sam Berg", {"sam.berg": SHARED, "bergbau": SHARED},
+        "S. Berg", {"sara.berg": SHARED, "bergbau": SHARED}, False, True,
+    ),
+    ("Sam Berg", {"bergbau": PERSONAL}, "S. Berg", {"bergbau": PERSONAL}, True, False),
+    ("Sam Berg", {"berg-werke": PERSONAL}, "S. Berg", {"berg-werke": PERSONAL}, True, False),
+    ("Sam Berg", {"samberg": PERSONAL}, "S. Berg", {"samberg": PERSONAL}, True, True),
+    ("Sam Berg", {"s.berg2": PERSONAL}, "S. Berg", {"s.berg2": PERSONAL}, True, True),
+    ("Sam Berg", {"berg.sam": PERSONAL}, "S. Berg", {"berg.sam": PERSONAL}, True, True),
+    ("Sam Berg", {"berg": SHARED}, "S. Berg", {"berg": SHARED}, True, True),
     # Offices never count, also when they are named after somebody.
     ("Sam Sample", {"dbis-office": PERSONAL}, "S. Sample", {"dbis-office": PERSONAL}, None, True),
     ("Sam Sample", {"sample-lab": PERSONAL}, "S. Sample", {"sample-lab": PERSONAL}, None, True),
@@ -305,9 +350,32 @@ def test_addresses(
         [Address(f"{local}@uni.example.org", personal) for local, personal in found.items()]
         for found in (mine, theirs)
     )
-    expected = Clues(address=address, named=named)
-    assert compare_addresses(name, one, other, two) == expected
-    assert compare_addresses(other, two, name, one) == expected
+    for clues in (
+        compare_addresses(name, one, other, two),
+        compare_addresses(other, two, name, one),
+    ):
+        assert (clues.address, clues.named) == (address, named)
+
+
+@pytest.mark.parametrize(
+    ("mine", "theirs", "expected"),
+    [
+        (["x1"], ["x2"], True),
+        (["x1", "informatik"], ["x2", "informatik"], True),
+        (["x1"], ["x1"], False),
+        (["x1", "x2"], ["x1"], False),
+        (["x1"], [], False),
+        (["dbis-office"], ["ai-office"], False),
+        (["x1"], ["ai-office"], False),
+    ],
+)
+def test_addresses_that_only_one_of_them_has(
+    mine: list[str], theirs: list[str], expected: bool
+) -> None:
+    one, two = (
+        [Address(f"{v}@uni.example.org", SHARED) for v in found] for found in (mine, theirs)
+    )
+    assert compare_addresses("Sam Sample", one, "Sam B. Sample", two).apart is expected
 
 
 @pytest.mark.parametrize(

@@ -417,18 +417,23 @@ LOGIN = f"x12@{HOST}"
     ids=["no address", "typed as an office's", "of the unit", "both"],
 )
 @pytest.mark.parametrize(
-    ("name", "outcome"),
-    [("S. Sample", "rejected"), ("Sam A. Sample", "duplicate"), ("Sam Sample", "duplicate")],
+    "name",
+    ["S. Sample", "Sam A. Sample", "Sam Sample"],
 )
 def test_staff_list_without_an_address_of_their_own(
     onboarded: TestClient,
     session: Session,
     name: str,
-    outcome: str,
     channels: list[dict[str, Any]],
     reverse: bool,
 ) -> None:
-    """An initial on a staff list can be anybody's, so the page alone does not prove it."""
+    """An initial on a staff list can be anybody's, so the page alone does not prove it.
+
+    Nor does it when only the middle name is missing, but each has another address there.
+    """
+    is_apart = email(LOGIN) in channels
+    is_known = name == "Sam Sample" or (name == "Sam A. Sample" and not is_apart)
+    outcome = "duplicate" if is_known else "rejected"
     staff = f"https://{HOST}/people"
 
     def on_the_list(name: str, *channels: dict[str, Any]) -> dict[str, Any]:
@@ -1476,3 +1481,34 @@ def test_waiting_period_for_somebody_who_only_uses_the_address(
     assert found[address]["status"] == "ineligible"
     assert found[address]["reasons"][0].startswith("You wrote to Data Systems Group")
     assert found[SARA]["status"] == "eligible"
+
+
+def test_two_names_on_one_page_with_an_address_each(
+    onboarded: TestClient, session: Session
+) -> None:
+    """Published as addresses of offices, so nothing says that they are personal."""
+    items = [
+        professor(contacts=[sam(email(f"{local}@{HOST}", PROFILE), full_name=name)], channels=[])
+        for name, local in (("Sam Sample", "x1"), ("Sam B. Sample", "x2"))
+    ]
+    reports = [import_professors(onboarded, item)[0] for item in items]
+    assert [report["reason"] for report in reports] == [None, NAMESAKE]
+    # The same address, or none, is still the same person.
+    for ways in ([email(f"x1@{HOST}", PROFILE)], []):
+        again = professor(contacts=[sam(*ways, full_name="Sam B. Sample")])
+        (report,) = import_professors(onboarded, again)
+        assert (report["reason"], report["prospect_id"]) == (KNOWN, reports[0]["prospect_id"])
+
+
+def test_remark_that_tells_two_professors_apart(onboarded: TestClient, session: Session) -> None:
+    people = f"https://{HOST}/people"
+    items = [
+        professor(url=f"{people}?group={remark}",
+                  evidence=[PROOF[0], proof(f"{people}?group={remark}")],
+                  group={"name": f"{remark} Lab", "url": f"https://{HOST}/{remark}"},
+                  contacts=[named(f"Wei Zhang ({remark})", source_url=people)])
+        for remark in ("Databases", "Networks")
+    ]  # fmt: skip
+    reports = import_professors(onboarded, *items)
+    assert [report["reason"] for report in reports] == [None, None]
+    assert len(prospects(session)) == 2

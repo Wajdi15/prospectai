@@ -36,7 +36,7 @@ TITLES = frozenset(
         "universitatsprofessorin", "assistenzprofessor", "assistenzprofessorin", "dr", "drs",
         "dres", "doctor", "doktor", "docteur", "docteure", "pd", "privatdozent",
         "privatdozentin", "doz", "dozent", "dozentin", "docent", "emeritus", "emerita", "ir",
-        "ing", "dipl", "mag", "mcf", "mr", "mrs", "ms", "mx", "mme", "herr", "frau", "sir", "dame",
+        "ing", "dipl", "mag", "mcf", "mr", "mrs", "ms", "mx", "mme", "herr", "frau", "sir",
     }
 )  # fmt: skip
 # Part of a title only when one of those follows: "Jun. Prof. Sam Sample", but not "Jun Sample".
@@ -57,6 +57,8 @@ AFTER_A_TITLE = frozenset(
         "mult", "em", "emer", "apl", "fh", "inform", "inf", "phys", "chem", "publ",
     }
 )  # fmt: skip
+# "Dame Wendy Sample" can be Wendy Sample, but "Dame" is a first name as well.
+MAYBE_A_TITLE = "dame"
 HONORARY = (["h", "c"], ["e", "h"])  # "Dr. h. c.", "Dr. E. h."
 # Behind a name, without their dots. The second half are fellowships and orders.
 DEGREES = frozenset(
@@ -70,6 +72,7 @@ DEGREES = frozenset(
 )  # fmt: skip
 # "Robert Smith Jr." is also called Robert Smith, but he is not Robert Smith Sr.
 GENERATIONS = {"sr": 1, "senior": 1, "jr": 2, "junior": 2, "ii": 2, "iii": 3, "iv": 4}
+SURNAMES_TOO = frozenset({"senior", "junior"})  # "Jo\u00e3o Sample J\u00fanior", without a comma
 DOTTED_GENERATIONS = {"sen": 1, "jun": 2}  # "Hans Smith jun.", but "Kim Sung Jun"
 DOTTED_DEGREES = frozenset({"ma", "ba"})  # "Sam Sample, M.A.", but "Sam Ma"
 _PHRASES = (
@@ -79,7 +82,16 @@ _PHRASES = (
     (re.compile(r"\bma[iî]tre(?:sse)? de conf[eé]rences\b", re.I), "Dr."),
     (re.compile(r"\b(dr|prof)\.(?=[^\W\d_]{2})", re.I), r"\1. "),
 )
-_REMARK = re.compile(r"\s*\([^()]*\)(?=\s*(?:,|$))")  # "(she/her)"
+_REMARK = re.compile(r"\s*\(([^()]*)\)(?=\s*(?:,|$))")  # "(she/her)"
+# Every other remark can be there to tell people apart: "Wei Zhang (Databases)".
+_PRONOUNS = frozenset(
+    {
+        "she", "her", "hers", "he", "him", "his", "they", "them", "theirs", "xe", "xem", "ze",
+        "hir", "zir", "any", "all", "no", "pronouns", "sie", "ihr", "ihre", "er", "ihm", "ihn",
+        "sein", "dey", "deren", "denen", "keine", "pronomen", "elle", "il", "lui", "iel",
+        "pronoms",
+    }
+)  # fmt: skip
 _APOSTROPHES = re.compile(r"['\u2019\u2018`\u00b4\u02bc]")
 _POSSESSIVE = re.compile(r"['\u2019\u00b4]s\b", re.I)
 _PIECES = re.compile(r"[^\W_]+")
@@ -147,6 +159,9 @@ class Clues:
     address: bool | None = None  # a published address of their own, never one of an office
     page: bool | None = None  # `item.url` and the page of the stored professor
     group: bool = False  # the same named group
+    # Each was published with an address that the other one does not have. Nobody says that these
+    # are personal, so it only counts against a name that is not the same.
+    apart: bool = False
     # Whether the common address is named after one of them. "informatik@" can be that of a unit.
     named: bool = True
 
@@ -183,6 +198,7 @@ class _Name:
     last: _Word  # "Example-Sample" as one word
     last_words: tuple[_Word, ...]
     generation: int | None = None
+    remark: frozenset[str] = frozenset()  # of "Wei Zhang (Databases)"
 
     @property
     def words(self) -> tuple[_Word, ...]:
@@ -248,13 +264,15 @@ def _title_length(tokens: Sequence[str], *, after_title: bool) -> int:
 def _is_ending(tokens: Sequence[str]) -> bool:
     """Whether the last of these words is no part of the name.
 
-    "Naoki Ii" and "Sam Junior" have such a last name, so a first and a last name must be left.
+    "Naoki Ii" has such a last name, so a first and a last name must be left.
     """
     last = tokens[-1]
     if _is_degree(last) or ("." in last and _is_title(last)):
         return True
-    is_never_a_name = "".join(_plain_words(last)) in ("jr", "sr")
-    return _generation(last) is not None and (is_never_a_name or len(tokens) > 2)
+    word = "".join(_plain_words(last))
+    if word in SURNAMES_TOO:
+        return False
+    return _generation(last) is not None and (word in ("jr", "sr") or len(tokens) > 2)
 
 
 def _without_titles(text: str) -> tuple[list[str], list[str]]:
@@ -274,6 +292,24 @@ def _words_of(token: str) -> list[_Word]:
         _Word(_spellings(piece), short=len(piece) == 1 or token.endswith(f"{piece}."))
         for piece in _PIECES.findall(token)
     ]
+
+
+def _remark_of(name: str) -> frozenset[str]:
+    """What stands in brackets behind a name, unless it is only pronouns, titles or degrees."""
+    words: set[str] = set()
+    for remark in _REMARK.findall(name):
+        for pattern, replacement in _PHRASES:
+            remark = pattern.sub(replacement, remark)
+        tokens = re.split(r"[\s/,]+", remark)
+        if not all(
+            _PRONOUNS.issuperset(_plain_words(token))
+            or _is_title(token)
+            or _is_degree(token)
+            or _generation(token)
+            for token in tokens
+        ):
+            words.update(_plain_words(remark))
+    return frozenset(words)
 
 
 @lru_cache(maxsize=4096)  # one check compares a list of people with every listed one
@@ -299,6 +335,7 @@ def _parse(name: str) -> _Name | None:
         last=_Word(_spellings("".join(_PIECES.findall(last)))),
         last_words=tuple(_words_of(last)),
         generation=next(filter(None, map(_generation, endings)), None),
+        remark=_remark_of(" ".join(name.split())),
     )
 
 
@@ -327,7 +364,8 @@ def _can_be_one(one: Sequence[_Word], two: Sequence[_Word]) -> bool:
         return _is_within(few, many)
     # "J. Robin Sample" is known as Robin.
     for names, others in ((one, two), (two, one)):
-        if not names[0].short or len(names) == 1 or others[0].short:
+        is_extra = names[0].short or MAYBE_A_TITLE in names[0].spelled
+        if not is_extra or len(names) == 1 or others[0].short:
             continue
         if names[1].equals(others[0]) or _is_short_form(names[1], others[0]):
             return _can_be_one(names[1:], others)
@@ -367,8 +405,10 @@ def _compare(one: _Name, two: _Name) -> Names:
     if one.generation and two.generation and one.generation != two.generation:
         return Names.DIFFERENT
     names = _compare_words(one, two)
-    if names == Names.DIFFERENT and (_are_close(one, two) or _are_close(two, one)):
-        return Names.CLOSE
+    if names == Names.DIFFERENT:
+        return Names.CLOSE if _are_close(one, two) or _are_close(two, one) else names
+    if one.remark != two.remark:
+        return Names.CLOSE if one.remark and two.remark else Names.POSSIBLE
     return names
 
 
@@ -421,7 +461,8 @@ def identify(name: str, other: str, clues: Clues) -> Identity:
         return Identity.UNCLEAR if clues.address or clues.page else Identity.DIFFERENT
     if names == Names.POSSIBLE:
         is_proven = clues.address and clues.named
-        if clues.page and clues.address is not False and _have_first_names(one, two):
+        is_contradicted = clues.address is False or clues.apart
+        if clues.page and not is_contradicted and _have_first_names(one, two):
             is_proven = True
         return Identity.SAME if is_proven else Identity.UNCLEAR
     if clues.address or clues.page:
@@ -433,8 +474,11 @@ def identify(name: str, other: str, clues: Clues) -> Identity:
 def _have_first_names(one: _Name, two: _Name) -> bool:
     """Whether two names that can be one both start with the same written out first name.
 
-    Not "S. Sample", "J. Robin Sample" or "Prof. Sample". "Sample Sam" is only turned.
+    Not "S. Sample", "J. Robin Sample" or "Prof. Sample". "Sample Sam" is only turned. A remark
+    behind one of them can be there because the page has two people of that name.
     """
+    if one.remark != two.remark:
+        return False
     if not one.last.equals(two.last):
         return not any(word.short for word in (*one.words, *two.words))
     if not one.given or not two.given:
@@ -462,6 +506,21 @@ def _is_named_after(value: str, name: _Name | None) -> bool:
     return _has_last_name(value, name)
 
 
+def _is_clearly_named_after(value: str, name: _Name | None) -> bool:
+    """The same, but only digits may follow the last name: "bergbau@" is not that of Sam Berg."""
+    if name is None or is_office_address(value):
+        return False
+    words = _local_words(value)
+    joined = "".join(words)
+    if any(not own.short and not own.spelled.isdisjoint(words) for own in name.given):
+        return True
+    return any(
+        words[-1:] == [spelled] or (len(spelled) >= _LONG_ENOUGH and joined.endswith(spelled))
+        for word in (*name.last_words[-1:], name.last)
+        for spelled in word.spelled
+    )
+
+
 def _has_last_name(value: str, name: _Name) -> bool:
     words = re.split(r"[\W\d_]+", value.partition("@")[0].casefold())
     joined = "".join(words)
@@ -484,21 +543,26 @@ def compare_addresses(
     Everybody at an institute can have "informatik@" next to it. So when each of them has an
     address with the own name, and not the same one, nothing else they share is proof.
     """
-    one, two = _parse(name), _parse(other)
-    addresses, others = list(addresses), list(others)
+    people = (_parse(name), _parse(other))
+    published = [
+        [a for a in given if not is_office_address(a.value)] for given in (addresses, others)
+    ]
     named = [
-        {a.value for a in given if _is_named_after(a.value, person)}
-        for given, person in ((addresses, one), (others, two))
+        {a.value for a in given if _is_clearly_named_after(a.value, person)}
+        for given, person in zip(published, people, strict=True)
     ]
     own = [
-        {a.value for a in given if a.is_personal and not is_office_address(a.value)} | by_name
-        for given, by_name in zip((addresses, others), named, strict=True)
+        {a.value for a in given if a.is_personal or _is_named_after(a.value, person)}
+        for given, person in zip(published, people, strict=True)
     ]
+    mine, theirs = ({a.value for a in given} for given in published)
+    apart = bool(mine - theirs and theirs - mine)
     if all(named) and named[0].isdisjoint(named[1]):
-        return Clues(address=False)
+        return Clues(address=False, apart=apart)
     if common := own[0] & own[1]:
-        return Clues(address=True, named=not common.isdisjoint(named[0] | named[1]))
-    return Clues(address=False if all(own) else None)
+        is_named = not common.isdisjoint(named[0] | named[1])
+        return Clues(address=True, named=is_named, apart=apart)
+    return Clues(address=False if all(own) else None, apart=apart)
 
 
 def _local_words(value: str) -> list[str]:
