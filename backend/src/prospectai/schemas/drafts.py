@@ -163,8 +163,12 @@ class DraftResult(BaseModel):
 
 class ChannelEligibilityOut(BaseModel):
     channel_id: int
+    # Whose channel it is. Two people can have the same name.
+    contact_id: int | None
     contact_name: str | None
     contact_role: str | None
+    # This person is on the do-not-contact list. The reasons say so only where a draft is possible.
+    do_not_contact: bool
     channel_type: ChannelType
     value: str
     source_url: str
@@ -192,6 +196,16 @@ class PersonOut(BaseModel):
     do_not_contact: bool
 
 
+class OpenMessageOut(BaseModel):
+    """The draft or the waiting run that must be finished before another message is written."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    reason: str
+    draft_id: int | None
+    run_id: int | None
+
+
 class EligibilityOut(BaseModel):
     prospect_id: int
     purpose: OutreachPurpose
@@ -203,6 +217,8 @@ class EligibilityOut(BaseModel):
     # The name in the greeting of a message to the suggested channel.
     greets: str | None
     people: list[PersonOut]
+    # Only for startups and professors, where one message at a time is allowed.
+    open_message: OpenMessageOut | None
 
 
 class DraftCreate(BaseModel):

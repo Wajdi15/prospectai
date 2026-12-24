@@ -10,6 +10,7 @@ is imported here, so all of them can import this.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
@@ -248,20 +249,39 @@ def waiting_email_runs(session: Session) -> Iterator[tuple[ResearchRun, DraftTas
             continue
 
 
+@dataclass(frozen=True)
+class OpenMessage:
+    """The message that keeps the place, a draft or a waiting run, and the text for the user."""
+
+    reason: str
+    draft_id: int | None = None
+    run_id: int | None = None
+
+
 def open_message(
     session: Session,
-    organization_id: int,
+    prospect: Prospect,
     *,
     exclude_run_id: int | None = None,
     exclude_draft_id: int | None = None,
-) -> str | None:
-    """The open draft or waiting run of a startup or professor prospect there, by name.
+) -> OpenMessage | None:
+    """Why this startup or professor prospect cannot get a message now. Others always can.
 
+    The message may belong to another startup or professor prospect of the same organization.
     A run's own result and a draft that is being finished exclude themselves.
     """
+    organization = prospect.organization
+    if prospect.kind not in DIRECT_KINDS or organization is None:
+        return None
+
+    def message(what: str, **found: int) -> OpenMessage:
+        name = organization_label(organization)
+        reason = f"There is already an open message to {name} ({what}). Finish or discard it first."
+        return OpenMessage(reason, **found)
+
     prospect_ids = session.scalars(
         sa.select(Prospect.id).where(
-            Prospect.organization_id == organization_id, Prospect.kind.in_(DIRECT_KINDS)
+            Prospect.organization_id == organization.id, Prospect.kind.in_(DIRECT_KINDS)
         )
     ).all()
     draft_ids = session.scalars(
@@ -275,33 +295,8 @@ def open_message(
     )
     for draft_id in draft_ids:
         if draft_id != exclude_draft_id:
-            return f"draft {draft_id}"
+            return message(f"draft {draft_id}", draft_id=draft_id)
     for run, task in waiting_email_runs(session):
         if task.prospect_id in prospect_ids and run.id != exclude_run_id:
-            return f"research run {run.id}"
+            return message(f"research run {run.id}", run_id=run.id)
     return None
-
-
-def open_message_reason(
-    session: Session,
-    prospect: Prospect,
-    *,
-    exclude_run_id: int | None = None,
-    exclude_draft_id: int | None = None,
-) -> str | None:
-    """Why this startup or professor prospect cannot get a message now. Others always can."""
-    organization = prospect.organization
-    if prospect.kind not in DIRECT_KINDS or organization is None:
-        return None
-    what = open_message(
-        session,
-        organization.id,
-        exclude_run_id=exclude_run_id,
-        exclude_draft_id=exclude_draft_id,
-    )
-    if what is None:
-        return None
-    return (
-        f"There is already an open message to {organization_label(organization)} ({what}). "
-        "Finish or discard it first."
-    )

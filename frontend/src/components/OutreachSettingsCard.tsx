@@ -28,11 +28,13 @@ const EMPTY_RULE: CountryRule = {
 function RuleEditor({
   row,
   outcomes,
+  busy,
   onSave,
   onCancel,
 }: {
   row: { country: string; country_name: string; rule: CountryRule };
   outcomes: Record<RuleOutcome, string>;
+  busy: boolean;
   onSave: (rule: CountryRule) => void;
   onCancel: () => void;
 }) {
@@ -89,7 +91,7 @@ function RuleEditor({
         />
       </div>
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => onSave(rule)}>
+        <Button size="sm" disabled={busy} onClick={() => onSave(rule)}>
           Save rule
         </Button>
         <Button size="sm" variant="ghost" onClick={onCancel}>
@@ -208,12 +210,14 @@ function WaitingPeriod({
   label,
   hint,
   saved,
+  busy,
   onSave,
 }: {
   id: string;
   label: string;
   hint: string;
   saved: number;
+  busy: boolean;
   onSave: (days: number) => void;
 }) {
   const [value, setValue] = useState(String(saved));
@@ -237,7 +241,7 @@ function WaitingPeriod({
         <Button
           size="sm"
           variant="outline"
-          disabled={!valid || days === saved}
+          disabled={busy || !valid || days === saved}
           onClick={() => onSave(days)}
         >
           Save
@@ -256,6 +260,7 @@ export function OutreachSettingsCard() {
   const [editing, setEditing] = useState<{ country: string; country_name: string; rule: CountryRule } | null>(null);
   const [newCountry, setNewCountry] = useState("");
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -265,13 +270,17 @@ export function OutreachSettingsCard() {
     api.options().then(setOptions).catch(() => setOptions(null));
   }, []);
 
+  // One save at a time: each of them sends or replaces values that another one could change.
   const apply = async (action: () => Promise<OutreachRules>, done: string) => {
+    setBusy(true);
     try {
       setData(await action());
       setEditing(null);
       setMessage({ kind: "info", text: `${done} Every prospect was checked again.` });
     } catch (e) {
       setMessage({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -288,6 +297,7 @@ export function OutreachSettingsCard() {
       key={editing.country}
       row={editing}
       outcomes={data?.outcomes ?? ({} as Record<RuleOutcome, string>)}
+      busy={busy}
       onSave={(rule) =>
         apply(() => api.setRule(editing.country, rule), `Saved the rule for ${editing.country_name}.`)
       }
@@ -320,6 +330,7 @@ export function OutreachSettingsCard() {
               id="cooldown"
               label="Days between client messages to the same organization"
               saved={data.client_cooldown_days}
+              busy={busy}
               hint="There is never a second message to the same address for the same prospect."
               onSave={(client_cooldown_days) =>
                 apply(
@@ -336,6 +347,7 @@ export function OutreachSettingsCard() {
               id="direct-cooldown"
               label="Days between messages to the same startup or research group"
               saved={data.direct_cooldown_days}
+              busy={busy}
               hint="After you mark a message to one of them as sent, no new draft can be written to anybody there for this many days (0 turns this off)."
               onSave={(direct_cooldown_days) =>
                 apply(
@@ -394,6 +406,7 @@ export function OutreachSettingsCard() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={busy}
                       onClick={() =>
                         apply(
                           () => api.resetRule(row.country),

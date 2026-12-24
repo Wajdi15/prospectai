@@ -521,7 +521,10 @@ def channel_rank(
     named: bool,
     role_title: str | None,
 ) -> int:
-    """Order of one way to write. Pages and forms keep their place even with a name on them."""
+    """Order of one way to write. Pages and forms keep their place even with a name on them.
+
+    A person's phone number stands with the person, although no draft is ever written for it.
+    """
     if kind not in ORDERED_KINDS:
         return OTHER
     professor = kind == ProspectKind.PROFESSOR
@@ -529,10 +532,10 @@ def channel_rank(
         return 4 if professor else 6
     if channel_type == ChannelType.CONTACT_FORM:
         return 5 if professor else 7
-    if channel_type not in EMAIL_TYPES:
-        return OTHER
     if named:
         return person_rank(kind, role_title)
+    if channel_type not in EMAIL_TYPES:
+        return OTHER
     if professor:
         return 3
     return 4 if is_application_address(value) else 5

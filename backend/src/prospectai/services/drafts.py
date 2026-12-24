@@ -162,9 +162,9 @@ def ensure_no_open_draft(
 ) -> None:
     """`exclude_run_id` is the run whose result is stored now: it does not wait any more."""
     # The change by store() is flushed first and takes the write lock: two starts never both pass.
-    reason = direct.open_message_reason(session, prospect, exclude_run_id=exclude_run_id)
-    if reason is not None:
-        raise DraftError(reason)
+    message = direct.open_message(session, prospect, exclude_run_id=exclude_run_id)
+    if message is not None:
+        raise DraftError(message.reason)
     existing = open_draft(session, prospect.id, channel_id)
     if existing is not None:
         raise DraftError(
@@ -383,9 +383,9 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     if draft.sent_at is not None:
         raise DraftError("This draft was already sent.")
     found = target(session, preferences, draft.prospect_id, draft.contact_channel_id)
-    reason = direct.open_message_reason(session, found.prospect, exclude_draft_id=draft.id)
-    if reason is not None:
-        raise DraftError(reason)
+    message = direct.open_message(session, found.prospect, exclude_draft_id=draft.id)
+    if message is not None:
+        raise DraftError(message.reason)
     ensure_nobody_listed_is_named(found, draft.subject, draft.body)
     # Rules or the profile may have changed since the draft was written.
     draft.requirements = [r.value for r in found.channel.requirements]

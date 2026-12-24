@@ -38,8 +38,10 @@ const QUOTE = "Please use our careers page.";
 function channel(id: number, rank: number, extra: Partial<ChannelEligibility> = {}): ChannelEligibility {
   return {
     channel_id: id,
+    contact_id: null,
     contact_name: null,
     contact_role: null,
+    do_not_contact: false,
     channel_type: "published_organizational_email",
     value: "jobs@acme.example.com",
     source_url: `${SITE}/contact`,
@@ -56,6 +58,7 @@ function channel(id: number, rank: number, extra: Partial<ChannelEligibility> = 
 }
 
 const cto = channel(11, 1, {
+  contact_id: 7,
   contact_name: "Sam Sample",
   contact_role: "CTO",
   channel_type: "published_professional_email",
@@ -70,6 +73,19 @@ const page = channel(13, 6, {
   form: "application_page",
   rank_label: "Application page",
 });
+/** A phone number. The backend never allows a draft for one. */
+const PHONE_REASON = "Phone numbers are for calling. ProspectAI drafts emails and application messages only.";
+const phone = (id: number, rank: number, value: string, extra: Partial<ChannelEligibility> = {}) =>
+  channel(id, rank, {
+    channel_type: "business_phone",
+    value,
+    status: "ineligible",
+    form: "none",
+    rank_label: "Other",
+    reasons: [PHONE_REASON],
+    requirements: [],
+    ...extra,
+  });
 const ceo: PersonWithoutAddress = {
   name: "Robin Sample",
   role: "CEO",
@@ -90,6 +106,7 @@ function eligibility(extra: Partial<Eligibility> = {}): Eligibility {
     suggested_channel_id: 11,
     greets: "Sam Sample",
     people: [ceo],
+    open_message: null,
     ...extra,
   };
 }
@@ -419,6 +436,153 @@ describe("Who to write to", () => {
   });
 });
 
+describe("One entry per person", () => {
+  const entry = async (index: number) => within((await contactEntries())[index]);
+
+  it("puts all addresses and the phone number of a person into one entry", async () => {
+    const create = vi.spyOn(api, "createDraft").mockResolvedValue(draft);
+    const second = { ...cto, channel_id: 21, value: "sam@acme.example.com" };
+    const number = phone(20, 1, "+49 30 5550102", {
+      contact_id: 7, contact_name: "Sam Sample", contact_role: "CTO", rank_label: "Head of engineering",
+    });
+    const user = userEvent.setup();
+    showProspect(detail(), eligibility({ channels: [number, cto, second, jobs] }));
+    expect(await contactEntries()).toHaveLength(3);
+    const sam = await entry(0);
+    expect(sam.getAllByText("Sam Sample")).toHaveLength(1);
+    expect(sam.getAllByText("Head of engineering")).toHaveLength(1);
+    expect(sam.getAllByText("Suggested")).toHaveLength(1);
+    expect(sam.getByText("sam.sample@acme.example.com")).toBeInTheDocument();
+    expect(sam.getByText("Phone: +49 30 5550102")).toBeInTheDocument();
+    expect(sam.queryByText(PHONE_REASON)).not.toBeInTheDocument();
+    expect(sam.queryByText("No published address")).not.toBeInTheDocument();
+    const buttons = sam.getAllByRole("button", { name: "Write a draft" });
+    expect(buttons).toHaveLength(2);
+    await user.click(buttons[1]);
+    expect(create).toHaveBeenCalledWith(3, 21);
+  });
+
+  it("shows somebody with only a phone number at the rank of their role", async () => {
+    const robin = phone(20, 2, "+49 30 5550101", {
+      contact_id: 8, contact_name: "Robin Sample", contact_role: "CEO", rank_label: "Company head",
+    });
+    showProspect(detail(), eligibility({ channels: [cto, robin, jobs], people: [] }));
+    const second = await entry(1);
+    expect(second.getByText("Robin Sample")).toBeInTheDocument();
+    expect(second.getByText("Company head")).toBeInTheDocument();
+    expect(second.getByText("No published address")).toBeInTheDocument();
+    expect(second.getByText("Phone: +49 30 5550101")).toBeInTheDocument();
+    expect(second.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("says that somebody with only a phone number is on the do-not-contact list", async () => {
+    const robin = phone(20, 2, "+49 30 5550101", {
+      contact_id: 8, contact_name: "Robin Sample", contact_role: "CEO", rank_label: "Company head",
+      do_not_contact: true,
+    });
+    showProspect(detail(), eligibility({ channels: [cto, robin], people: [] }));
+    expect((await entry(1)).getByText("On your do-not-contact list.")).toBeInTheDocument();
+  });
+
+  it("keeps two people with the same name apart", async () => {
+    const other = { ...cto, channel_id: 21, contact_id: 9, value: "s.sample@acme.example.com" };
+    showProspect(detail(), eligibility({ channels: [cto, other], people: [] }));
+    expect(await contactEntries()).toHaveLength(2);
+  });
+
+  it("lists phone numbers without a person at the end", async () => {
+    const kim = { ...ceo, name: "Kim Example", role: "Accountant", rank: 99, rank_label: "Other" };
+    showProspect(detail(), eligibility({ channels: [cto, phone(20, 99, "+49 30 5550100")], people: [kim] }));
+    expect((await entry(1)).getByText("Kim Example")).toBeInTheDocument();
+    const last = await entry(2);
+    expect(last.getByText("+49 30 5550100")).toBeInTheDocument();
+    expect(last.getByText(PHONE_REASON)).toBeInTheDocument();
+    expect(last.queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("An open message to the same place", () => {
+  const reason = (what: string) =>
+    `There is already an open message to Acme Example (${what}). Finish or discard it first.`;
+  const openDraft = { reason: reason("draft 5"), draft_id: 5, run_id: null };
+  const writeButtons = () => screen.queryAllByRole("button", { name: /Write a draft|Ask Claude/ });
+
+  it("replaces every write button by one link to the draft", async () => {
+    showProspect(
+      detail(),
+      eligibility({ channels: [{ ...cto, open_draft_id: 5 }, jobs, page], open_message: openDraft }),
+    );
+    const notice = await screen.findByText(openDraft.reason);
+    const entries = await contactEntries();
+    expect(
+      notice.compareDocumentPosition(entries[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(writeButtons()).toHaveLength(0);
+    expect(screen.queryByText("Draft allowed")).not.toBeInTheDocument();
+    // Above the list, and at the entry it was written for.
+    const links = screen.getAllByRole("link", { name: "Open draft" });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/drafts/5", "/drafts/5"]);
+    expect(within(entries[0]).getByRole("link", { name: "Open draft" })).toBe(links[1]);
+  });
+
+  it("links to a waiting run of the Email Writer", async () => {
+    const message = { reason: reason("research run 21"), draft_id: null, run_id: 21 };
+    showProspect(detail(), eligibility({ open_message: message }));
+    expect(await screen.findByText(message.reason)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open run" })).toHaveAttribute("href", "/research/21");
+    expect(writeButtons()).toHaveLength(0);
+  });
+
+  it("also counts the draft of another prospect there", async () => {
+    const message = { reason: reason("draft 31"), draft_id: 31, run_id: null };
+    showProspect(professor, eligibility({ open_message: message }));
+    expect(await screen.findByRole("link", { name: "Open draft" })).toHaveAttribute("href", "/drafts/31");
+    expect(writeButtons()).toHaveLength(0);
+  });
+
+  it("gives the buttons back after the draft was discarded", async () => {
+    let open = true;
+    vi.spyOn(api, "prospect").mockResolvedValue(detail());
+    vi.spyOn(api, "eligibility").mockImplementation(async () =>
+      eligibility({ open_message: open ? openDraft : null }),
+    );
+    vi.spyOn(api, "draft").mockResolvedValue(draft);
+    vi.spyOn(api, "discardDraft").mockImplementation(async () => {
+      open = false;
+      return { ...draft, status: "discarded" };
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/prospects/3"]}>
+        <Routes>
+          <Route path="/prospects/:id" element={<ProspectDetailPage />} />
+          <Route path="/drafts/:id" element={<DraftPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole("link", { name: "Open draft" }));
+    await user.click(await screen.findByRole("button", { name: "Discard draft" }));
+    expect(await screen.findByText("Discarded.")).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: draft.prospect_title }));
+    await contactEntries();
+    expect(writeButtons().length).toBeGreaterThan(0);
+    expect(screen.queryByText(openDraft.reason)).not.toBeInTheDocument();
+  });
+
+  it("notices a draft that was finished in another tab", async () => {
+    showProspect(detail(), eligibility({ open_message: openDraft }));
+    expect(await screen.findByText(openDraft.reason)).toBeInTheDocument();
+    const check = vi.spyOn(api, "eligibility").mockResolvedValue(eligibility());
+    check.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(writeButtons().length).toBeGreaterThan(0));
+    // Nothing is waited for any more, so coming back again asks for nothing.
+    window.dispatchEvent(new Event("focus"));
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+});
+
 // --- growth sign and research ---------------------------------------------------------------
 
 describe("Growth sign and research", () => {
@@ -618,17 +782,32 @@ describe("Résumé of a draft", () => {
     expect(screen.getByRole("button", { name: "Download résumé version 2 (PDF)" })).toBeInTheDocument();
   });
 
-  it("says next to copied text that the chosen résumé has no current PDF", async () => {
-    vi.spyOn(api, "exportDraft").mockResolvedValue({
-      recipient: draft.recipient, subject: draft.subject, text: "The text", is_email: true,
-    });
+  it("shows the refusal when the chosen résumé was changed since", async () => {
+    const refusal =
+      "Résumé version 3 changed after it was attached. Build it again, or choose another or none.";
+    vi.spyOn(api, "exportDraft").mockRejectedValue(new ApiError(409, refusal, refusal));
     const user = userEvent.setup();
     showDraft({ ...withResume, resume_id: 10, status: "approved" });
     await user.click(await screen.findByRole("button", { name: "Show the final text" }));
-    expect(
-      await screen.findByText("The chosen résumé was changed since: build it again, or choose another or none."),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.queryByLabelText("Final text")).not.toBeInTheDocument();
     expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+
+  it("asks to build a résumé again only while the draft can be changed", async () => {
+    const changed = { ...withResume, resume_id: 10 };
+    const { unmount } = showDraft(changed);
+    expect(await screen.findByText(/Build this résumé again/)).toBeInTheDocument();
+    unmount();
+    showDraft({ ...changed, status: "exported", sent_at: "2026-12-24T12:00:00Z" });
+    expect(await screen.findByLabelText("Résumé")).toBeDisabled();
+    expect(screen.queryByText(/Build this résumé again/)).not.toBeInTheDocument();
+  });
+
+  it("describes a contact form and an application page alike", async () => {
+    showDraft({ ...pageDraft, recipient: `${SITE}/contact` });
+    expect(await screen.findByRole("link", { name: /the page/ })).toHaveAttribute("href", `${SITE}/contact`);
+    expect(screen.queryByText(/application page/)).not.toBeInTheDocument();
   });
 
   it("has no reminder when no résumé is chosen", async () => {
@@ -780,6 +959,29 @@ describe("Waiting period", () => {
     expect(put).toHaveBeenCalledWith({ client_cooldown_days: 60, direct_cooldown_days: 0 });
     expect(await screen.findByText(/^Saved\./)).toBeInTheDocument();
     expect(input).toHaveValue(0);
+  });
+
+  it("waits for one save before the next, so that no value is lost", async () => {
+    let finish = (_rules: OutreachRules) => {};
+    const put = vi
+      .spyOn(api, "setCooldowns")
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValue({ ...rules, client_cooldown_days: 30, direct_cooldown_days: 10 });
+    const user = userEvent.setup();
+    const { input, save } = await open();
+    const client = screen.getByLabelText("Days between client messages to the same organization");
+    const saveClient = within(client.parentElement!).getByRole("button", { name: "Save" });
+    await user.clear(input);
+    await user.type(input, "10");
+    await user.clear(client);
+    await user.type(client, "30");
+    await user.click(save);
+    expect(save).toBeDisabled();
+    expect(saveClient).toBeDisabled();
+    finish({ ...rules, direct_cooldown_days: 10 });
+    await waitFor(() => expect(saveClient).toBeEnabled());
+    await user.click(saveClient);
+    expect(put).toHaveBeenLastCalledWith({ client_cooldown_days: 30, direct_cooldown_days: 10 });
   });
 
   it.each(["3651", "-1", "1.5"])("does not accept %s days", async (days) => {

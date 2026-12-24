@@ -143,6 +143,33 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     assert suggested(found) == JOBS and found["greets"] == "Sam Sample"
 
 
+def test_phone_numbers_stand_with_their_person(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session)
+    phone = ChannelType.BUSINESS_PHONE
+    people = {person.full_name: person for person in session.scalars(sa.select(Contact))}
+    add_channel(session, prospect.organization, phone, "+49 30 5550100")
+    add_channel(session, people["Robin Sample"], phone, "+49 30 5550101")
+    add_channel(session, people["Sam Sample"], phone, "+49 30 5550102")
+    do_not_contact(onboarded, session, "Robin Sample")
+    found = eligibility(onboarded, prospect.id)
+    sam, robin = people["Sam Sample"].id, people["Robin Sample"].id
+    rows = [
+        (c["value"], c["rank"], c["contact_id"], c["do_not_contact"]) for c in found["channels"]
+    ]
+    assert rows == [
+        (CTO, 1, sam, False),
+        ("+49 30 5550102", 1, sam, False),
+        ("+49 30 5550101", 2, robin, True),
+        (JOBS, 4, None, False),
+        (INFO, 5, None, False),
+        (PAGE, 6, None, False),
+        ("+49 30 5550100", OTHER, None, False),
+    ]
+    # Nothing can be written to a number, whoever it belongs to.
+    assert suggested(found) == CTO and found["people"] == []
+    assert {c["status"] for c in found["channels"] if c["value"].startswith("+")} == {"ineligible"}
+
+
 def test_detail_shows_signal_position_and_policy(onboarded: TestClient, session: Session) -> None:
     quote = "Please use our careers page."
     startup = make_startup(session, application_policy="page_only", application_policy_quote=quote)
@@ -503,6 +530,50 @@ def test_one_open_message_per_startup(onboarded: TestClient, session: Session) -
     assert write_to(onboarded, second, INFO).status_code == 201
 
 
+def test_eligibility_names_the_open_message(onboarded: TestClient, session: Session) -> None:
+    """The page needs it to hide buttons that would only lead to a refusal."""
+    prospect = make_startup(session)
+    organization = prospect.organization
+    second = add_prospect(
+        session, organization, ProspectKind.STARTUP, "Launches", "https://example.org/2"
+    )
+    offer = add_prospect(
+        session, organization, ProspectKind.CLIENT, "Offer", "https://example.org/offer"
+    )
+    elsewhere = make_startup(session, name="Other Example")
+
+    def shown(row: Prospect) -> Any:
+        return eligibility(onboarded, row.id)["open_message"]
+
+    assert shown(prospect) is None
+    draft_id = write_to(onboarded, prospect, CTO).json()["id"]
+    refusal = write_to(onboarded, second, INFO).json()["detail"]
+    message = {"reason": refusal, "draft_id": draft_id, "run_id": None}
+    assert f"(draft {draft_id})" in refusal
+    assert shown(prospect) == shown(second) == message
+    assert shown(offer) is None and shown(elsewhere) is None
+    assert onboarded.post(f"/api/drafts/{draft_id}/discard").status_code == 200
+    assert shown(prospect) is None
+
+    run_id = start_run(onboarded, second, CTO)["id"]
+    refusal = write_to(onboarded, prospect, INFO).json()["detail"]
+    message = {"reason": refusal, "draft_id": None, "run_id": run_id}
+    assert f"(research run {run_id})" in refusal
+    assert shown(prospect) == shown(second) == message
+    assert shown(offer) is None and shown(elsewhere) is None
+    assert onboarded.post(f"/api/research/runs/{run_id}/cancel").status_code == 200
+    assert shown(prospect) is None
+    send(onboarded, prospect, CTO)
+    assert shown(prospect) is None
+
+
+def test_open_message_to_a_name_with_braces(onboarded: TestClient, session: Session) -> None:
+    prospect = make_startup(session, name="Curly {Example}")
+    assert write_to(onboarded, prospect, "sam.sample@curly.example.com").status_code == 201
+    message = eligibility(onboarded, prospect.id)["open_message"]
+    assert "an open message to Curly {Example} (draft " in message["reason"]
+
+
 def test_other_startups_and_groups_do_not_count(onboarded: TestClient, session: Session) -> None:
     first, second = make_startup(session), make_startup(session, name="Other Example")
     assert write_to(onboarded, first, CTO).status_code == 201
@@ -523,7 +594,7 @@ def test_draft_without_its_channel_still_counts(onboarded: TestClient, session: 
         session.scalars(sa.select(ContactChannel).where(ContactChannel.value == CTO)).one()
     )
     session.commit()
-    assert direct.open_message(session, prospect.organization_id) == f"draft {draft_id}"
+    assert direct.open_message(session, prospect).draft_id == draft_id
     assert write_to(onboarded, prospect, INFO).status_code == 409
 
 
@@ -531,7 +602,7 @@ def test_open_draft_can_be_finished(onboarded: TestClient, session: Session) -> 
     """It is the one open message, so it does not block itself."""
     prospect = make_startup(session)
     send(onboarded, prospect, CTO)
-    assert direct.open_message(session, prospect.organization_id) is None
+    assert direct.open_message(session, prospect) is None
 
 
 @pytest.mark.parametrize("step", ["approve", "export", "export.eml"])

@@ -291,7 +291,7 @@ function DraftEditor({ id }: { id: number }) {
               To: <span className="break-all font-medium">{draft.recipient_name ? `${draft.recipient_name} <${draft.recipient}>` : draft.recipient}</span>
               {!isEmail && (
                 <>
-                  {" "}· paste it into the <ExternalLink href={draft.recipient}>application page</ExternalLink>
+                  {" "}· paste it into <ExternalLink href={draft.recipient}>the page</ExternalLink>
                 </>
               )}
             </CardDescription>

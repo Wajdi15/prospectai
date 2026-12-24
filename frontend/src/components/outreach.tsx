@@ -139,6 +139,14 @@ export function useOutreach({ prospectId, claudeMode, onChanged }: Omit<Outreach
     load();
   }, [load]);
 
+  // The open message may be finished or discarded in another tab.
+  const waiting = Boolean(result?.open_message);
+  useEffect(() => {
+    if (!waiting) return;
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [waiting, load]);
+
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -198,6 +206,7 @@ export function ChannelDetails({
   /** Something else is the main action, so writing a draft steps back. */
   secondary?: boolean;
 }) {
+  const writable = c.status === "eligible" && !outreach.result?.open_message;
   return (
     <>
       {c.reasons.length > 0 && (
@@ -207,7 +216,7 @@ export function ChannelDetails({
           ))}
         </ul>
       )}
-      {c.status === "eligible" && c.requirements.length > 0 && (
+      {writable && c.requirements.length > 0 && (
         <p className="text-xs text-muted-foreground">
           The draft will include: {c.requirements.map((r) => REQUIREMENT_TEXT[r]).join(", ")}.
         </p>
@@ -221,7 +230,7 @@ export function ChannelDetails({
             <Link to={`/drafts/${c.open_draft_id}`}>Open draft</Link>
           </Button>
         ) : (
-          c.status === "eligible" && (
+          writable && (
             <>
               <Button
                 size="sm"
@@ -297,10 +306,8 @@ export function OutreachPanel({ organizationId, ...props }: OutreachProps) {
   return (
     <div className="space-y-4 text-sm">
       <p className="text-muted-foreground">
-        {result.purpose === "application"
-          ? "An application or inquiry about a published opening."
-          : "A client message offering your services: country rules apply."}{" "}
-        Checked {formatDateTime(result.checked_at)}. A high score never overrides this check.
+        An application or inquiry about a published opening. Checked{" "}
+        {formatDateTime(result.checked_at)}. A high score never overrides this check.
       </p>
       {error && <Alert variant="error">{error}</Alert>}
       {result.channels.length === 0 && (

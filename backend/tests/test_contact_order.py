@@ -568,6 +568,12 @@ def test_named_address_uses_the_role():
     assert rank_of(ProspectKind.STARTUP, "sam@example.com", named=True, role="CTO") == 1
 
 
+def test_phone_number_of_a_person_uses_the_role():
+    phone = {"value": "+49 30 5550100", "channel": ChannelType.BUSINESS_PHONE, "named": True}
+    assert rank_of(ProspectKind.STARTUP, role="CTO", **phone) == 1
+    assert rank_of(ProspectKind.JOB, role="CTO", **phone) == OTHER
+
+
 def test_named_address_without_a_role_is_other():
     assert rank_of(ProspectKind.STARTUP, "jobs@example.com", named=True) == OTHER
 

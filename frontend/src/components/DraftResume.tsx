@@ -69,13 +69,15 @@ export function ResumeSelect({
           </option>
         ))}
       </Select>
-      <p className="text-xs text-muted-foreground">
-        {value === null
-          ? "The email file has no attachment."
-          : changedSince && value === stored
-            ? "Build this résumé again, or choose another or none, before you download the email file."
-            : "The PDF is attached to the email file."}
-      </p>
+      {editable && (
+        <p className="text-xs text-muted-foreground">
+          {value === null
+            ? "The email file has no attachment."
+            : changedSince && value === stored
+              ? "Build this résumé again, or choose another or none, before you download the email file."
+              : "The PDF is attached to the email file."}
+        </p>
+      )}
     </div>
   );
 }
@@ -93,12 +95,9 @@ export function PdfToAdd({ draft, isEmail }: { draft: Draft; isEmail: boolean })
     ? draft.resume_choices.find((c) => c.id === draft.resume_id)
     : resumes?.filter((r) => r.outputs.pdf).sort((a, b) => b.version - a.version)[0];
   if (!pdf) {
-    return (
-      <p className="text-muted-foreground">
-        {isEmail
-          ? "The chosen résumé was changed since: build it again, or choose another or none."
-          : `${NO_PDF}, so there is no file to add.`}
-      </p>
+    // There is no final text for an email whose résumé cannot be attached.
+    return isEmail ? null : (
+      <p className="text-muted-foreground">{`${NO_PDF}, so there is no file to add.`}</p>
     );
   }
   return (

@@ -532,8 +532,12 @@ export type ActivityKind =
 
 export interface ChannelEligibility {
   channel_id: number;
+  /** Whose channel it is. Two people can have the same name. */
+  contact_id: number | null;
   contact_name: string | null;
   contact_role: string | null;
+  /** This person is on the do-not-contact list. */
+  do_not_contact: boolean;
   channel_type: ChannelType;
   value: string;
   source_url: string;
@@ -558,6 +562,13 @@ export interface PersonWithoutAddress {
   do_not_contact: boolean;
 }
 
+/** The draft or waiting run to finish before another message can be written there. */
+export interface OpenMessage {
+  reason: string;
+  draft_id: number | null;
+  run_id: number | null;
+}
+
 export interface Eligibility {
   prospect_id: number;
   purpose: OutreachPurpose;
@@ -569,6 +580,8 @@ export interface Eligibility {
   /** The name in the greeting of a message to the suggested channel. */
   greets: string | null;
   people: PersonWithoutAddress[];
+  /** Only for startups and professors. It may belong to another prospect at the same place. */
+  open_message: OpenMessage | null;
 }
 
 export interface Draft {

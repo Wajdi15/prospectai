@@ -24,6 +24,8 @@ const eligibility: Eligibility = {
   channels: [
     {
       channel_id: 11,
+      contact_id: null,
+      do_not_contact: false,
       contact_name: null,
       contact_role: null,
       channel_type: "published_organizational_email",
@@ -40,6 +42,8 @@ const eligibility: Eligibility = {
     },
     {
       channel_id: 12,
+      contact_id: 7,
+      do_not_contact: false,
       contact_name: "Sam Sample",
       contact_role: "CTO",
       channel_type: "published_professional_email",
@@ -58,6 +62,7 @@ const eligibility: Eligibility = {
   suggested_channel_id: 11,
   greets: null,
   people: [],
+  open_message: null,
 };
 
 const draft: Draft = {

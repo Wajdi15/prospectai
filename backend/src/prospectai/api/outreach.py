@@ -10,6 +10,7 @@ from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import (
     ChannelEligibilityOut,
     EligibilityOut,
+    OpenMessageOut,
     OutreachSettingsIn,
     PersonOut,
     RuleRow,
@@ -65,8 +66,10 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
         channels.append(
             ChannelEligibilityOut(
                 channel_id=item.channel.id,
+                contact_id=item.contact.id if item.contact else None,
                 contact_name=item.contact.full_name if item.contact else None,
                 contact_role=item.contact.role_title if item.contact else None,
+                do_not_contact=bool(item.contact and item.contact.id in result.do_not_contact),
                 channel_type=item.channel.channel_type,
                 value=item.channel.value,
                 source_url=item.channel.source_url,
@@ -81,6 +84,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
             )
         )
     greeted = result.suggested.greets if result.suggested else None
+    message = direct.open_message(session, prospect)
     return EligibilityOut(
         prospect_id=prospect.id,
         purpose=result.purpose,
@@ -101,6 +105,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
             )
             for person in result.people
         ],
+        open_message=OpenMessageOut.model_validate(message) if message else None,
     )
 
 
