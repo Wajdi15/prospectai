@@ -175,9 +175,12 @@ def ensure_no_open_draft(
 
 def evidence_ids(session: Session, target: DraftTarget) -> list[int]:
     prospect = target.prospect
-    conditions = [Evidence.contact_channel_id == target.channel.channel.id]
+    channel = target.channel
+    conditions = [direct.channel_evidence(prospect, channel.channel, channel.contact)]
     if prospect.opportunity_id is not None:
-        conditions.append(Evidence.opportunity_id == prospect.opportunity_id)
+        # Without the pages of other channels, and of colleagues in a research group.
+        about = (Evidence.contact_id.is_(None), Evidence.contact_channel_id.is_(None))
+        conditions.append(sa.and_(Evidence.opportunity_id == prospect.opportunity_id, *about))
     return list(
         session.scalars(sa.select(Evidence.id).where(sa.or_(*conditions)).order_by(Evidence.id))
     )[:50]

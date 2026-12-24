@@ -1,12 +1,12 @@
 """Checks for results about startups and professors, where no job is advertised.
 
-A result item is refused when it lacks proof that the startup is growing, its website or a
-published way to reach it. Of an accepted item only what may be stored is kept: nothing from
-social networks and similar sites, no claim about their application rules without the sentence,
-and nothing that belongs to an advertised job.
+A startup is refused when its result lacks proof that it is growing, its website or a published
+way to reach it. A professor is refused without a recent work and its page, the official profile
+at the university, somebody who leads the group, or a published way to reach them. Of an accepted
+item only what may be stored is kept: nothing from social networks and similar sites, no claim
+about their application rules without the sentence, and nothing that belongs to an advertised job.
 
-Everything here is pure. services/research_import.py stores what passed, in the same way for
-every kind listed in DIRECT_CHECKS.
+Everything here is pure. services/research_import.py stores what passed.
 """
 
 from __future__ import annotations
@@ -21,14 +21,19 @@ from prospectai.db.models import Opportunity, Organization
 from prospectai.schemas.direct import DirectSignal, is_undated, read_signal
 from prospectai.schemas.research import (
     GROWTH_SIGNS,
+    RESEARCH_WORK,
     ResultChannel,
+    ResultContact,
     ResultEvidence,
+    ResultGroup,
     ResultItem,
     ResultOrganization,
 )
+from prospectai.services.contact_order import person_rank
 from prospectai.services.normalize import (
     LEGAL_SUFFIXES,
     domain_of,
+    name_words,
     normalize_name,
     normalize_url,
 )
@@ -41,7 +46,9 @@ from prospectai.services.page_address import (
 from prospectai.services.sources.websites import SHARED_HOSTS, is_denied_host, same_site
 
 MAX_SIGN_AGE_DAYS = 183
+MAX_WORK_AGE_YEARS = 2
 NOT_IN_EVIDENCE = "The page of the growth sign is not in the evidence."
+NO_WAY_TO_WRITE = "No published way to contact them."
 OTHER_OWNER = "The website is already stored for another organization."
 # Legal forms on top of those that `normalize_name` leaves out. That list is not extended, because
 # it decides which stored organizations are the same.
@@ -57,6 +64,17 @@ FILLER_WORDS = LEGAL_FORMS | {
     "tech", "technologies", "technology", "group", "gruppe", "hub", "lab", "labs", "startup",
     "studio", "studios",
 }  # fmt: skip
+# A "Research Group" could be any of a university's, so such a name does not tell which one.
+GENERIC_GROUP_WORDS = frozenset({
+    "a", "the", "our", "my", "of", "for", "and", "der", "die", "das", "des", "und", "de", "la",
+    "le", "du", "l", "d", "et", "group", "groups", "research", "lab", "labs", "laboratory",
+    "chair", "team", "unit", "working", "department", "institute", "faculty", "school", "people",
+    "staff", "university", "professor", "professorship", "gruppe", "arbeitsgruppe", "ag",
+    "forschungsgruppe", "forschung", "lehrstuhl", "fachgebiet", "professur", "labor", "institut",
+    "abteilung", "fakultaet", "fakultat", "universitaet", "universitat", "mitarbeiter", "groupe",
+    "recherche", "equipe", "laboratoire", "chaire", "unite", "departement", "faculte",
+    "universite",
+})  # fmt: skip
 # Names of a start page, on top of the index files that `page_address` leaves out.
 START_PAGES = frozenset({
     "home", "homepage", "start", "startpage", "startseite", "index", "default", "welcome",
@@ -318,7 +336,7 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
         raise DirectItemError("No website is given.")
     allowed, warnings = allowed_item(item)
     if not can_be_reached(allowed):
-        raise DirectItemError("No published way to contact them.")
+        raise DirectItemError(NO_WAY_TO_WRITE)
     published = item.signal.date if item.signal else None
     # `item.url` is not used: it may be a news page that reports on several startups.
     stored = {
@@ -332,12 +350,79 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
 # --- professors -----------------------------------------------------------------------------
 
 
-def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
-    """Refuses every professor until there are checks for them.
+def _research_work(item: ResultItem, today: date) -> DirectSignal:
+    work = item.signal
+    if work is None or work.type not in RESEARCH_WORK or denied_host(work.url):
+        raise DirectItemError("No publication or project with a source.")
+    # A journal can be a year ahead, but the page says nothing yet that a message could mention.
+    year = work.year or (work.date.year if work.date else None)
+    if year is None or year > today.year:
+        raise DirectItemError("No publication or project with a source.")
+    if year < today.year - MAX_WORK_AGE_YEARS:
+        raise DirectItemError("The publication or project is older than two years.")
+    return DirectSignal(type=work.type, title=work.title, url=work.url, year=year)
 
-    Without an entry in DIRECT_CHECKS they would be stored like an advertised job.
+
+def _has_official_profile(item: ResultItem) -> bool:
+    """Whether the page that identifies the professor was read on the university's own site."""
+    website = item.organization.website
+    if website is None or denied_host(website) or domain_of(website) in SHARED_HOSTS:
+        return False
+    on_site = same_site(domain_of(item.url) or "", item.organization.domain or "")
+    return on_site and denied_host(item.url) is None and _read_at(item, item.url) is not None
+
+
+def _leads_group(person: ResultContact) -> bool:
+    return person_rank(ProspectKind.PROFESSOR, person.role_title) == 1
+
+
+def professor_of(item: ResultItem) -> ResultContact:
+    """Whose work and profile page this is. Only for an item that passed.
+
+    An item can name two people who lead one group. The page tells them apart, and the agent is
+    told to name the one with the work first.
     """
-    raise DirectItemError("Professors cannot be imported yet.")
+    leaders = [person for person in item.contacts if _leads_group(person)]
+    page = normalize_url(item.url)
+    for person in leaders:
+        if page in (normalize_url(person.source_url), normalize_url(person.profile_url or "")):
+            return person
+    return leaders[0]
+
+
+def _named_group(item: ResultItem) -> ResultGroup | None:
+    """The group, unless its name fits others at the university too or is just the professor's.
+
+    Groups are found again by their name, so a name like "Research Group" would put professors
+    together who have nothing to do with each other.
+    """
+    group = item.group
+    if group is None:
+        return None
+    name = normalize_name(group.name)
+    others = (normalize_name(item.organization.name), normalize_name(professor_of(item).full_name))
+    if GENERIC_GROUP_WORDS.issuperset(name.split()) or name in others:
+        return None
+    if name_words(group.name) == name_words(professor_of(item).full_name):
+        return None
+    return group.model_copy(update={"url": item.url}) if denied_host(group.url) else group
+
+
+def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
+    """Raises DirectItemError with the first reason that applies. `today` is the UTC date."""
+    signal = _research_work(item, today)
+    if not _has_official_profile(item):
+        raise DirectItemError("No official page of the university is in the evidence.")
+    if _read_at(item, signal.url) is None:
+        raise DirectItemError("The page of the publication or project is not in the evidence.")
+    allowed, warnings = allowed_item(item)
+    if not any(map(_leads_group, allowed.contacts)):
+        raise DirectItemError("No professor or group leader is named.")
+    if not can_be_reached(allowed):
+        raise DirectItemError(NO_WAY_TO_WRITE)
+    return CheckedItem(
+        allowed.model_copy(update={"group": _named_group(allowed)}), signal, warnings
+    )
 
 
 DIRECT_CHECKS: dict[ProspectKind, Callable[..., CheckedItem]] = {

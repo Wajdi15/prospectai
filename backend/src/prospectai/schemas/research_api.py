@@ -186,6 +186,8 @@ class ContactOut(BaseModel):
 class OrganizationOut(BaseModel):
     id: int
     name: str
+    # The university of a research group. The register data and its evidence are the university's.
+    parent_name: str | None = None
     org_type: OrganizationType
     country: str | None
     domain: str | None

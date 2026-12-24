@@ -45,7 +45,8 @@ from prospectai.services.contact_order import (
     is_application_address,
     person_rank,
 )
-from prospectai.services.normalize import domain_of
+from prospectai.services.contact_store import for_the_owner, only_linked
+from prospectai.services.normalize import domain_of, name_words
 from prospectai.services.sources.websites import is_denied_host
 from prospectai.services.suppression import SuppressionIndex
 
@@ -101,6 +102,21 @@ def own_domain(organization: Organization) -> str | None:
     return domain_of(organization.website_url)
 
 
+def _site_of(university: Organization) -> str | None:
+    """Its domain, also when that could not be stored because another row has it."""
+    return university.domain or domain_of(university.website_url or "")
+
+
+def is_own_work(prospect: Prospect, reader: Contact | None) -> bool:
+    """Whether the publication or project of a professor's prospect is the reader's own.
+
+    It belongs to the main contact. A colleague or the coordinator reads about it, too.
+    """
+    if prospect.kind != ProspectKind.PROFESSOR or reader is None:
+        return True
+    return prospect.contact_id in (None, reader.id)
+
+
 # --- who to write to ------------------------------------------------------------------------
 
 
@@ -108,12 +124,15 @@ def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None
     # An address without a known owner may be anybody's, so it must not pass for the general
     # address. The website scan also stores hiring@ and similar as personal: those are not.
     anybodys = channel.channel_type in OWNER_UNKNOWN and not is_application_address(channel.value)
+    place = channel.organization if kind == ProspectKind.PROFESSOR else None
+    university = _site_of(place.parent or place) if place else None
     return channel_rank(
         kind,
         channel.channel_type,
         channel.value,
         named=anybodys or contact is not None,
         role_title=contact.role_title if contact else None,
+        university=university,
     )
 
 
@@ -127,13 +146,26 @@ def uses_channel(kind: ProspectKind, channel_type: ChannelType) -> bool:
 
 
 def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel]:
-    """Channels of a professor's university that were published for this professor's group."""
+    """Channels of a professor's university that were published for this professor's group.
+
+    An address that turned out to be that of a person in one of the groups is nobody's office. In
+    their own group it is listed with their name (`_lent_channels`).
+    """
     group = prospect.organization
     if prospect.kind != ProspectKind.PROFESSOR or group is None or group.parent_id is None:
         return []
     linked = sa.select(Evidence.contact_channel_id).where(
         Evidence.opportunity_id == prospect.opportunity_id,
         Evidence.contact_channel_id.is_not(None),
+    )
+    personal = (
+        sa.select(Evidence.contact_channel_id)
+        .join(Contact, Evidence.contact_id == Contact.id)
+        .join(Organization, Contact.organization_id == Organization.id)
+        .where(
+            Evidence.contact_channel_id.is_not(None),
+            Organization.parent_id == group.parent_id,
+        )
     )
     return list(
         session.scalars(
@@ -143,16 +175,119 @@ def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel
                 ContactChannel.contact_id.is_(None),
                 ContactChannel.channel_type.in_(SHARED_CHANNELS),
                 ContactChannel.id.in_(linked),
+                ContactChannel.id.not_in(personal),
             )
             .order_by(ContactChannel.id)
         )
     )
 
 
+def _lent_channels(
+    session: Session, organization_id: int
+) -> list[tuple[ContactChannel, Contact | None]]:
+    """Channels stored at the other place of a university, group or not, but used here too.
+
+    See services/contact_store.py: a professor can be known at both places.
+    """
+    rows = session.execute(
+        sa.select(ContactChannel, Contact)
+        .select_from(Evidence)
+        .join(ContactChannel, Evidence.contact_channel_id == ContactChannel.id)
+        .outerjoin(Contact, Evidence.contact_id == Contact.id)
+        .where(
+            sa.or_(
+                Contact.organization_id == organization_id,
+                Evidence.organization_id == organization_id,
+            )
+        )
+        .order_by(Evidence.id)
+    )
+    return [(channel, contact) for channel, contact in rows]
+
+
+def channels_of(
+    session: Session, prospect: Prospect
+) -> list[tuple[ContactChannel, Contact | None]]:
+    """Every way to reach this prospect once, each with the person it leads to, if any."""
+    organization_id = prospect.organization_id
+    if organization_id is None:
+        return []
+    of_the_place = session.scalars(
+        sa.select(ContactChannel)
+        .where(ContactChannel.organization_id == organization_id, sa.not_(only_linked()))
+        .order_by(ContactChannel.id)
+    )
+    of_people = session.execute(
+        sa.select(ContactChannel, Contact)
+        .join(Contact, ContactChannel.contact_id == Contact.id)
+        .where(Contact.organization_id == organization_id)
+        .order_by(Contact.is_decision_maker.desc(), Contact.id, ContactChannel.id)
+    )
+    found: list[tuple[ContactChannel, Contact | None]] = [
+        *((channel, None) for channel in of_the_place),
+        *((channel, contact) for channel, contact in of_people),
+        *_lent_channels(session, organization_id),
+        *((channel, None) for channel in shared_channels(session, prospect)),
+    ]
+    named = {channel.id for channel, contact in found if contact is not None}
+    once: dict[int, tuple[ContactChannel, Contact | None]] = {}
+    for channel, contact in found:
+        if contact is not None or channel.id not in named:
+            once.setdefault(channel.id, (channel, contact))
+    return [entry for entry in once.values() if uses_channel(prospect.kind, entry[0].channel_type)]
+
+
+def channel_evidence(
+    prospect: Prospect, channel: ContactChannel, contact: Contact | None
+) -> sa.ColumnElement[bool]:
+    """The pages that show this channel to this prospect.
+
+    A page that shows an office for another group says nothing here, and its text may be about
+    that group. So of a channel from the other place only the rows count that lead here.
+    """
+    mine = [Evidence.organization_id == prospect.organization_id]
+    if prospect.opportunity_id is not None:
+        mine.append(Evidence.opportunity_id == prospect.opportunity_id)
+    if contact is not None:
+        mine.append(Evidence.contact_id == contact.id)
+    owner = channel.contact.organization_id if channel.contact else channel.organization_id
+    if owner == prospect.organization_id:
+        mine.append(for_the_owner())
+    return sa.and_(Evidence.contact_channel_id == channel.id, sa.or_(*mine))
+
+
+def known_addresses(session: Session, prospect: Prospect) -> set[str]:
+    """Every address stored for the organization and its people, or linked to either.
+
+    Texts must not contain them, so addresses count that are not listed for the prospect.
+    """
+    opportunity = prospect.opportunity
+    organization = prospect.organization or (opportunity.organization if opportunity else None)
+    if organization is None:
+        return set()
+    people = sa.select(Contact.id).where(Contact.organization_id == organization.id)
+    links = [Evidence.organization_id == organization.id, Evidence.contact_id.in_(people)]
+    if opportunity is not None:
+        links.append(Evidence.opportunity_id == opportunity.id)
+    linked = sa.select(Evidence.contact_channel_id).where(
+        Evidence.contact_channel_id.is_not(None), sa.or_(*links)
+    )
+    values = sa.select(ContactChannel.value).where(
+        ContactChannel.channel_type.in_(EMAIL_TYPES),
+        sa.or_(
+            ContactChannel.organization_id == organization.id,
+            ContactChannel.contact_id.in_(people),
+            ContactChannel.id.in_(linked),
+        ),
+    )
+    return set(session.scalars(values))
+
+
 def people_at(session: Session, prospect: Prospect) -> list[Contact]:
     """Everybody stored for the organization, best first, and of equals who can be reached.
 
-    For a startup or group some of them may not be named: see `unnamed`.
+    For a startup or group some of them may not be named: see `unnamed`. The prospect of a
+    professor is about its main contact, who comes before the other leaders of the group.
     """
     if prospect.kind not in ORDERED_KINDS or prospect.organization_id is None:
         return []
@@ -161,7 +296,18 @@ def people_at(session: Session, prospect: Prospect) -> list[Contact]:
         .where(Contact.organization_id == prospect.organization_id)
         .order_by(Contact.channels.any().desc(), Contact.is_decision_maker.desc(), Contact.id)
     )
-    return sorted(people, key=lambda person: person_rank(prospect.kind, person.role_title))
+    return sorted(
+        people,
+        key=lambda person: (
+            person_rank(prospect.kind, person.role_title),
+            is_after_main(prospect, person),
+        ),
+    )
+
+
+def is_after_main(prospect: Prospect, person: Contact | None) -> bool:
+    """Whether the main contact of a professor's prospect goes before this person."""
+    return not is_own_work(prospect, person)
 
 
 def _is_accepted(page: str) -> bool:
@@ -221,6 +367,42 @@ def listed_people(
             addresses[contact.id].append(channel.value)
     entries = ((id_, suppression.match_person(id_, own)) for id_, own in addresses.items())
     return {id_: entry for id_, entry in entries if entry is not None}
+
+
+def listed_twins(
+    session: Session,
+    suppression: SuppressionIndex,
+    organization: Organization | None,
+    people: Iterable[Contact],
+) -> dict[int, SuppressionEntry]:
+    """Who is on the do-not-contact list under the same name at the university or in a group.
+
+    A professor can be stored at both, and the user listed the one they saw.
+    """
+    if organization is None:
+        return {}
+    names = {person.id: name_words(person.full_name) for person in people}
+    if not names:
+        return {}
+    others = session.execute(
+        sa.select(Contact, ContactChannel)
+        .join(Organization, Contact.organization_id == Organization.id)
+        .outerjoin(ContactChannel, ContactChannel.contact_id == Contact.id)
+        .where(
+            sa.or_(
+                Organization.parent_id == organization.id,
+                Organization.id == organization.parent_id,
+            )
+        )
+        .order_by(Contact.id, ContactChannel.id)
+    )
+    listed: dict[str, SuppressionEntry] = {}
+    for other, channel in others:
+        is_address = channel is not None and channel.channel_type in EMAIL_TYPES
+        entry = suppression.match_person(other.id, [channel.value] if is_address else [])
+        if entry is not None:
+            listed.setdefault(name_words(other.full_name), entry)
+    return {id_: listed[name] for id_, name in names.items() if name in listed}
 
 
 def group_entry(

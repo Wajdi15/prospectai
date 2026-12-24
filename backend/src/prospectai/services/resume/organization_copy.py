@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import ProspectKind, ResumeLanguage, SnapshotMethod
 from prospectai.db.models import Evidence, Opportunity, Organization, PostingSnapshot, Prospect
 from prospectai.schemas.direct import read_request, read_signal
-from prospectai.services.direct import organization_label, own_evidence
+from prospectai.services.direct import known_addresses, organization_label, own_evidence
 from prospectai.services.direct_import import is_own_site
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.html_extract import Page
@@ -41,6 +41,7 @@ from prospectai.services.page_address import (
     is_language_directory,
     page_address,
 )
+from prospectai.services.resume.contact import without_contact_details
 from prospectai.services.resume.postings import PostingError
 from prospectai.services.resume.requirements import detect_language
 from prospectai.services.robots import RobotsCache
@@ -349,6 +350,10 @@ def _stored_text(
         signal.title if signal else opportunity.title,
         *excerpts,
     )
+    if prospect.kind == ProspectKind.PROFESSOR:
+        # A page of the university can show the addresses of everybody who works there.
+        known = known_addresses(session, prospect)
+        parts = tuple(without_contact_details(part, known) for part in parts if part)
     texts = dict.fromkeys(_plain_text(part) for part in parts if part)
     return "\n\n".join(text for text in texts if text)[:MAX_PAGE_CHARS].rstrip()
 

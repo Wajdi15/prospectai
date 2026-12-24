@@ -60,6 +60,8 @@ from prospectai.schemas.drafts import (
     DraftTaskSignal,
 )
 from prospectai.services.direct import (
+    is_own_work,
+    known_addresses,
     organization_label,
     own_evidence,
     waiting_email_runs,
@@ -102,7 +104,6 @@ from prospectai.services.resume.organization_copy import (
     organization_copy,
 )
 from prospectai.services.resume.postings import PostingError
-from prospectai.services.resume.writer import known_addresses
 from prospectai.services.robots import RobotsCache
 from prospectai.services.suppression import listed_contacts
 
@@ -131,6 +132,11 @@ _NO_POSITION = "No job is advertised. Say that the user is writing without an ad
 _NO_SIGNAL = (
     "Use an academic tone. Say how the user's background fits the work of the group, and what "
     "the user asks for. Never say or suggest that the user read a publication."
+)
+# Added when somebody else in the group reads the message.
+_NOT_THEIR_WORK = (
+    "The work in this task is not the recipient's own: somebody else in the group did it. Call it "
+    "the work of the group, and never write as if the recipient had done it."
 )
 CLOSING = {
     ResearchMode.MANUAL: "Reply with the JSON result object only, in one ```json code block.",
@@ -295,8 +301,11 @@ def _direct_fields(session: Session, prospect: Prospect, texts: _Texts) -> dict[
     }
 
 
-def _rules(direct: dict[str, Any]) -> list[str]:
-    """`direct` is what `_direct_fields` gives. No rule asks for something the task lacks."""
+def _rules(direct: dict[str, Any], *, own_work: bool) -> list[str]:
+    """`direct` is what `_direct_fields` gives. No rule asks for something the task lacks.
+
+    Without `own_work` somebody else in the group than its main contact reads the message.
+    """
     if not direct:
         return DRAFT_RULES
     no_job, startup, professor, no_attachment = DIRECT_RULES
@@ -307,6 +316,8 @@ def _rules(direct: dict[str, Any]) -> list[str]:
     rules = [*rules, no_job if direct["position"] else _NO_POSITION]
     if direct["approach"] == ProspectKind.PROFESSOR:
         rules.append(professor if signal else _NO_SIGNAL)
+        if not own_work:
+            rules.append(_NOT_THEIR_WORK)
     elif signal:
         rules.append(startup)
     return [*rules, no_attachment]
@@ -381,7 +392,7 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
             else [],
         ),
         **direct,
-        rules=_rules(direct),
+        rules=_rules(direct, own_work=is_own_work(prospect, found.channel.greets)),
         output=DraftTaskOutput(result_file=f"results/{task_id}.json"),
     )
 

@@ -17,6 +17,13 @@ Startups, where no job is advertised, are checked first (services/direct_import.
 identified by their website: each has one opportunity and one prospect in all campaigns. A
 subdomain is the same website when the name is the same. Another startup on a host that is stored
 already is refused, because an organization is known by its host.
+
+Professors are checked first too, but all professors of a university share its website. So each
+belongs to a research group, an organization below the university without a domain. A group is
+known by the published address of its professor, then by the profile page of the same person, then
+by its name below the same university, and has one prospect in all campaigns. That prospect is
+about one professor, its main contact. A colleague found later joins the group as a person, but
+the work, the title and what the texts say stay those of the main contact.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import logging
 import re
 import shutil
 import threading
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -46,6 +54,7 @@ from prospectai.db.enums import (
 from prospectai.db.models import (
     Contact,
     ContactChannel,
+    Evidence,
     Opportunity,
     Organization,
     Prospect,
@@ -62,22 +71,31 @@ from prospectai.schemas.research import (
     ResultOrganization,
 )
 from prospectai.services import eligibility, scoring
+from prospectai.services.contact_order import person_rank
 from prospectai.services.contact_store import (
+    EMAIL_TYPES,
+    channel_key,
     find_or_create_contact,
     record_channel,
     record_evidence,
+    users_of,
 )
-from prospectai.services.direct import main_contact
+from prospectai.services.direct import SHARED_CHANNELS, main_contact
 from prospectai.services.direct_import import (
     DIRECT_CHECKS,
     OTHER_OWNER,
+    RESTRICTIONS,
     CheckedItem,
     DirectItemError,
     is_same_organization,
+    professor_of,
     replaces_stored,
 )
 from prospectai.services.normalize import (
+    domain_of,
     fingerprint,
+    is_same_person,
+    name_words,
     normalize_name,
     normalize_url,
 )
@@ -87,6 +105,10 @@ from prospectai.services.research_tasks import run_task
 from prospectai.services.sources.websites import same_site
 
 logger = logging.getLogger(__name__)
+NAMESAKE = "Another professor with this name is already stored."
+PUBLISHED_EMAILS = frozenset(
+    {ChannelType.PUBLISHED_PROFESSIONAL_EMAIL, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL}
+)
 RESULT_FILE_PATTERN = re.compile(r"^([0-9a-f]{32})\.json$")
 SOURCE_NAME = "web_research"
 # The watcher, the Claude Code runner and the API may all import from results/.
@@ -190,6 +212,16 @@ def _by_subdomain(data: ResultOrganization, namesakes: list[Organization]) -> Or
     return None
 
 
+def _is_group(organization: Organization) -> bool:
+    """A group is found only through its professor, never as somebody's employer."""
+    is_group = organization.org_type == OrganizationType.RESEARCH_GROUP
+    return is_group or organization.parent_id is not None
+
+
+def _leads(person: Contact) -> bool:
+    return person_rank(ProspectKind.PROFESSOR, person.role_title) == 1
+
+
 # --- import ----------------------------------------------------------------------------------
 
 
@@ -237,9 +269,11 @@ class ResearchImporter:
         scoring.rescore(self.session, prospect_ids=touched)
         # New contact channels can change what may be drafted, for these prospects and for
         # other prospects of the same organizations.
+        # The groups of a university share channels, so they are checked from there.
         organizations = self.session.scalars(
-            sa.select(Prospect.organization_id)
-            .where(Prospect.id.in_(touched), Prospect.organization_id.is_not(None))
+            sa.select(sa.func.coalesce(Organization.parent_id, Organization.id))
+            .join(Prospect, Prospect.organization_id == Organization.id)
+            .where(Prospect.id.in_(touched))
             .distinct()
         ).all()
         profile = ProfileService(self.session).get()
@@ -305,6 +339,8 @@ class ResearchImporter:
                     continue
                 item = checked.item
             url_key = normalize_url(item.url)
+            if item.kind == ProspectKind.PROFESSOR:  # a page can list several of them
+                url_key = f"{url_key}#{name_words(professor_of(item).full_name)}"
             if url_key in seen_urls:
                 outcomes.append(
                     ItemOutcome(index, title, "duplicate", "Listed twice in this result.")
@@ -313,8 +349,10 @@ class ResearchImporter:
             if checked is None:
                 outcomes.append(self._store_item(index, item, run))
             else:
+                is_professor = item.kind == ProspectKind.PROFESSOR
+                store = self._store_professor if is_professor else self._store_direct_item
                 try:
-                    outcomes.append(self._store_direct_item(index, checked, run))
+                    outcomes.append(store(index, checked, run))
                 except DirectItemError as exc:
                     outcomes.append(ItemOutcome(index, title, "rejected", str(exc)))
                     continue
@@ -388,18 +426,25 @@ class ResearchImporter:
             outcome.reason = "Already in your prospects."
             prospect.opportunity = opportunity  # it may have lost its own
         else:
-            dedupe_key = f"{item.kind.value}:{organization.id}"
-            prospect = self._new_prospect(item, opportunity, organization, run, dedupe_key)
-            search = run_task(run).search
-            if search.position_id is not None:
-                request = DirectRequest(position=search.position_id, fields=search.fields)
-                prospect.direct_request = request.model_dump(mode="json")
+            prospect = self._new_direct_prospect(item, opportunity, organization, run)
         self.session.flush()
         contact = main_contact(self.session, prospect)
         prospect.contact_id = contact.id if contact else None
         self.session.flush()
         outcome.prospect_id = prospect.id
         return outcome
+
+    def _new_direct_prospect(
+        self, item: ResultItem, opportunity: Opportunity, organization: Organization,
+        run: ResearchRun,
+    ) -> Prospect:  # fmt: skip
+        dedupe_key = f"{item.kind.value}:{organization.id}"
+        prospect = self._new_prospect(item, opportunity, organization, run, dedupe_key)
+        search = run_task(run).search
+        if search.position_id is not None:
+            request = DirectRequest(position=search.position_id, fields=search.fields)
+            prospect.direct_request = request.model_dump(mode="json")
+        return prospect
 
     def _direct_prospect(
         self, kind: ProspectKind, demo: bool, same: sa.ColumnElement[bool]
@@ -421,6 +466,288 @@ class ResearchImporter:
         if item.application_policy and (quote or not opportunity.application_policy_quote):
             opportunity.application_policy = item.application_policy
             opportunity.application_policy_quote = quote
+
+    # --- professors ------------------------------------------------------------------------
+
+    def _store_professor(self, index: int, checked: CheckedItem, run: ResearchRun) -> ItemOutcome:
+        """Store a professor with their group and university, or add to the group that is known.
+
+        Raises DirectItemError, before anything is stored, for a professor who cannot be told
+        apart from a stored one of the same name.
+        """
+        item, demo = checked.item, run.is_demo
+        outcome = ItemOutcome(index, item.title, "imported", warnings=list(checked.warnings))
+        professor = professor_of(item)
+        group = self._known_group(item, professor, demo)
+        if group is None:
+            university = self._university(item, professor, demo)
+            group = self._group(university, item, demo)
+        prospect = self._direct_prospect(
+            ProspectKind.PROFESSOR, demo, Prospect.organization_id == group.id
+        )
+        opportunity = prospect.opportunity if prospect else None
+        if opportunity is None:
+            opportunity = self._work_of(item, professor, group, demo)
+        opportunity.last_seen_at = utcnow()
+
+        # The prospect is about its main contact. Without one its page tells who that was.
+        main = prospect.contact if prospect else None
+        if main is not None:
+            is_main = self._is_person(professor, main, group)
+        else:
+            keys = self._work_keys(item, professor, group, demo)
+            is_main = prospect is None or opportunity.url_normalized in keys
+
+        retrieved_at = max(e.retrieved_at for e in item.evidence)
+        stored = {}
+        for data in item.contacts:
+            known = self._stored_name(data, group, main if is_main and data is professor else None)
+            stored[id(data)] = self._contact(known, group, run, retrieved_at, outcome)
+        person = stored[id(professor)]
+        self._update_work(opportunity, checked, is_main=is_main)
+        for evidence in item.evidence:
+            self._evidence(
+                evidence.source_url,
+                run,
+                demo,
+                title=evidence.source_title,
+                source_type=evidence.source_type,
+                retrieved_at=evidence.retrieved_at,
+                excerpt=evidence.excerpt,
+                each_excerpt=True,
+                opportunity_id=opportunity.id,
+                organization_id=group.id,
+                # Texts about the main contact leave out the pages that name another person.
+                contact_id=None if is_main else person.id,
+                contact_channel_id=None,
+            )
+        for channel in item.channels:
+            self._office(channel, run, retrieved_at, outcome, group, opportunity)
+
+        if prospect is not None:
+            outcome.outcome = "duplicate"
+            outcome.reason = "Already in your prospects."
+            prospect.opportunity = opportunity
+        else:
+            prospect = self._new_direct_prospect(item, opportunity, group, run)
+        if is_main and prospect.contact_id is None:
+            prospect.contact = person
+        self.session.flush()
+        outcome.prospect_id = prospect.id
+        return outcome
+
+    def _people_of(self, group: Organization) -> list[Contact]:
+        """Read again each time: earlier items of the same result can have added somebody."""
+        query = sa.select(Contact).where(Contact.organization_id == group.id).order_by(Contact.id)
+        return list(self.session.scalars(query))
+
+    def _with_address(self, data: ResultContact, types: Collection[ChannelType]) -> list[Contact]:
+        """Whoever already uses an email address of this person."""
+        channels = [(ChannelType(channel.type), channel.value) for channel in data.channels]
+        keys = [channel_key(type_, value) for type_, value in channels if type_ in types]
+        found = self.session.scalars(
+            sa.select(ContactChannel).where(ContactChannel.value_normalized.in_(keys))
+        )
+        return [user for channel in found for user in users_of(self.session, channel)]
+
+    def _is_person(self, data: ResultContact, person: Contact, group: Organization) -> bool:
+        """Whether this is that person of the group.
+
+        A short name such as "S. Sample" can fit two leaders. Then only the address tells.
+        """
+        if not is_same_person(data.full_name, person.full_name):
+            return False
+        words = name_words(data.full_name)
+        if words == name_words(person.full_name) or person in self._with_address(data, EMAIL_TYPES):
+            return True
+        others = (p for p in self._people_of(group) if p is not person and _leads(p))
+        return not any(is_same_person(data.full_name, other.full_name) for other in others)
+
+    def _known_group(
+        self, item: ResultItem, professor: ResultContact, demo: bool
+    ) -> Organization | None:
+        """The stored group of this professor, by their published address or profile page.
+
+        Neither is enough alone: an office can stand for two professors, and one page can list
+        them all. So the name must be that of the same person.
+        """
+
+        def is_theirs(group: Organization | None, people: list[Contact]) -> bool:
+            if group is None or group.org_type != OrganizationType.RESEARCH_GROUP:
+                return False
+            is_usable = group.parent_id is not None and group.is_demo == demo
+            return is_usable and any(
+                is_same_person(person.full_name, professor.full_name) for person in people
+            )
+
+        for user in self._with_address(professor, PUBLISHED_EMAILS):
+            if is_theirs(user.organization, [user]):
+                return user.organization
+
+        page = normalize_url(item.url)
+        rows = self.session.execute(
+            sa.select(Opportunity, Evidence.source_url)
+            .outerjoin(Evidence, Evidence.opportunity_id == Opportunity.id)
+            .where(
+                Opportunity.kind == ProspectKind.PROFESSOR,
+                Opportunity.is_demo == demo,
+                sa.or_(*(
+                    column.contains(domain_of(item.url) or "", autoescape=True)
+                    for column in (Opportunity.url, Evidence.source_url)
+                )),
+            )
+            .order_by(Opportunity.id, Evidence.id)
+        )  # fmt: skip
+        for opportunity, source_url in rows:
+            group = opportunity.organization
+            if page not in (normalize_url(opportunity.url), normalize_url(source_url or "")):
+                continue
+            if group and is_theirs(group, [p for p in self._people_of(group) if _leads(p)]):
+                return group
+        return None
+
+    def _university(self, item: ResultItem, professor: ResultContact, demo: bool) -> Organization:
+        """The university, new or stored, also under another name or without a domain."""
+        data = item.organization
+        holder = self._with_domain(data.domain)
+        university = holder
+        if holder is None or holder.is_demo != demo or _is_group(holder):
+            namesakes = self._namesakes(data, demo)
+            university = _by_subdomain(data, namesakes) or _by_name(data, namesakes)
+        if university is not None and item.group is None:
+            leaders = self.session.scalars(
+                sa.select(Contact)
+                .join(Organization, Contact.organization_id == Organization.id)
+                .where(Organization.parent_id == university.id)
+            )
+            name = name_words(professor.full_name)
+            if any(_leads(person) and name_words(person.full_name) == name for person in leaders):
+                raise DirectItemError(NAMESAKE)
+        if data.org_type == "company":  # the default when Claude gives none
+            data = data.model_copy(update={"org_type": "university"})
+        return self._stored(university, data, demo, None if holder else data.domain)
+
+    def _group(self, university: Organization, item: ResultItem, demo: bool) -> Organization:
+        """The research group of this name below the university, new or stored.
+
+        Without a named group the professor is the group.
+        """
+        name = item.group.name if item.group else professor_of(item).full_name
+        # No legal form is left out: in German "AG" is a working group.
+        normalized = normalize_name(name)
+        group = self.session.scalars(
+            sa.select(Organization).where(
+                Organization.parent_id == university.id,
+                Organization.normalized_name == normalized,
+            )
+        ).first()
+        if group is None:
+            group = Organization(
+                name=name,
+                normalized_name=normalized,
+                org_type=OrganizationType.RESEARCH_GROUP,
+                parent_id=university.id,
+                country=university.country,
+                website_url=item.group.url if item.group else item.url,
+                is_demo=demo,
+            )
+            self.session.add(group)
+            self.session.flush()
+        return group
+
+    def _work_keys(
+        self, item: ResultItem, professor: ResultContact, group: Organization, demo: bool
+    ) -> list[str]:
+        """What a stored work is known by, best first. A page that lists several has the names."""
+        page = f"professor:{'demo:' if demo else ''}{normalize_url(item.url)}"
+        named = f"{page}#{name_words(professor.full_name)}"
+        return [page, named, f"{named}#{group.id}"]
+
+    def _work_of(
+        self, item: ResultItem, professor: ResultContact, group: Organization, demo: bool
+    ) -> Opportunity:
+        """The opportunity for a group that has no prospect.
+
+        One may be left from a prospect that was deleted with the profile. It is used again
+        unless it can be about a colleague.
+        """
+        leaders = [person for person in self._people_of(group) if _leads(person)]
+        alone = all(is_same_person(p.full_name, professor.full_name) for p in leaders)
+        page, *others = self._work_keys(item, professor, group, demo)
+        for key in (page, *others):
+            stored = self.session.scalars(
+                sa.select(Opportunity).where(Opportunity.url_normalized == key)
+            ).first()
+            if stored is None:
+                return self._new_opportunity(item, group, key, demo)
+            if stored.organization_id == group.id and (alone or key != page):
+                return stored
+        stored.organization_id = group.id  # the last key names the group, so nobody else has it
+        return stored
+
+    def _stored_name(
+        self, data: ResultContact, group: Organization, main: Contact | None
+    ) -> ResultContact:
+        """The person under the name that is stored, so that "Dr. Sam Sample" is not a second one.
+
+        A short name such as "S. Sample" needs more than the name: an address of theirs, or
+        `main`, the main contact whom this item is about.
+        """
+        people = self._people_of(group)
+        words = name_words(data.full_name)
+        users = self._with_address(data, EMAIL_TYPES)
+        proven = (
+            person
+            for person in people
+            if (person is main or person in users)
+            and is_same_person(person.full_name, data.full_name)
+        )
+        exact = (p for p in people if p.normalized_name == normalize_name(data.full_name))
+        same = (p for p in people if name_words(p.full_name) == words)
+        found = next(proven, None) or next(exact, None) or next(same, None)
+        return data.model_copy(update={"full_name": found.full_name}) if found else data
+
+    def _update_work(
+        self, opportunity: Opportunity, checked: CheckedItem, *, is_main: bool
+    ) -> None:
+        """Take over newer work of the same professor, and of a colleague only a restriction."""
+        item = checked.item
+        if is_main:
+            opportunity.description = opportunity.description or item.summary
+            self._update_direct(opportunity, checked)
+        elif opportunity.application_policy is None and item.application_policy in RESTRICTIONS:
+            opportunity.application_policy = item.application_policy
+            opportunity.application_policy_quote = item.application_policy_quote
+
+    def _office(
+        self,
+        data: ResultChannel,
+        run: ResearchRun,
+        retrieved_at: Any,
+        outcome: ItemOutcome,
+        group: Organization,
+        opportunity: Opportunity,
+    ) -> None:
+        """An address, page or form of the university, linked to this professor only."""
+        channel_type = ChannelType(data.type)
+        if channel_type in PUBLISHED_EMAILS:
+            channel_type = ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL
+            data = data.model_copy(update={"type": channel_type.value})
+        key = channel_key(channel_type, data.value)
+        stored = self.session.scalars(
+            sa.select(ContactChannel).where(ContactChannel.value_normalized == key)
+        ).first()
+        users = users_of(self.session, stored) if stored else []
+        if any(user.organization_id == group.id for user in users):
+            return  # an address of the professor or a colleague, given twice
+        self._channel(
+            data,
+            run,
+            retrieved_at,
+            outcome,
+            organization=group.parent,
+            opportunity_id=opportunity.id,
+        )
 
     def _sources_and_people(
         self,
@@ -481,10 +808,12 @@ class ResearchImporter:
     # --- entities --------------------------------------------------------------------------
 
     def _organization(self, data: ResultOrganization, demo: bool) -> Organization:
-        organization = self._with_domain(data.domain)
+        holder = self._with_domain(data.domain)
+        is_group = holder is not None and _is_group(holder)
+        organization = None if is_group else holder
         if organization is None:
             organization = _by_name(data, self._namesakes(data, demo))
-        return self._stored(organization, data, demo, data.domain)
+        return self._stored(organization, data, demo, None if is_group else data.domain)
 
     def _direct_organization(
         self, data: ResultOrganization, demo: bool, known: Organization | None
@@ -497,7 +826,7 @@ class ResearchImporter:
         domain = data.domain
         holder = self._with_domain(domain)
         organization = holder
-        if holder is not None and (holder.is_demo != demo or holder.parent_id is not None):
+        if holder is not None and (holder.is_demo != demo or _is_group(holder)):
             organization = None
         elif holder is not None and not is_same_organization(data, holder):
             if known is None:
@@ -505,7 +834,7 @@ class ResearchImporter:
             organization = None
         organization = organization or known
         if organization is None:
-            namesakes = [row for row in self._namesakes(data, demo) if row.parent_id is None]
+            namesakes = self._namesakes(data, demo)
             organization = _by_subdomain(data, namesakes) or _by_name(data, namesakes)
         # A domain can be stored only once, so this one may have to do without it.
         return self._stored(organization, data, demo, None if holder else domain)
@@ -518,14 +847,14 @@ class ResearchImporter:
         ).first()
 
     def _namesakes(self, data: ResultOrganization, demo: bool) -> list[Organization]:
+        """Organizations of this name. A company can be called like a group and is not it."""
         normalized = normalize_name(data.name, strip_legal_suffix=True)
-        return list(
-            self.session.scalars(
-                sa.select(Organization)
-                .where(Organization.normalized_name == normalized, Organization.is_demo == demo)
-                .order_by(Organization.id)
-            )
+        rows = self.session.scalars(
+            sa.select(Organization)
+            .where(Organization.normalized_name == normalized, Organization.is_demo == demo)
+            .order_by(Organization.id)
         )
+        return [row for row in rows if not _is_group(row)]
 
     def _stored(
         self,
@@ -637,6 +966,7 @@ class ResearchImporter:
         *,
         organization: Organization | None = None,
         contact: Contact | None = None,
+        opportunity_id: int | None = None,
     ) -> ContactChannel | None:
         # Found on a page by Claude: never marked as independently verified.
         result = record_channel(
@@ -651,7 +981,17 @@ class ResearchImporter:
             contact=contact,
             run=run,
             demo=run.is_demo,
+            opportunity_id=opportunity_id,
         )
+        if data.type != "unverified_email" and result.channel is not None:
+            # Its type is also that of older prospects, so it was not changed for this one.
+            kept = result.channel.channel_type
+            is_hidden = opportunity_id is not None and kept not in SHARED_CHANNELS
+            if is_hidden or kept in EMAIL_TYPES - PUBLISHED_EMAILS:
+                outcome.warnings.append(
+                    "An address cannot be used here, because it was stored for the university "
+                    "before as an unverified or a person's address."
+                )
         if result.status == "conflict":
             outcome.warnings.append(
                 f"A {data.type.replace('_', ' ')} is already recorded for someone else; "

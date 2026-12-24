@@ -37,7 +37,8 @@ writes on their own initiative. Then the task has more fields, and these rules c
   asks for with `position` and `fields`, and do not name a job role.
 * `signal` is the published growth sign of the startup, or the publication or project of the
   professor, with its date or year and the page that reports it. You may link to its `url`. If
-  there is no `signal`, do not write about one.
+  there is no `signal`, do not write about one. A rule tells you when the publication or project
+  is not the recipient's own: then it is the work of their group.
 * `language` is the two-letter code of the language to write in, with the greeting and the
   closing phrase. Set the `language` of your result to the same code.
 * `recipient.greeting` is the first line of the message. Copy it exactly as it is: add no title

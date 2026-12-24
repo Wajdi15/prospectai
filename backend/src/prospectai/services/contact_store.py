@@ -8,7 +8,19 @@ registries, job boards, optional providers).
 * A channel type only moves up, as stronger evidence arrives:
   unverified email < verified email < email published on a page, and
   contact form < application page.
-* Evidence is recorded once per subject and source URL, and for startups once per excerpt.
+* Evidence is recorded once per subject and source URL, and for startups and professors once per
+  excerpt.
+
+The groups of a university share its website and offices, and a professor can be known twice: in
+their group, and at the university from an advertised position. A channel is stored only once, so
+its Evidence says who else may use it:
+
+* a row with nothing but the channel was found for the owner, and everybody there may use it;
+* a row that also names an opportunity links an office of the university to one professor;
+* a row that also names a person or an organization lends them a channel of the other place.
+
+Without a row of the first sort the channel is shown only where the others lead: see
+`only_linked`.
 """
 
 from __future__ import annotations
@@ -23,6 +35,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import ChannelType, SourceType
 from prospectai.db.models import Contact, ContactChannel, Evidence, Organization, ResearchRun
 from prospectai.services.normalize import (
+    is_same_person,
     normalize_email,
     normalize_name,
     normalize_phone,
@@ -107,6 +120,66 @@ def record_evidence(
     return True
 
 
+def for_the_owner() -> sa.ColumnElement[bool]:
+    """Pages that show a channel for its owner, without a link to anybody else."""
+    links = (Evidence.opportunity_id, Evidence.contact_id, Evidence.organization_id)
+    return sa.and_(*(column.is_(None) for column in links))
+
+
+def only_linked() -> sa.ColumnElement[bool]:
+    """Channels that were found for a professor only, not for everybody at the university."""
+    rows = sa.select(Evidence.id).where(Evidence.contact_channel_id == ContactChannel.id)
+    linked = rows.where(sa.not_(for_the_owner())).correlate(ContactChannel).exists()
+    return sa.and_(linked, ~rows.where(for_the_owner()).correlate(ContactChannel).exists())
+
+
+def _is_only_linked(session: Session, channel: ContactChannel) -> bool:
+    found = sa.select(ContactChannel.id).where(ContactChannel.id == channel.id, only_linked())
+    return session.scalar(found) is not None
+
+
+def users_of(session: Session, channel: ContactChannel) -> list[Contact]:
+    """The person a channel belongs to, and those it was lent to."""
+    lent = sa.select(Evidence.contact_id).where(Evidence.contact_channel_id == channel.id)
+    return list(
+        session.scalars(
+            sa.select(Contact)
+            .where(sa.or_(Contact.id == channel.contact_id, Contact.id.in_(lent)))
+            .order_by(Contact.id)
+        )
+    )
+
+
+def _lent_to(
+    session: Session,
+    channel: ContactChannel,
+    contact: Contact | None,
+    organization: Organization | None,
+) -> dict[str, int | None] | None:
+    """The link that lets the same person, or their university, use a channel stored elsewhere.
+
+    None when it belongs to somebody else. Rows are never moved: older prospects need them.
+    """
+    owner = channel.contact
+    there = owner.organization if owner else channel.organization
+    here = contact.organization if contact else organization
+    if there is None or here is None:
+        return None
+    if contact is None:
+        # An advertised position gives the address of a professor of one of the groups.
+        is_group = there.parent_id == here.id
+        return {"organization_id": here.id, "contact_id": None} if is_group else None
+    related = there.parent_id == here.id or here.parent_id == there.id
+    if not related and not (owner is None and there.id == here.id):
+        return None
+    if owner is None and here.parent_id != there.id and not _is_only_linked(session, channel):
+        return None
+    if any(not is_same_person(user.full_name, contact.full_name)
+           for user in users_of(session, channel)):  # fmt: skip
+        return None
+    return {"contact_id": contact.id, "organization_id": None}
+
+
 def record_channel(
     session: Session,
     *,
@@ -122,7 +195,12 @@ def record_channel(
     demo: bool = False,
     title: str | None = None,
     content_sha256: str | None = None,
+    opportunity_id: int | None = None,
 ) -> ChannelOutcome:
+    """Store a channel with the page that shows it, or add the page to the stored one.
+
+    With `opportunity_id` it is an office of the organization, found for this professor only.
+    """
     if (organization is None) == (contact is None):
         raise ValueError("A channel belongs to exactly one organization or contact.")
     key = channel_key(channel_type, value)
@@ -131,11 +209,22 @@ def record_channel(
         sa.select(ContactChannel).where(ContactChannel.value_normalized == key)
     ).first()
     status: ChannelStatus
+    link: dict[str, int | None] = {
+        "opportunity_id": opportunity_id,
+        "contact_id": None,
+        "organization_id": None,
+    }
     if channel is not None:
-        if (channel.contact_id, channel.organization_id) != owner:
-            return ChannelOutcome(None, "conflict")
+        is_own = (channel.contact_id, channel.organization_id) == owner
+        if not is_own:
+            lent = _lent_to(session, channel, contact, organization)
+            if lent is None or opportunity_id is not None:
+                return ChannelOutcome(None, "conflict")
+            link |= lent
         status = "unchanged"
-        if any(
+        # A page found for one professor changes nothing for the others who use the channel.
+        may_upgrade = is_own and (opportunity_id is None or _is_only_linked(session, channel))
+        if may_upgrade and any(
             channel.channel_type in ranks
             and channel_type in ranks
             and ranks[channel_type] > ranks[channel.channel_type]
@@ -168,6 +257,7 @@ def record_channel(
         demo=demo,
         content_sha256=content_sha256,
         contact_channel_id=channel.id,
+        **link,
     )
     return ChannelOutcome(channel, status)
 

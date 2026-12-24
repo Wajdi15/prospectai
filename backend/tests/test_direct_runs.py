@@ -24,9 +24,6 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import (
     Campaign,
-    Contact,
-    Opportunity,
-    Organization,
     Prospect,
     ProviderUsage,
     ResearchRun,
@@ -786,19 +783,18 @@ def test_professor_example_is_valid() -> None:
     assert all(text and "@" not in text for text in texts)
 
 
-def test_professors_are_not_stored_before_they_can_be_checked(
-    onboarded: TestClient, session: Session
-) -> None:
+def test_professor_example_is_imported(onboarded: TestClient, session: Session) -> None:
     assert DIRECT_CHECKS.keys() == DIRECT_KINDS  # without one an item is stored unchecked
     run = professor_run(onboarded)
     body = {"content": json.dumps(make_result(run["task_id"], [professor_item()]))}
     response = onboarded.post(f"/api/research/runs/{run['id']}/import", json=body)
     assert response.status_code == 200, response.text
     report = response.json()["run"]
-    assert (report["imported_count"], report["rejected_count"]) == (0, 1)
-    assert report["import_report"][0]["reason"] == "Professors cannot be imported yet."
-    for model in (Organization, Opportunity, Prospect, Contact):
-        assert session.scalars(sa.select(model)).all() == []
+    assert (report["imported_count"], report["rejected_count"]) == (1, 0)
+    assert report["import_report"][0]["warnings"] == []
+    (prospect,) = session.scalars(sa.select(Prospect))
+    assert prospect.organization is not None and prospect.organization.parent is not None
+    assert prospect.organization.name == "Data Systems Group"
 
 
 def test_a_client_result_may_still_have_a_key_called_signal(onboarded: TestClient) -> None:

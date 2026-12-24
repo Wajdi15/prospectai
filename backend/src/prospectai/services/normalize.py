@@ -112,6 +112,15 @@ LEGAL_SUFFIXES = frozenset(
     }
 )
 
+# Academic titles and forms of address around the name of a person.
+NAME_TITLES = frozenset(
+    {
+        "prof", "professor", "professorin", "professeur", "professeure", "dr", "phd", "habil",
+        "ing", "med", "rer", "nat", "h", "c", "univ", "pd", "msc", "mba", "mr", "mrs", "ms",
+        "mme", "herr", "frau",
+    }
+)  # fmt: skip
+
 EMAIL_PATTERN = re.compile(
     r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$"
 )
@@ -143,6 +152,30 @@ def normalize_name(name: str, *, strip_legal_suffix: bool = False) -> str:
         while len(words) > 1 and words[-1] in LEGAL_SUFFIXES:
             words.pop()
     return " ".join(words)
+
+
+def name_words(name: str) -> str:
+    """The name of a person for comparison, without academic titles as long as two words remain."""
+    words = normalize_name(name).split()
+    while len(words) > 2 and words[0] in NAME_TITLES:
+        words.pop(0)
+    while len(words) > 2 and words[-1] in NAME_TITLES:
+        words.pop()
+    return " ".join(words)
+
+
+def is_same_person(name: str, other: str) -> bool:
+    """Whether two names can be one person, for two people found on one page or address.
+
+    "Prof. Dr. Sam Sample", "Sam A. Sample", "S. Sample" and "Sample, Sam" are Sam Sample. Not for
+    people who have nothing but the name in common.
+    """
+    one, two = name_words(name).split(), name_words(other).split()
+    if not one or not two or sorted(one) == sorted(two):
+        return bool(one and two)
+    short, long = sorted((one[0], two[0]), key=len)
+    is_first_name = short == long or (len(short) == 1 and long.startswith(short))
+    return is_first_name and one[-1] == two[-1]
 
 
 def is_public_hostname(host: str) -> bool:

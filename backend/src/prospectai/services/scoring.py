@@ -32,6 +32,7 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import Campaign, Evidence, Opportunity, Organization, Prospect
 from prospectai.schemas.direct import read_request, read_signal
+from prospectai.services.direct import with_university
 from prospectai.services.normalize import domain_of
 from prospectai.services.research_fields import field_terms
 
@@ -505,6 +506,8 @@ def subject_for(
     if organization is not None:
         texts.append(organization.description or "")
     title = opportunity.title if opportunity else (organization.name if organization else "")
+    # The register knows the university, not its research groups.
+    places = with_university(organization)
     signal = request = None
     if prospect.kind in DIRECT_KINDS:
         signal = read_signal(opportunity) if opportunity else None
@@ -514,7 +517,7 @@ def subject_for(
         title=title,
         text="\n".join(t for t in texts if t),
         country=(opportunity.country if opportunity else None)
-        or (organization.country if organization else None),
+        or next((place.country for place in places if place.country), None),
         remote_policy=opportunity.remote_policy if opportunity else RemotePolicy.UNKNOWN,
         posted_at=opportunity.posted_at if opportunity else None,
         deadline_at=opportunity.deadline_at if opportunity else None,
@@ -522,7 +525,7 @@ def subject_for(
             SourceRecord(e.source_type, e.source_url, e.retrieved_at, bool(e.excerpt))
             for e in evidence
         ],
-        in_official_register=bool(organization and organization.registry_id),
+        in_official_register=any(place.registry_id for place in places),
         goal_terms=tuple(field_terms(request.fields)) if request else (),
         signal_year=signal.known_year if signal else None,
         signal_date=signal.date if signal else None,
@@ -534,10 +537,12 @@ def _evidence_by_opportunity(
 ) -> dict[int, list[Evidence]]:
     ids = sorted(set(opportunity_ids))
     grouped: dict[int, list[Evidence]] = {i: [] for i in ids}
+    # A page that shows a colleague or an address of a professor proves nothing about the work.
+    about_the_work = (Evidence.contact_id.is_(None), Evidence.contact_channel_id.is_(None))
     for start in range(0, len(ids), 500):
         chunk = ids[start : start + 500]
         for evidence in session.scalars(
-            sa.select(Evidence).where(Evidence.opportunity_id.in_(chunk))
+            sa.select(Evidence).where(Evidence.opportunity_id.in_(chunk), *about_the_work)
         ):
             grouped[evidence.opportunity_id].append(evidence)  # type: ignore[index]
     return grouped
@@ -577,7 +582,10 @@ def rescore(
         if not found and prospect.organization_id:
             found = list(
                 session.scalars(
-                    sa.select(Evidence).where(Evidence.organization_id == prospect.organization_id)
+                    sa.select(Evidence).where(
+                        Evidence.organization_id == prospect.organization_id,
+                        Evidence.contact_channel_id.is_(None),
+                    )
                 )
             )
         result = scorer.score(

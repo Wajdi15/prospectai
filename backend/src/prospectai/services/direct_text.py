@@ -23,11 +23,12 @@ from prospectai.db.enums import (
     SignalType,
     WantedPosition,
 )
-from prospectai.db.models import Contact, Prospect, UserProfile
+from prospectai.db.models import Contact, UserProfile
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
 from prospectai.services.contact_order import is_professor
 from prospectai.services.cv_extraction import SKILLS
-from prospectai.services.normalize import clean_text, domain_of, normalize_name
+from prospectai.services.direct import is_own_work
+from prospectai.services.normalize import clean_text, domain_of, name_words, normalize_name
 from prospectai.services.scoring import Terms
 
 if TYPE_CHECKING:  # both build on this module or on what it serves
@@ -192,14 +193,20 @@ def _is_named(skill: str, title: str, about: Sequence[str]) -> bool:
     )
 
 
-def _skills_sentence(prospect: Prospect, profile: UserProfile | None) -> str:
-    """Skills of the user that the startup or group publishes about its own work."""
+def _skills_sentence(target: DraftTarget) -> str:
+    """Skills of the user that the startup or group publishes about its own work.
+
+    What is stored of a group is about its main contact, so a colleague is told that the group
+    works with them.
+    """
+    prospect, profile = target.prospect, target.profile
     opportunity, organization = prospect.opportunity, prospect.organization
     title = opportunity.title if opportunity else ""
     about = [row.description for row in (opportunity, organization) if row and row.description]
     skills = (profile.skills if profile else None) or []
     shared = [skill for skill in skills if _is_named(skill, title, about)][:MAX_SKILLS]
-    return f"You work with {join_words(shared)}, which I also use." if shared else ""
+    who = "You work" if is_own_work(prospect, target.channel.greets) else "Your group works"
+    return f"{who} with {join_words(shared)}, which I also use." if shared else ""
 
 
 # A person, the title of a professor, a team, and nobody known. No form tells a gender.
@@ -262,7 +269,7 @@ def direct_template(target: DraftTarget) -> tuple[str, str]:
         ask = "I would be glad to tell you more and to hear whether this could be useful to you."
     about = (
         background_sentence(profile),
-        _skills_sentence(prospect, profile),
+        _skills_sentence(target),
         qualifications_sentence(profile),
     )
     paragraph = " ".join(filter(None, (*opening, *about)))
@@ -641,24 +648,6 @@ def text_warnings(subject: str, body: str) -> list[str]:
 
 # --- the do-not-contact list ----------------------------------------------------------------
 
-_NAME_TITLES = frozenset(
-    {
-        "prof", "professor", "professorin", "professeur", "professeure", "dr", "phd", "habil",
-        "ing", "med", "rer", "nat", "h", "c", "univ", "pd", "msc", "mba", "mr", "mrs", "ms",
-        "mme", "herr", "frau",
-    }
-)  # fmt: skip
-
-
-def _name_words(name: str) -> str:
-    """The name for comparison, without academic titles as long as two words remain."""
-    words = normalize_name(name).split()
-    while len(words) > 2 and words[0] in _NAME_TITLES:
-        words.pop(0)
-    while len(words) > 2 and words[-1] in _NAME_TITLES:
-        words.pop()
-    return " ".join(words)
-
 
 def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> str | None:
     """A person on the do-not-contact list whose full name is in the text, if any.
@@ -669,7 +658,7 @@ def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> st
     owners = (channel.contact for channel in eligibility.channels if channel.contact)
     for person in (*owners, *eligibility.people):
         if person.id in eligibility.do_not_contact:
-            name = _name_words(person.full_name)
+            name = name_words(person.full_name)
             if name and f" {name} " in text:
                 return person.full_name
     return None
@@ -703,8 +692,8 @@ class ListedNames:
     """
 
     def __init__(self, listed: Iterable[str], own: Iterable[str], kept: Iterable[str]) -> None:
-        near = {_name_words(name): name for name in own}
-        everybody = {_name_words(name): name for name in listed}
+        near = {name_words(name): name for name in own}
+        everybody = {name_words(name): name for name in listed}
         near.pop("", None)
         # One word alone is not a full name.
         people = {words: name for words, name in everybody.items() if " " in words} | near

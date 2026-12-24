@@ -54,7 +54,7 @@ from prospectai.db.models import (
     UserProfile,
 )
 from prospectai.services import direct
-from prospectai.services.contact_order import OTHER, person_to_greet, rank_label
+from prospectai.services.contact_order import ORDERED_KINDS, OTHER, person_to_greet, rank_label
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -170,28 +170,14 @@ class EligibilityChecker:
     # --- data ------------------------------------------------------------------------------
 
     def channels_for(self, prospect: Prospect) -> list[tuple[ContactChannel, Contact | None]]:
-        if prospect.organization_id is None:
-            return []
-        organization_channels = self.session.scalars(
-            sa.select(ContactChannel)
-            .where(ContactChannel.organization_id == prospect.organization_id)
-            .order_by(ContactChannel.id)
-        )
-        found: list[tuple[ContactChannel, Contact | None]] = [
-            (channel, None) for channel in organization_channels
-        ]
-        contact_rows = self.session.execute(
-            sa.select(ContactChannel, Contact)
-            .join(Contact, ContactChannel.contact_id == Contact.id)
-            .where(Contact.organization_id == prospect.organization_id)
-            .order_by(Contact.is_decision_maker.desc(), Contact.id, ContactChannel.id)
-        )
-        found.extend((channel, contact) for channel, contact in contact_rows)
-        found.extend((channel, None) for channel in direct.shared_channels(self.session, prospect))
-        found = [e for e in found if direct.uses_channel(prospect.kind, e[0].channel_type)]
         # Job and research prospects have one rank for everything and so keep their order.
-        found.sort(key=lambda entry: direct.rank_of(prospect.kind, *entry))
-        return found
+        return sorted(
+            direct.channels_of(self.session, prospect),
+            key=lambda entry: (
+                direct.rank_of(prospect.kind, *entry),
+                direct.is_after_main(prospect, entry[1]),
+            ),
+        )
 
     def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
         rows = self.session.execute(
@@ -244,6 +230,10 @@ class EligibilityChecker:
         channels = self.channels_for(prospect)
         everyone = direct.people_at(self.session, prospect)
         listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
+        known = {p.id: p for p in (*everyone, *(c for _, c in channels if c))}
+        twins = direct.listed_twins(self.session, self.suppression, organization, known.values())
+        if prospect.kind in ORDERED_KINDS:
+            listed = {**twins, **listed}
         # Somebody who may not be named still counts when listed: a group is its leader.
         hidden = direct.unnamed(self.session, prospect)
         everyone = [p for p in everyone if p.id in listed or p.id not in hidden]
@@ -259,7 +249,7 @@ class EligibilityChecker:
             result = ChannelEligibility(
                 channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank)
             )
-            person_entry = listed.get(contact.id) if contact else None
+            person_entry = listed.get(contact.id) or twins.get(contact.id) if contact else None
             if person_entry is None:
                 result.greets = contact or best
             self._channel_type(result, purpose)

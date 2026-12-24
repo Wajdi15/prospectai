@@ -12,6 +12,8 @@ Rules:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
@@ -50,6 +52,10 @@ DENIED_DOMAINS = (
     "youtube.com", "xing.com", "indeed.com", "glassdoor.com", "stepstone.de", "monster.com",
     "google.com", "crunchbase.com", "zoominfo.com", "apollo.io", "rocketreach.co",
 )  # fmt: skip
+# Profiles that people, or a program, write about researchers. They are no source for a startup
+# or professor, but ResearchGate and Academia.edu are also employers with websites and postings.
+RESEARCH_NETWORKS = ("researchgate.net", "academia.edu")
+_GOOGLE_SCHOLAR = re.compile(r"(?:^|\.)scholar\.google\.[a-z]{2,3}(?:\.[a-z]{2})?$")
 
 
 # Sites where the path names the owner, as in "github.com/<name>". A page there is never an
@@ -73,9 +79,18 @@ SHARED_HOSTS = frozenset({
 })  # fmt: skip
 
 
+def _is_at(host: str, domains: Iterable[str]) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def is_never_fetched(host: str) -> bool:
+    return _is_at(host.lower().rstrip("."), DENIED_DOMAINS)
+
+
 def is_denied_host(host: str) -> bool:
+    """Whether a page there is no source for a startup or professor."""
     host = host.lower().rstrip(".")
-    return any(host == d or host.endswith("." + d) for d in DENIED_DOMAINS)
+    return _is_at(host, (*DENIED_DOMAINS, *RESEARCH_NETWORKS)) or bool(_GOOGLE_SCHOLAR.search(host))
 
 
 def same_site(host: str, domain: str) -> bool:
@@ -122,7 +137,7 @@ class WebsiteReader:
             except ValueError:
                 visits.append(PageVisit(current, "error", "Not a valid URL."))
                 return None
-            if is_denied_host(host):
+            if is_never_fetched(host):
                 visits.append(PageVisit(current, "denied", "Site terms forbid automated access."))
                 return None
             if domain is not None and not same_site(host, domain):

@@ -25,6 +25,7 @@ from prospectai.schemas.resume import (
     ResumeUpdate,
 )
 from prospectai.services import preferences as prefs_service
+from prospectai.services.direct import organization_label
 from prospectai.services.resume import build as build_service
 from prospectai.services.resume import resumes as service
 from prospectai.services.resume import template as tpl
@@ -237,7 +238,7 @@ def _out(session: SessionDep, paths: AppPaths, resume: Resume) -> ResumeOut:
         prospect_id=resume.prospect_id,
         kind=prospect.kind if prospect else None,
         title=opportunity.title if opportunity else "",
-        organization=organization.name if organization else None,
+        organization=organization_label(organization) if organization else None,
         version=resume.version,
         language=resume.language,
         status=resume.status,

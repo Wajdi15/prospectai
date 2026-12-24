@@ -21,6 +21,7 @@ from prospectai.schemas.drafts import (
     ResumeChoiceOut,
 )
 from prospectai.services import drafts as service
+from prospectai.services.direct import organization_label
 from prospectai.services.draft_attachments import can_attach, resume_choices
 from prospectai.services.draft_tasks import create_draft_run
 from prospectai.services.preferences import load_preferences
@@ -51,8 +52,8 @@ def _out(session: SessionDep, draft: Draft) -> DraftOut:
         prospect_kind=prospect.kind,
         prospect_title=opportunity.title
         if opportunity
-        else (organization.name if organization else ""),
-        organization_name=organization.name if organization else None,
+        else (organization_label(organization) if organization else ""),
+        organization_name=organization_label(organization) if organization else None,
         campaign_id=prospect.campaign_id,
         campaign_name=campaign.name if campaign else "",
         contact_channel_id=draft.contact_channel_id,

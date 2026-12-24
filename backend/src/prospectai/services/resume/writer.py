@@ -13,7 +13,6 @@ import uuid
 from collections.abc import Callable
 from functools import partial
 
-import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -30,8 +29,6 @@ from prospectai.db.enums import (
     ResumeStatus,
 )
 from prospectai.db.models import (
-    Contact,
-    ContactChannel,
     FactEntry,
     FactStatement,
     Organization,
@@ -52,8 +49,7 @@ from prospectai.schemas.resume import (
     TaskPosting,
     TaskRequirement,
 )
-from prospectai.services.contact_order import EMAIL_TYPES
-from prospectai.services.direct import shared_channels
+from prospectai.services.direct import known_addresses
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.contact import has_email_or_phone, without_contact_details
@@ -146,28 +142,6 @@ def _blocks(paths: AppPaths) -> list[str]:
 def _organization(prospect: Prospect) -> Organization | None:
     opportunity = prospect.opportunity
     return prospect.organization or (opportunity.organization if opportunity else None)
-
-
-def known_addresses(session: Session, prospect: Prospect) -> set[str]:
-    """Every address stored for the organization, its people and, for a group, its university."""
-    organization = _organization(prospect)
-    if organization is None:
-        return set()
-    channels = session.scalars(
-        sa.select(ContactChannel)
-        .outerjoin(Contact, ContactChannel.contact_id == Contact.id)
-        .where(
-            sa.or_(
-                ContactChannel.organization_id == organization.id,
-                Contact.organization_id == organization.id,
-            )
-        )
-    )
-    return {
-        channel.value
-        for channel in (*channels, *shared_channels(session, prospect))
-        if channel.channel_type in EMAIL_TYPES
-    }
 
 
 def _task_posting(

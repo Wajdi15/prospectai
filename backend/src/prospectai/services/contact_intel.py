@@ -109,6 +109,11 @@ class Outcome:
         return asdict(self)
 
 
+def _in_register(organization: Organization) -> Organization:
+    """Registers list the university of a research group, not the group."""
+    return organization.parent or organization
+
+
 class ContactIntel:
     def __init__(
         self,
@@ -292,6 +297,7 @@ class ContactIntel:
     ) -> tuple[list[RegistryRecord], str | None]:
         if source not in REGISTRY_SOURCES:
             raise SourceError("Unknown registry.")
+        organization = _in_register(organization)
         client = self._registry_client(source)
         guard = self.guard(source)
         guard.ensure_available(1, None)
@@ -331,7 +337,7 @@ class ContactIntel:
             guard.record_call()
         if record is None:
             raise SourceError("The registry has no record with that number.")
-        return self._store_registry(organization, record)
+        return self._store_registry(_in_register(organization), record)
 
     def _store_registry(self, organization: Organization, record: RegistryRecord) -> Outcome:
         outcome = Outcome()
@@ -401,7 +407,13 @@ class ContactIntel:
             is not None
         )
 
+    def _refuse_group(self, organization: Organization) -> None:
+        """Its site is the university's: a search would collect addresses of everybody there."""
+        if organization.org_type == OrganizationType.RESEARCH_GROUP:
+            raise SourceError("Website tools are not available for research groups.")
+
     def set_website(self, organization: Organization, url: str) -> None:
+        self._refuse_group(organization)
         try:
             url = validate_public_url(url)
         except InvalidUrlError as exc:
@@ -433,10 +445,8 @@ class ContactIntel:
             raise SourceError(SHARED_SITE)
 
     def scan_website(self, organization: Organization) -> Outcome:
+        self._refuse_group(organization)
         self.require("websites")
-        if organization.org_type == OrganizationType.RESEARCH_GROUP:
-            # Its site is the university's: a scan would collect addresses of everybody there.
-            raise SourceError("Website tools are not available for research groups.")
         domain = organization.domain or (
             domain_of(organization.website_url) if organization.website_url else None
         )
@@ -517,6 +527,7 @@ class ContactIntel:
     # --- Hunter domain search -------------------------------------------------------------
 
     def hunter_search(self, organization: Organization) -> Outcome:
+        self._refuse_group(organization)
         self.require("hunter")
         if not organization.domain:
             raise SourceError("Add the organization's website first.")
@@ -621,10 +632,9 @@ class ContactIntel:
             and channel.channel_type == ChannelType.UNVERIFIED_EMAIL
         ):
             channel.channel_type = ChannelType.VERIFIED_EMAIL
-        self._recheck(
-            channel.organization_id
-            or (channel.contact.organization_id if channel.contact else None)
-        )
+        owner = channel.organization or (channel.contact.organization if channel.contact else None)
+        # From the university, because its other prospects may use the address of a group too.
+        self._recheck(_in_register(owner).id if owner else None)
         self.session.commit()
         return verification
 
@@ -672,5 +682,5 @@ def name_matches(organization: Organization, record: RegistryRecord) -> bool:
     Legal suffixes, an acronym in brackets and small linking words are ignored. This only
     decides whether the user sees a "different name" warning; the user always picks.
     """
-    ours = _name_key(organization.name)
+    ours = _name_key(_in_register(organization).name)
     return bool(ours) and ours == _name_key(record.name)

@@ -17,6 +17,8 @@ from prospectai.db.models import (
     Prospect,
 )
 from prospectai.schemas.evidence import EvidencePage, EvidenceRow, SupportedRecord
+from prospectai.services.contact_store import for_the_owner
+from prospectai.services.direct import organization_label
 
 MAX_PAGE = 100
 
@@ -50,8 +52,12 @@ def _supports(session: Session, evidence: Evidence) -> SupportedRecord:
     if evidence.contact_channel_id is not None:
         channel = session.get(ContactChannel, evidence.contact_channel_id)
         if channel is not None:
-            org_id = channel.organization_id or (
-                channel.contact.organization_id if channel.contact else None
+            # A link names who else may use the channel: see services/contact_store.py.
+            user = session.get(Contact, evidence.contact_id) if evidence.contact_id else None
+            org_id = (
+                evidence.organization_id
+                or (user or channel).organization_id
+                or (channel.contact.organization_id if channel.contact else None)
             )
             # Only a prospect that shows the channel: see services/direct.py uses_channel.
             is_form = channel.channel_type == ChannelType.CONTACT_FORM
@@ -59,7 +65,9 @@ def _supports(session: Session, evidence: Evidence) -> SupportedRecord:
             return SupportedRecord(
                 kind="channel",
                 label=f"{channel.channel_type.value.replace('_', ' ')}: {channel.value}",
-                prospect_id=_prospect_for(session, Prospect.organization_id, org_id, *shows)
+                prospect_id=_prospect_for(session, Prospect.opportunity_id, evidence.opportunity_id)
+                if evidence.opportunity_id
+                else _prospect_for(session, Prospect.organization_id, org_id, *shows)
                 if org_id
                 else None,
             )
@@ -89,7 +97,7 @@ def _supports(session: Session, evidence: Evidence) -> SupportedRecord:
         if organization is not None:
             return SupportedRecord(
                 kind="organization",
-                label=organization.name,
+                label=organization_label(organization),
                 prospect_id=_prospect_for(session, Prospect.organization_id, organization.id),
             )
     return SupportedRecord(kind="none", label="Nothing (the record was removed)", prospect_id=None)
@@ -113,16 +121,20 @@ def _for_prospect(session: Session, prospect_id: int) -> sa.ColumnElement[bool]:
         conditions += [
             Evidence.organization_id == org,
             Evidence.contact_id.in_(sa.select(Contact.id).where(Contact.organization_id == org)),
-            Evidence.contact_channel_id.in_(
-                sa.select(ContactChannel.id).where(
-                    shown,
-                    sa.or_(
-                        ContactChannel.organization_id == org,
-                        ContactChannel.contact_id.in_(
-                            sa.select(Contact.id).where(Contact.organization_id == org)
+            sa.and_(
+                # Pages that link a channel to somebody else are not about this prospect.
+                for_the_owner(),
+                Evidence.contact_channel_id.in_(
+                    sa.select(ContactChannel.id).where(
+                        shown,
+                        sa.or_(
+                            ContactChannel.organization_id == org,
+                            ContactChannel.contact_id.in_(
+                                sa.select(Contact.id).where(Contact.organization_id == org)
+                            ),
                         ),
-                    ),
-                )
+                    )
+                ),
             ),
         ]
     return sa.or_(*conditions) if conditions else sa.false()
