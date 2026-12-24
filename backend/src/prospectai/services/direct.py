@@ -49,6 +49,7 @@ from prospectai.services.contact_order import (
 from prospectai.services.contact_store import (
     channels_by_user,
     for_the_owner,
+    is_personal_address,
     is_shared_office,
     only_linked,
     users_by_channel,
@@ -485,6 +486,10 @@ def waiting_reason(
     last = last_message(session, organization.id) if days else None
     if last is None or last <= now - timedelta(days=days):
         return None
+    return _waiting_text(organization, last, days)
+
+
+def _waiting_text(organization: Organization, last: datetime, days: int) -> str:
     return (
         f"You wrote to {organization_label(organization)} on {last:%Y-%m-%d}. "
         f"New direct messages wait {days} days (Settings → Outreach)."
@@ -507,7 +512,7 @@ class WaitingLeader:
         )
 
 
-def waiting_leaders(
+def _waiting_leaders(
     session: Session, university_id: int, days: int, now: datetime
 ) -> list[WaitingLeader]:
     """Whose addresses wait at every group of the university, not only at their own.
@@ -533,6 +538,61 @@ def waiting_leaders(
         if reason is not None
         for person in leaders.get(group_id, [])
     ]
+
+
+def _waiting_addresses(
+    session: Session, university_id: int, days: int, now: datetime
+) -> dict[int, dict[int, str]]:
+    """Personal addresses that got a message for any prospect of the university lately.
+
+    By the id of the channel, with a reason for each organization that a message was about. The
+    letter can have been about another group than the one that this person leads.
+    """
+    found = session.execute(
+        sa.select(ContactChannel, Organization, sa.func.max(Draft.sent_at))
+        .select_from(Draft)
+        .join(ContactChannel, Draft.contact_channel_id == ContactChannel.id)
+        .join(Prospect, Draft.prospect_id == Prospect.id)
+        .join(Organization, Prospect.organization_id == Organization.id)
+        .where(
+            sa.or_(Organization.id == university_id, Organization.parent_id == university_id),
+            Draft.sent_at > now - timedelta(days=days),
+        )
+        .group_by(ContactChannel.id, Organization.id)
+        .order_by(Organization.id)
+    ).all()
+    users = users_by_channel(session, {channel for channel, _, _ in found}) if found else {}
+    reasons: dict[int, dict[int, str]] = {}
+    for channel, organization, last in found:
+        if is_personal_address(session, channel, users.get(channel.id, [])):
+            text = _waiting_text(organization, last, days)
+            reasons.setdefault(channel.id, {})[organization.id] = text
+    return reasons
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """Whose addresses wait at a university with research groups, whatever group shows them."""
+
+    leaders: list[WaitingLeader]
+    addresses: dict[int, dict[int, str]]  # see `_waiting_addresses`
+
+    @classmethod
+    def load(cls, session: Session, university_id: int, days: int, now: datetime) -> Waiting:
+        return cls(
+            _waiting_leaders(session, university_id, days, now),
+            _waiting_addresses(session, university_id, days, now),
+        )
+
+    def reasons(
+        self, channel: ContactChannel, readers: Iterable[Contact], organization: Organization
+    ) -> list[str]:
+        """One for each other group that was written to. The own one waits as a whole."""
+        found = dict(self.addresses.get(channel.id, {}))
+        for leader in self.leaders:
+            if leader.is_one_of(readers):
+                found[leader.person.organization_id] = leader.reason
+        return [found[id_] for id_ in sorted(found) if id_ != organization.id]
 
 
 def policy_reason(opportunity: Opportunity | None) -> str | None:

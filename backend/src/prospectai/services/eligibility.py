@@ -16,7 +16,7 @@ prospect is checked on its own:
    to an organization contacted within the waiting period.
 5. Startups and research groups have a waiting period of their own, and what they say about
    applications counts (services/direct.py). The address of a professor also waits where another
-   group shows it.
+   group shows it, and any personal address that got a message waits everywhere.
 6. Client messages are unsolicited marketing, so the country rules apply
    (services/outreach_rules.py). A missing country, a missing rule or a rule that depends on
    facts ProspectAI cannot check all mean "unknown": no draft.
@@ -173,7 +173,7 @@ class EligibilityChecker:
         universities = sa.select(Organization.parent_id).where(Organization.parent_id.is_not(None))
         self._universities = frozenset(session.scalars(universities.distinct()))
         self._listed_names: dict[int, list[tuple[str, SuppressionEntry]]] = {}
-        self._waiting_leaders: dict[int, list[direct.WaitingLeader]] = {}
+        self._waiting: dict[int, direct.Waiting] = {}
 
     # --- data ------------------------------------------------------------------------------
 
@@ -196,20 +196,15 @@ class EligibilityChecker:
             self._listed_names[id_] = direct.listed_names(self.session, self.suppression, id_)
         return self._listed_names[id_]
 
-    def _waiting_at(self, organization: Organization | None) -> list[direct.WaitingLeader]:
-        """Leaders of the other groups who got a message lately. Its own group waits as a whole."""
+    def _waiting_at(self, organization: Organization | None) -> direct.Waiting | None:
+        """The addresses that wait, although the message was about another group."""
         id_ = self._university_of(organization)
         days = self.preferences.direct_cooldown_days
-        if organization is None or id_ is None or not days:
-            return []
-        if id_ not in self._waiting_leaders:
-            found = direct.waiting_leaders(self.session, id_, days, self.now)
-            self._waiting_leaders[id_] = found
-        return [
-            leader
-            for leader in self._waiting_leaders[id_]
-            if leader.person.organization_id != organization.id
-        ]
+        if id_ is None or not days:
+            return None
+        if id_ not in self._waiting:
+            self._waiting[id_] = direct.Waiting.load(self.session, id_, days, self.now)
+        return self._waiting[id_]
 
     def _university_of(self, organization: Organization | None) -> int | None:
         """Only a university with research groups has an id here."""
@@ -269,8 +264,8 @@ class EligibilityChecker:
         listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
         # An address can be shown without the person who reads it, or with another one.
         names = self._listed_at(organization)
-        waiting_leaders = self._waiting_at(organization) if is_direct else []
-        is_needed = bool(names or waiting_leaders)
+        elsewhere = self._waiting_at(organization) if is_direct else None
+        is_needed = bool(names or (elsewhere and elsewhere.leaders))
         users = users_by_channel(self.session, (c for c, _ in channels)) if is_needed else {}
         readers = {
             channel.id: [*([contact] if contact else []), *users.get(channel.id, [])]
@@ -312,12 +307,9 @@ class EligibilityChecker:
                     )
                 if waiting:
                     result.block(EligibilityStatus.INELIGIBLE, waiting)
-                for reason in dict.fromkeys(
-                    leader.reason
-                    for leader in waiting_leaders
-                    if leader.is_one_of(readers[channel.id])
-                ):
-                    result.block(EligibilityStatus.INELIGIBLE, reason)
+                if elsewhere and organization is not None:
+                    for reason in elsewhere.reasons(channel, readers[channel.id], organization):
+                        result.block(EligibilityStatus.INELIGIBLE, reason)
             if cooldown_hit is not None and organization is not None:
                 result.block(
                     EligibilityStatus.INELIGIBLE,

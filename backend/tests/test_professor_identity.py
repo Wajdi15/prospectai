@@ -170,16 +170,31 @@ def test_colleague_with_the_same_initial_is_not_the_main_contact(
 
 
 def test_colleague_with_an_initial_is_found_again(onboarded: TestClient, session: Session) -> None:
-    """The same page names the same person, with an address the second time."""
+    """The same result again brings nothing that could be somebody else's. Another address of a
+    "K. Example" on the page of the team does."""
     team = f"{GROUP}/team"
     entry = person("K. Example", "Secretary", source_url=team)
-    for channels in ([], [], [own(KIM, team)], [own(KIM, team)]):
+    login = email(f"x11@{HOST}", team)
+    other = email(f"x12@{HOST}", team)
+    left_out = "K. Example was left out: another person with this name is already stored."
+    for channels, warnings in (
+        ([login], []),
+        ([], []),
+        ([login], []),
+        ([other], [left_out]),
+        ([own(KIM, team)], [left_out]),
+    ):
         kim_ = {**entry, "channels": channels}
         (report,) = import_professors(onboarded, professor(contacts=[sam(own(SAM)), kim_]))
-        assert report["warnings"] == []
+        assert report["warnings"] == warnings
     assert [c.full_name for c in rows(session, Contact)] == ["Sam Sample", "K. Example"]
     (prospect,) = prospects(session)
-    assert by_value(eligibility(onboarded, prospect.id))[KIM]["contact_name"] == "K. Example"
+    found = by_value(eligibility(onboarded, prospect.id))
+    assert {value: c["contact_name"] for value, c in found.items()} == {
+        SAM: "Sam Sample",
+        f"x11@{HOST}": "K. Example",
+        OFFICE: None,
+    }
 
 
 def test_another_middle_initial_is_a_colleague(onboarded: TestClient, session: Session) -> None:
@@ -384,6 +399,45 @@ def test_staff_list_as_the_page(
     before = state(session)
     other = named(name, own(address, staff), source_url=staff)
     (report,) = import_professors(onboarded, elsewhere(sara(), staff, other, signal=WALKED))
+    assert report["outcome"] == outcome
+    assert report["reason"] == (NAMESAKE if outcome == "rejected" else KNOWN)
+    if outcome == "rejected":
+        assert state(session) == before
+
+
+LOGIN = f"x12@{HOST}"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "channels",
+    [[], [email(LOGIN)], [own(BOX)], [email(LOGIN), own(BOX)]],
+    ids=["no address", "typed as an office's", "of the unit", "both"],
+)
+@pytest.mark.parametrize(
+    ("name", "outcome"),
+    [("S. Sample", "rejected"), ("Sam A. Sample", "duplicate"), ("Sam Sample", "duplicate")],
+)
+def test_staff_list_without_an_address_of_their_own(
+    onboarded: TestClient,
+    session: Session,
+    name: str,
+    outcome: str,
+    channels: list[dict[str, Any]],
+    reverse: bool,
+) -> None:
+    """An initial on a staff list can be anybody's, so the page alone does not prove it."""
+    staff = f"https://{HOST}/people"
+
+    def on_the_list(name: str, *channels: dict[str, Any]) -> dict[str, Any]:
+        given = [{**channel, "source_url": staff} for channel in channels]
+        return named(name, *given, source_url=staff)
+
+    entries = [on_the_list("Sam Sample", own(SAM), own(BOX)), on_the_list(name, *channels)]
+    first, second = reversed(entries) if reverse else entries
+    import_professors(onboarded, elsewhere(professor(signal=LAST_YEAR), staff, first))
+    before = state(session)
+    (report,) = import_professors(onboarded, elsewhere(sara(), staff, second, signal=WALKED))
     assert report["outcome"] == outcome
     assert report["reason"] == (NAMESAKE if outcome == "rejected" else KNOWN)
     if outcome == "rejected":
@@ -776,6 +830,117 @@ def test_lists_show_at_once_that_a_leader_was_written_to(
     send(onboarded, robins, ROBIN)
     session.expire_all()
     assert (sams.eligibility_status, sams.eligibility_reasons) == (CLOSED, [waits(robins)])
+
+
+@pytest.mark.parametrize("robotics_first", [True, False])
+def test_address_that_was_written_to_for_another_group(
+    onboarded: TestClient, session: Session, robotics_first: bool
+) -> None:
+    """The letter was about Sam's group, but it went to Robin."""
+    sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=helper())
+    draft = write_to(onboarded, robins, ROBIN).json()
+    assert onboarded.post(f"/api/drafts/{draft['id']}/approve").status_code == 200
+    send(onboarded, sams, ROBIN)
+    found = eligibility(onboarded, robins.id)
+    assert statuses(onboarded, robins) == {ROBIN: CLOSED, OFFICE: OPEN}
+    assert by_value(found)[ROBIN]["reasons"] == [waits(sams)]
+    assert (suggested(found), found["greets"]) == (OFFICE, "Robin Sample")
+    # The draft that was approved before does not leave either.
+    refused = onboarded.post(f"/api/drafts/{draft['id']}/export")
+    assert refused.status_code == 409 and waits(sams) in refused.json()["detail"]
+    assert onboarded.post(f"/api/drafts/{draft['id']}/discard").status_code == 200
+    refused = write_to(onboarded, robins, ROBIN)
+    assert refused.status_code == 409 and waits(sams) in refused.json()["detail"]
+    assert write_to(onboarded, robins, OFFICE).status_code == 201
+
+
+def test_lists_show_at_once_that_an_address_was_written_to(
+    onboarded: TestClient, session: Session
+) -> None:
+    import_professors(
+        onboarded, professor(contacts=[sam(own(SAM)), helper()]), other_professor(channels=[])
+    )
+    sams, robins = prospects(session)
+    assert robins.eligibility_status == OPEN
+    send(onboarded, sams, ROBIN)
+    session.expire_all()
+    assert (robins.eligibility_status, robins.eligibility_reasons) == (CLOSED, [waits(sams)])
+
+
+@pytest.mark.parametrize(("days_ago", "status"), [(89, CLOSED), (91, OPEN)])
+def test_waiting_for_an_address_ends(
+    onboarded: TestClient, session: Session, days_ago: int, status: str
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=True, contact=helper())
+    channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == ROBIN)).one()
+    record_sent(session, sams, days_ago=days_ago, channel=channel)
+    assert statuses(onboarded, robins) == {ROBIN: status, OFFICE: OPEN}
+    reasons = by_value(eligibility(onboarded, robins.id))[ROBIN]["reasons"]
+    assert reasons == ([waits(sams, days_ago)] if status == CLOSED else [])
+    # An answer to an advertised position never waits, as before.
+    run = new_run(onboarded, "research_hunter")
+    (job,) = import_into(onboarded, run, research_item(channels=[own(ROBIN, SITE)]))
+    advertised = session.get(Prospect, job["prospect_id"])
+    assert statuses(onboarded, advertised) == {ROBIN: OPEN}
+
+
+def test_answer_to_an_advertised_position_starts_the_waiting_period(
+    onboarded: TestClient, session: Session
+) -> None:
+    """It went to Robin's own address, whatever it was about."""
+    import_professors(onboarded, other_professor())
+    (robins,) = prospects(session)
+    run = new_run(onboarded, "research_hunter")
+    (job,) = import_into(onboarded, run, research_item(channels=[own(ROBIN, SITE)]))
+    send(onboarded, session.get(Prospect, job["prospect_id"]), ROBIN)
+    assert statuses(onboarded, robins) == {ROBIN: CLOSED, OFFICE: OPEN}
+    (reason,) = by_value(eligibility(onboarded, robins.id))[ROBIN]["reasons"]
+    assert reason.startswith("You wrote to Example University on ")
+
+
+@pytest.mark.parametrize("type_", BOX_TYPES)
+@pytest.mark.parametrize("value", [KIM, LOGIN])
+def test_address_of_a_coordinator_of_two_groups(
+    onboarded: TestClient, session: Session, value: str, type_: str
+) -> None:
+    """Kim leads neither group. An address counts as Kim's by its name or by its type."""
+    kims = [
+        person("Kim Example", "Coordinator", source_url=url, channels=[own(value, url, type=type_)])
+        for url in (GROUP, ROBOTICS)
+    ]
+    import_professors(
+        onboarded,
+        professor(contacts=[sam(own(SAM)), kims[0]]),
+        other_professor(contacts=[robin(own(ROBIN, ROBIN_PROFILE)), kims[1]]),
+    )
+    sams, robins = prospects(session)
+    is_kims = value == KIM or type_ == "published_professional_email"
+    assert statuses(onboarded, robins)[value] == OPEN
+    send(onboarded, sams, value)
+    expected = {ROBIN: OPEN, value: CLOSED if is_kims else OPEN, OFFICE: OPEN}
+    assert statuses(onboarded, robins) == expected
+
+
+@pytest.mark.parametrize("office", [OFFICE, LOGIN])
+@pytest.mark.parametrize("type_", BOX_TYPES)
+@pytest.mark.parametrize("sent_by_kim", [True, False])
+def test_shared_office_starts_no_waiting_period(
+    onboarded: TestClient, session: Session, sent_by_kim: bool, type_: str, office: str
+) -> None:
+    """Also when one of the groups says who reads it, as if it were a person's address."""
+    reader = kim(own(office, GROUP, type=type_))
+    import_professors(
+        onboarded,
+        professor(contacts=[sam(own(SAM)), reader], channels=[]),
+        other_professor(channels=[email(office, ROBOTICS)]),
+    )
+    sams, robins = prospects(session)
+    assert statuses(onboarded, sams) == {SAM: OPEN, office: OPEN}
+    assert statuses(onboarded, robins) == {ROBIN: OPEN, office: OPEN}
+    sender, other = (sams, robins) if sent_by_kim else (robins, sams)
+    send(onboarded, sender, office)
+    assert set(statuses(onboarded, other).values()) == {OPEN}
+    assert write_to(onboarded, other, office).status_code == 201
 
 
 # --- offices that groups share --------------------------------------------------------------

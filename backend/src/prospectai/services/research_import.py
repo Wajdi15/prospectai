@@ -811,9 +811,9 @@ class ResearchImporter:
     ) -> tuple[Contact | None, bool]:
         """The stored person of the group, or whether nobody can say if this is that person.
 
-        A name with an initial proves nothing. But where it is written the same, a group can store
-        it only once. It is taken for the same person when it brings nothing that could be
-        somebody else's, or stands on the same page and no other address speaks against it.
+        A group can store a name that is written the same only once. It is taken for the same
+        person when it brings nothing that could be somebody else's. A full name is, too, on the
+        same page when no other address speaks against it. "S. Sample" there can be another one.
         Somebody who shares an address with a stored person must not become a second one either.
         """
         people = self._people_of(group)
@@ -826,9 +826,13 @@ class ResearchImporter:
             if found[person.id] == Identity.SAME:
                 return person, False
         namesakes = [person for person in people if _has_name_of(person, data.full_name)]
+        used = channels_by_user(self.session, [person.id for person in namesakes])
+        given = {channel_key(ChannelType(c.type), c.value) for c in data.channels}
         for person in namesakes:
             clue = clues[person.id]
-            if not data.channels or (clue.page is None and clue.address is None):
+            is_full = compare_names(person.full_name, data.full_name) == Names.EQUAL
+            is_here = is_full and clue.page is None and clue.address is None
+            if is_here or given <= {c.value_normalized for c in used.get(person.id, [])}:
                 return person, False
         is_unexplained = any(
             found[person.id] == Identity.UNCLEAR and clues[person.id].address for person in people

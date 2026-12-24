@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.enums import ChannelType, SourceType
 from prospectai.db.models import Contact, ContactChannel, Evidence, Organization, ResearchRun
-from prospectai.services.contact_order import EMAIL_TYPES, leads_group
+from prospectai.services.contact_order import EMAIL_TYPES, is_office_address, leads_group
 from prospectai.services.identity import Clues, Identity, identify, is_private_address
 from prospectai.services.normalize import (
     normalize_email,
@@ -212,6 +212,23 @@ def is_shared_office(channel: ContactChannel, users: Iterable[Contact]) -> bool:
         has_known_reader and channel.channel_type == ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
     )
     return is_published and _is_read_by_an_office(channel, users)
+
+
+def is_personal_address(session: Session, channel: ContactChannel, users: list[Contact]) -> bool:
+    """Whether a message to this address goes to a person, and not to an office.
+
+    An address that is linked to a professor as an office stays one, although another group says
+    who reads it.
+    """
+    if channel.channel_type not in EMAIL_TYPES or not users or is_office_address(channel.value):
+        return False
+    if not _is_read_by_an_office(channel, users):
+        return True
+    link = sa.select(Evidence.id).where(
+        Evidence.contact_channel_id == channel.id, Evidence.opportunity_id.is_not(None)
+    )
+    is_published_as_one = channel.channel_type == ChannelType.PUBLISHED_PROFESSIONAL_EMAIL
+    return is_published_as_one and session.scalars(link).first() is None
 
 
 def _lent_to(

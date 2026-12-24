@@ -374,8 +374,9 @@ def identify(name: str, other: str, clues: Clues) -> Identity:
     evidence is not, because it can list both. Without proof only the full name in the same
     group counts, and not when page and address both speak against it.
 
-    "S. Sample" can be Sam and Sara. So for such a name an address must be named after one of
-    them, and on one page nobody may have another address: it can be the list of the staff.
+    A page can be the list of the staff, so for a shorter name another address there speaks
+    against it. "S. Sample" can be Sam and Sara, and the page is no proof at all: only an address
+    that is named after them is.
     """
     one, two = _parse(name), _parse(other)
     if one is None or two is None:
@@ -388,13 +389,27 @@ def identify(name: str, other: str, clues: Clues) -> Identity:
     if names == Names.CLOSE:
         return Identity.UNCLEAR if clues.address or clues.page else Identity.DIFFERENT
     if names == Names.POSSIBLE:
-        is_proven = clues.page or (clues.address and clues.named)
-        is_one = is_proven and clues.address is not False
-        return Identity.SAME if is_one else Identity.UNCLEAR
+        is_proven = clues.address and clues.named
+        if clues.page and clues.address is not False and _have_first_names(one, two):
+            is_proven = True
+        return Identity.SAME if is_proven else Identity.UNCLEAR
     if clues.address or clues.page:
         return Identity.SAME
     is_contradicted = clues.address is False and clues.page is False
     return Identity.SAME if clues.group and not is_contradicted else Identity.UNCLEAR
+
+
+def _have_first_names(one: _Name, two: _Name) -> bool:
+    """Whether two names that can be one both start with the same written out first name.
+
+    Not "S. Sample", "J. Robin Sample" or "Prof. Sample". "Sample Sam" is only turned.
+    """
+    if not one.last.equals(two.last):
+        return not any(word.short for word in (*one.words, *two.words))
+    if not one.given or not two.given:
+        return False
+    first, second = one.given[0], two.given[0]
+    return first.equals(second) and not (first.short or second.short)
 
 
 def _have_a_common_word(one: _Name, two: _Name) -> bool:
