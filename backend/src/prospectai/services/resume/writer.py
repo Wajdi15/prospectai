@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
-from functools import partial
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -51,6 +49,7 @@ from prospectai.schemas.resume import (
 )
 from prospectai.services.direct import known_addresses
 from prospectai.services.direct_text import POSITION_LABELS
+from prospectai.services.listed_people import listed_names
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.contact import has_email_or_phone, without_contact_details
 from prospectai.services.resume.facts import approved_skills
@@ -144,23 +143,40 @@ def _organization(prospect: Prospect) -> Organization | None:
     return prospect.organization or (opportunity.organization if opportunity else None)
 
 
+class _PageTexts:
+    """Texts about a startup or research group: no contact details, and nobody who is on the
+    do-not-contact list, as in the task for an email. What is stored stays as it is."""
+
+    def __init__(self, session: Session, prospect: Prospect) -> None:
+        self._known = known_addresses(session, prospect)
+        self._names = listed_names(session, prospect)
+
+    def clean(self, text: str) -> str:
+        # The names last: the part before the "@" is often one, and the host would stay.
+        return self._names.removed_from(without_contact_details(text, self._known))
+
+    def excerpt(self, text: str) -> str:
+        # Cut last: half an address would not be recognized. But half of somebody else's name
+        # can be that of a listed person.
+        return _cut(self._names.removed_from(_cut(self.clean(text), EXCERPT_LIMIT)), EXCERPT_LIMIT)
+
+
 def _task_posting(
-    prospect: Prospect, snapshot: PostingSnapshot, clean: Callable[[str], str]
+    prospect: Prospect, snapshot: PostingSnapshot, texts: _PageTexts | None
 ) -> TaskPosting:
     opportunity = prospect.opportunity
     organization = _organization(prospect)
     title = opportunity.title if opportunity else (organization.name if organization else "")
     name = organization.name if organization else None
-    if prospect.kind not in DIRECT_KINDS:
+    if texts is None:
         return TaskPosting(
             title=title, organization=name, excerpt=_cut(snapshot.text, EXCERPT_LIMIT)
         )
     request = read_request(prospect)
     return TaskPosting(
-        title=clean(title),
-        organization=clean(name) if name else None,
-        # Cut last: half an address would not be recognized.
-        excerpt=_cut(clean(snapshot.text), EXCERPT_LIMIT),
+        title=texts.clean(title),
+        organization=texts.clean(name) if name else None,
+        excerpt=texts.excerpt(snapshot.text),
         subject="startup" if prospect.kind == ProspectKind.STARTUP else "research_group",
         position=POSITION_LABELS[request.position] if request else None,
     )
@@ -175,8 +191,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     if prospect is None or snapshot is None:
         raise ResumeError("The résumé's prospect or posting copy is missing.")
     is_direct = prospect.kind in DIRECT_KINDS
-    known = known_addresses(session, prospect) if is_direct else set()
-    clean = partial(without_contact_details, known=known)
+    texts = _PageTexts(session, prospect) if is_direct else None
     selection = resume.selection or {}
 
     id_map: dict[str, int] = {}
@@ -243,7 +258,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     for index, item in enumerate(resume.requirements or []):
         local = f"R{index + 1}"
         id_map[local] = index
-        text = clean(item["text"]) if is_direct else item["text"]
+        text = texts.clean(item["text"]) if texts else item["text"]
         requirements.append(
             TaskRequirement(id=local, kind=str(item.get("kind", "other")), text=text)
         )
@@ -267,7 +282,7 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         language=resume.language.value,
         blocks=_blocks(paths),
         limits=TaskLimits(),
-        posting=_task_posting(prospect, snapshot, clean),
+        posting=_task_posting(prospect, snapshot, texts),
         requirements=requirements,
         entries=entries,
         facts=facts,

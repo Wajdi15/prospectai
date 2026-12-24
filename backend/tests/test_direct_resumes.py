@@ -26,10 +26,12 @@ from prospectai.db.enums import (
     ResumeLanguage,
     ResumeStatus,
     SnapshotMethod,
+    SuppressionKind,
     WantedPosition,
 )
 from prospectai.db.models import (
     Campaign,
+    Contact,
     Evidence,
     FactEntry,
     FactStatement,
@@ -37,6 +39,7 @@ from prospectai.db.models import (
     PostingSnapshot,
     Prospect,
     Resume,
+    SuppressionEntry,
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.direct import DirectRequest
@@ -73,6 +76,7 @@ from tests.conftest import FakeWeb
 from tests.direct_data import (
     UNIVERSITY_DOMAIN,
     add_channel,
+    add_person,
     make_professor,
     make_startup,
     share_channel,
@@ -652,6 +656,71 @@ def test_task_contains_no_contact_details(
     # The copy on this computer still shows the page as it was.
     stored = snapshot_of(session, resume).text
     assert personal in stored and disguised in stored and phone in stored
+
+
+def listed(session: Session, person: Contact) -> None:
+    """Put them on the do-not-contact list."""
+    session.flush()
+    kind, value = SuppressionKind.CONTACT, str(person.id)
+    session.add(SuppressionEntry(kind=kind, value_normalized=value, reason="They asked"))
+    session.commit()
+
+
+def test_listed_people_are_not_in_the_task(
+    resume_ready, session: Session, app_paths: AppPaths, fake_web: FakeWeb
+) -> None:
+    page = (
+        "<p>Sam Sample brought Python and FastAPI to our platform.</p>"
+        "<p>Robin Sample and Sam use Docker, see /team/sam-sample or @samsample.</p>"
+        f"<p>Kim Example from the bank uses it with PostgreSQL.</p>{FILLER}"
+    )
+    resume = direct_resume(session, app_paths, fake_web, page)
+    prospect = session.get(Prospect, resume.prospect_id)
+    prospect.opportunity.title = "Sam Sample's Acme Example raises a seed round"
+    listed(
+        session, session.scalars(sa.select(Contact).where(Contact.full_name == "Sam Sample")).one()
+    )
+    bank = make_startup(session, name="Bank Example")
+    listed(session, add_person(session, bank.organization, "Kim Example", "CEO", SITE))
+
+    task = build_resume_task(session, app_paths, resume)
+    assert task.posting.title == "(name removed)'s Acme Example raises a seed round"
+    assert task.posting.organization == "Acme Example"
+    assert [item.text for item in task.requirements] == [
+        "(name removed) brought Python and FastAPI to our platform.",
+        "Robin Sample and (name removed) use Docker, see /team/(name removed) or @(name removed).",
+        "(name removed) from the bank uses it with PostgreSQL.",
+    ]
+    shown = render_resume_prompt(task, ResearchMode.MANUAL) + task.model_dump_json()
+    for name in ("Sam", "sam", "Kim"):
+        assert re.search(rf"\b{name}\b", shown) is None, name
+    # What is stored on this computer stays as the page was, and so do the topics.
+    assert "Sam Sample brought" in snapshot_of(session, resume).text
+    assert "Sam Sample brought" in resume.requirements[0]["text"]
+
+
+def test_a_name_at_the_cut_does_not_become_that_of_a_listed_person(
+    resume_ready, session: Session, app_paths: AppPaths, fake_web: FakeWeb
+) -> None:
+    """ "Kim Sampleton" cut in the middle would name Kim Sample."""
+    resume = direct_resume(session, app_paths, fake_web)
+    organization = session.get(Prospect, resume.prospect_id).organization
+    listed(session, add_person(session, organization, "Kim Sample", "CEO", SITE))
+    add_person(session, organization, "Kim Sampleton", "Engineer", SITE)
+    snapshot_of(session, resume).text = "x" * 3987 + " Kim Sampleton likes Docker"
+    session.commit()
+    excerpt = build_resume_task(session, app_paths, resume).posting.excerpt
+    assert "Kim" not in excerpt and len(excerpt) <= 4000
+
+
+def test_a_posting_keeps_its_names(resume_ready, session: Session, app_paths: AppPaths) -> None:
+    snapshot = snapshot_of(session, resume_ready)
+    snapshot.text = "Backend Engineer\nSam Sample leads the team."
+    organization = session.get(Prospect, resume_ready.prospect_id).opportunity.organization
+    listed(session, add_person(session, organization, "Sam Sample", "CTO", SITE))
+    session.commit()
+    task = build_resume_task(session, app_paths, resume_ready)
+    assert task.posting.excerpt == snapshot.text
 
 
 def test_an_address_at_the_cut_does_not_slip_through(
