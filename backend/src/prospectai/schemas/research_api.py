@@ -83,6 +83,8 @@ class RunOut(BaseModel):
     task_id: str | None
     task_file: str | None
     result_file: str | None
+    # What the user looked for, in words. Only for the agents that ask for it.
+    position: str | None
     requested_count: int
     imported_count: int
     duplicate_count: int

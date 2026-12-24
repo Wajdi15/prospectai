@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from prospectai.db.enums import SourceType
+from prospectai.db.enums import DIRECT_KINDS, ChannelType, SourceType
 from prospectai.db.models import (
     Contact,
     ContactChannel,
@@ -97,17 +97,24 @@ def _for_prospect(session: Session, prospect_id: int) -> sa.ColumnElement[bool]:
         conditions.append(Evidence.opportunity_id == prospect.opportunity_id)
     if prospect.organization_id:
         org = prospect.organization_id
+        # The same rule as services/direct.py uses_channel.
+        shown = (
+            sa.true()
+            if prospect.kind in DIRECT_KINDS
+            else ContactChannel.channel_type != ChannelType.CONTACT_FORM
+        )
         conditions += [
             Evidence.organization_id == org,
             Evidence.contact_id.in_(sa.select(Contact.id).where(Contact.organization_id == org)),
             Evidence.contact_channel_id.in_(
                 sa.select(ContactChannel.id).where(
+                    shown,
                     sa.or_(
                         ContactChannel.organization_id == org,
                         ContactChannel.contact_id.in_(
                             sa.select(Contact.id).where(Contact.organization_id == org)
                         ),
-                    )
+                    ),
                 )
             ),
         ]

@@ -118,6 +118,15 @@ def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None
     )
 
 
+def uses_channel(kind: ProspectKind, channel_type: ChannelType) -> bool:
+    """A contact form counts only for startups and professors.
+
+    For a job, client or research prospect of the same organization it is left out everywhere, as
+    if nobody had found it: it must not turn "No published contact channel yet" into a refusal.
+    """
+    return kind in DIRECT_KINDS or channel_type != ChannelType.CONTACT_FORM
+
+
 def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel]:
     """Channels of a professor's university that were published for this professor's group."""
     group = prospect.organization

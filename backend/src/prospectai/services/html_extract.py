@@ -34,6 +34,9 @@ MAX_HTML_CHARS = 1_000_000
 # HTMLParser.close() is quadratic (or worse) on a long unfinished construct such as an
 # unclosed tag at the end of the page, so it is only called when the rest is short.
 MAX_UNPARSED_TAIL = 1024
+# Text areas that no visitor writes in: captchas and traps for spam programs add them to forms
+# of every kind.
+NOT_A_MESSAGE = frozenset({"g-recaptcha-response", "h-captcha-response", "ak_hp_textarea"})
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +171,8 @@ class Page:
     title: str
     text: str
     links: list[Link] = field(default_factory=list)
+    # A form to write a message in. Forms for a newsletter or a search have no text area.
+    has_message_form: bool = False
 
 
 @dataclass(frozen=True)
@@ -195,6 +200,8 @@ class _PageParser(HTMLParser):
         self._in_title = False
         self._href: str | None = None
         self._link_text: list[str] = []
+        self._in_form = False
+        self.has_message_form = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in SKIP_TAGS:
@@ -207,12 +214,18 @@ class _PageParser(HTMLParser):
             href = dict(attrs).get("href")
             self._href = href.strip() if href else None
             self._link_text = []
+        if tag == "form":
+            self._in_form = True
+        if tag == "textarea" and self._in_form and not self._skip:
+            self.has_message_form |= dict(attrs).get("name") not in NOT_A_MESSAGE
 
     def handle_endtag(self, tag: str) -> None:
         if tag in SKIP_TAGS and self._skip:
             self._skip -= 1
         if tag == "title":
             self._in_title = False
+        if tag == "form":
+            self._in_form = False
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
         if tag == "a" and self._href is not None:
@@ -256,7 +269,13 @@ def parse_page(html: str, url: str) -> Page:
     lines = (re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in raw_lines)
     text = "\n".join(line for line in lines if line)
     title = clean_text(" ".join(parser.title_parts))[:300]
-    return Page(url=url, title=title, text=text, links=parser.links)
+    return Page(
+        url=url,
+        title=title,
+        text=text,
+        links=parser.links,
+        has_message_form=parser.has_message_form,
+    )
 
 
 def excerpt_around(text: str, needle: str, radius: int = EXCERPT_RADIUS) -> str | None:
@@ -405,3 +424,8 @@ def candidate_pages(page: Page, site_domain: str, limit: int) -> list[str]:
 
 def is_career_url(url: str) -> bool:
     return bool(CAREER_WORDS.search(urlsplit(url).path))
+
+
+def is_contact_url(url: str) -> bool:
+    """Only the path counts: "/contact-us", "/kontakt" or "/nous-contacter"."""
+    return bool(re.search(r"contact|kontakt", urlsplit(url).path, re.IGNORECASE))

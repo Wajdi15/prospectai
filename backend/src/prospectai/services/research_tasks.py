@@ -302,3 +302,13 @@ def run_task(run: ResearchRun) -> ResearchTask:
         return ResearchTask.model_validate(run.task_payload)
     except ValidationError as exc:
         raise TaskError("This run's task is not readable.") from exc
+
+
+def run_position(run: ResearchRun) -> str | None:
+    """What the user looked for, in words. None for the agents that do not ask for it."""
+    if run.agent not in AGENT_POSITIONS:
+        return None
+    try:
+        return run_task(run).search.position
+    except TaskError:
+        return None

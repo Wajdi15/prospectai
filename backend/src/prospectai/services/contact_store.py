@@ -6,7 +6,8 @@ registries, job boards, optional providers).
 * A channel is identified by its normalized value and belongs to one owner (a contact or
   an organization). A value already recorded for another owner is never re-linked.
 * A channel type only moves up, as stronger evidence arrives:
-  unverified email < verified email < email published on a page.
+  unverified email < verified email < email published on a page, and
+  contact form < application page.
 * Evidence is recorded once per subject and source URL, and for startups once per excerpt.
 """
 
@@ -42,6 +43,9 @@ EMAIL_RANK = {
     ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL: 2,
     ChannelType.PUBLISHED_PROFESSIONAL_EMAIL: 2,
 }
+# A contact form serves only startups and professors, an application page also advertised jobs.
+# So it must not matter whether the website scan or the job finds the page first.
+PAGE_RANK = {ChannelType.CONTACT_FORM: 0, ChannelType.APPLICATION_URL: 1}
 
 ChannelStatus = Literal["created", "upgraded", "unchanged", "conflict"]
 
@@ -131,10 +135,11 @@ def record_channel(
         if (channel.contact_id, channel.organization_id) != owner:
             return ChannelOutcome(None, "conflict")
         status = "unchanged"
-        if (
-            channel.channel_type in EMAIL_RANK
-            and channel_type in EMAIL_RANK
-            and EMAIL_RANK[channel_type] > EMAIL_RANK[channel.channel_type]
+        if any(
+            channel.channel_type in ranks
+            and channel_type in ranks
+            and ranks[channel_type] > ranks[channel.channel_type]
+            for ranks in (EMAIL_RANK, PAGE_RANK)
         ):
             channel.channel_type = channel_type
             channel.source_url = source_url

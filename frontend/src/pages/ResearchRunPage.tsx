@@ -125,7 +125,8 @@ export function ResearchRunPage() {
         </h1>
         <p className="text-sm text-muted-foreground">
           {MODE_LABELS[run.mode] ?? run.mode} ·{" "}
-          {writer ? "Email Writer: one draft" : forResume ? "Résumé Writer: one résumé" : `up to ${run.requested_count} items`} · created{" "}
+          {writer ? "Email Writer: one draft" : forResume ? "Résumé Writer: one résumé" : `up to ${run.requested_count} items`} ·{" "}
+          {run.position && `position: ${run.position} · `}created{" "}
           {formatDateTime(run.created_at)}
         </p>
       </div>

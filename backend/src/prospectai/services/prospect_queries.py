@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
+    ChannelType,
     EligibilityStatus,
     ProspectKind,
     ProspectStatus,
@@ -45,7 +47,7 @@ from prospectai.schemas.research_api import (
     ScoreOut,
     SummaryOut,
 )
-from prospectai.services.direct import unnamed
+from prospectai.services.direct import unnamed, uses_channel
 from prospectai.services.direct_text import POSITION_LABELS
 from prospectai.services.evidence_queries import like_pattern
 
@@ -113,7 +115,14 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
     if query.has_contact is not None:
         has_contact = sa.or_(
             sa.exists().where(Contact.organization_id == Prospect.organization_id),
-            sa.exists().where(ContactChannel.organization_id == Prospect.organization_id),
+            sa.exists().where(
+                ContactChannel.organization_id == Prospect.organization_id,
+                # The same rule as services/direct.py uses_channel.
+                sa.or_(
+                    ContactChannel.channel_type != ChannelType.CONTACT_FORM,
+                    Prospect.kind.in_(DIRECT_KINDS),
+                ),
+            ),
         )
         statement = statement.where(has_contact if query.has_contact else sa.not_(has_contact))
     if query.eligibility is not None:
@@ -222,7 +231,9 @@ def _evidence_for(
     return [EvidenceOut.model_validate(e, from_attributes=True) for e in rows]
 
 
-def _channels(session: Session, owner: sa.ColumnElement[int | None], value: int) -> list:
+def _channels(
+    session: Session, kind: ProspectKind, owner: sa.ColumnElement[int | None], value: int
+) -> list:
     channels = session.scalars(
         sa.select(ContactChannel).where(owner == value).order_by(ContactChannel.id)
     )
@@ -240,6 +251,7 @@ def _channels(session: Session, owner: sa.ColumnElement[int | None], value: int)
             evidence=_evidence_for(session, Evidence.contact_channel_id, c.id),
         )
         for c in channels
+        if uses_channel(kind, c.channel_type)
     ]
 
 
@@ -268,7 +280,9 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
                     is_decision_maker=contact.is_decision_maker,
                     profile_url=contact.profile_url,
                     is_demo=contact.is_demo,
-                    channels=_channels(session, ContactChannel.contact_id, contact.id),
+                    channels=_channels(
+                        session, prospect.kind, ContactChannel.contact_id, contact.id
+                    ),
                     evidence=_evidence_for(session, Evidence.contact_id, contact.id),
                 )
             )
@@ -310,7 +324,7 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         else None,
         evidence=evidence,
         contacts=contacts,
-        channels=_channels(session, ContactChannel.organization_id, organization.id)
+        channels=_channels(session, prospect.kind, ContactChannel.organization_id, organization.id)
         if organization
         else [],
         signal=read_signal(opportunity) if opportunity else None,

@@ -6,6 +6,7 @@ import { OutreachSettingsCard } from "@/components/OutreachSettingsCard";
 import {
   ApiError,
   api,
+  type AgentInfo,
   type Campaign,
   type ChannelEligibility,
   type Draft,
@@ -16,6 +17,7 @@ import {
   type ProspectDetail,
   type ProspectKind,
   type ProspectRow,
+  type ResearchRun,
   type Resume,
   type TrackerRow,
 } from "@/lib/api";
@@ -26,6 +28,7 @@ import { DailyStep } from "@/pages/Onboarding";
 import { ProspectDetailPage } from "@/pages/ProspectDetail";
 import { ProspectsPage } from "@/pages/Prospects";
 import { ResearchPage } from "@/pages/Research";
+import { ResearchRunPage } from "@/pages/ResearchRunPage";
 import { ResumePage } from "@/pages/Resumes";
 import { TrackerPage } from "@/pages/Tracker";
 
@@ -1015,25 +1018,6 @@ describe("Startups and professors in lists", () => {
   // A type that a later version adds must not break the pages of this one.
   const unknown = "company_visit" as ProspectKind;
   const kinds: ProspectKind[] = ["startup", "professor", unknown];
-  const campaign = (id: number, kind: ProspectKind): Campaign => ({
-    id,
-    name: `Search ${id}`,
-    kind,
-    status: "active",
-    daily_target: 0,
-    target_countries: [],
-    keywords: [],
-    scoring_weights: { fit: 35, relevance: 25, evidence: 15, location: 15, freshness: 10 },
-    uses_default_weights: true,
-    is_demo: false,
-    created_at: "2026-12-20T10:00:00Z",
-    prospect_count: 1,
-    new_today: 0,
-    average_score: null,
-    by_status: {},
-    run_count: 0,
-    last_run_at: null,
-  });
 
   it("names them in the prospect list and its filter", async () => {
     vi.spyOn(api, "campaigns").mockResolvedValue([]);
@@ -1060,7 +1044,7 @@ describe("Startups and professors in lists", () => {
   it("names them for campaigns", async () => {
     vi.spyOn(api, "options").mockRejectedValue(new Error("not needed"));
     vi.spyOn(api, "scoringCriteria").mockResolvedValue([]);
-    vi.spyOn(api, "campaigns").mockResolvedValue(kinds.map((kind, i) => campaign(i + 1, kind)));
+    vi.spyOn(api, "campaigns").mockResolvedValue(kinds.map((kind, i) => campaign(i + 1, { kind })));
     const user = userEvent.setup();
     render(<MemoryRouter><CampaignsPage /></MemoryRouter>);
     expect(await screen.findByText("Startups")).toBeInTheDocument();
@@ -1070,6 +1054,32 @@ describe("Startups and professors in lists", () => {
     expect(within(screen.getByLabelText("Prospects")).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Jobs", "Clients", "Research", "Startups", "Professors", "Mixed",
     ]);
+  });
+
+  it.each([
+    ["Startups", "startup"],
+    ["Professors", "professor"],
+  ])("creates a campaign for %s like any other", async (label, kind) => {
+    vi.spyOn(api, "options").mockResolvedValue({
+      countries: [{ code: "DE", name: "Germany" }],
+      claude_modes: ["manual"],
+      work_authorization: [],
+      qualification_kinds: [],
+    });
+    vi.spyOn(api, "scoringCriteria").mockResolvedValue([]);
+    vi.spyOn(api, "campaigns").mockResolvedValue([]);
+    const create = vi.spyOn(api, "createCampaign").mockResolvedValue(campaign(1));
+    const user = userEvent.setup();
+    render(<MemoryRouter><CampaignsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole("button", { name: "New campaign" }));
+    await user.type(screen.getByLabelText("Name"), "Autumn search");
+    await user.selectOptions(screen.getByLabelText("Prospects"), label);
+    await user.type(screen.getByLabelText("Daily target"), "7");
+    await user.type(screen.getByLabelText("Keywords"), "payments{Enter}");
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Autumn search", kind, daily_target: 7, keywords: ["payments"] }),
+    );
   });
 
   it("names them in the tracker", async () => {
@@ -1092,19 +1102,290 @@ describe("Startups and professors in lists", () => {
     expect(await screen.findByText("company visit")).toBeInTheDocument();
     expect(screen.getByText("Opportunity")).toBeInTheDocument();
   });
+});
 
-  it("does not offer their searches yet", async () => {
-    vi.spyOn(api, "campaigns").mockResolvedValue([]);
+// --- the search form ------------------------------------------------------------------------
+
+function campaign(id: number, extra: Partial<Campaign> = {}): Campaign {
+  return {
+    id,
+    name: `Search ${id}`,
+    kind: "startup",
+    status: "active",
+    daily_target: 0,
+    target_countries: [],
+    keywords: [],
+    scoring_weights: { fit: 35, relevance: 25, evidence: 15, location: 15, freshness: 10 },
+    uses_default_weights: true,
+    is_demo: false,
+    created_at: "2026-12-20T10:00:00Z",
+    prospect_count: 1,
+    new_today: 0,
+    average_score: null,
+    by_status: {},
+    run_count: 0,
+    last_run_at: null,
+    ...extra,
+  };
+}
+
+const run: ResearchRun = {
+  id: 7,
+  agent: "startup_hunter",
+  mode: "manual",
+  status: "exported",
+  campaign_id: 1,
+  campaign_name: "Startups",
+  task_id: "a".repeat(32),
+  task_file: null,
+  result_file: null,
+  position: "Junior full-time job",
+  requested_count: 5,
+  imported_count: 0,
+  duplicate_count: 0,
+  rejected_count: 0,
+  error_message: null,
+  is_demo: false,
+  created_at: "2026-12-24T10:00:00Z",
+  started_at: null,
+  finished_at: null,
+  import_report: null,
+  draft_id: null,
+  resume_id: null,
+};
+
+describe("Search for startups", () => {
+  const agent = (id: string, title: string, kind: ProspectKind, extra: Partial<AgentInfo> = {}): AgentInfo => ({
+    id,
+    title,
+    description: `About ${title}.`,
+    kind,
+    runs_research: true,
+    positions: [],
+    fields: [],
+    max_count: 100,
+    ...extra,
+  });
+  const agents = [
+    agent("job_hunter", "Job Hunter", "job"),
+    agent("startup_hunter", "Startup Hunter", "startup", {
+      positions: [
+        { id: "junior_job", label: "Junior full-time job" },
+        { id: "internship", label: "Internship or graduate job" },
+      ],
+      max_count: 10,
+    }),
+    agent("company_researcher", "Company Researcher", "client"),
+  ];
+  const profile = {
+    id: 1,
+    claude_mode: "claude_code",
+    target_countries: ["DE"],
+    target_roles: ["Backend Engineer"],
+    daily_targets: { job: 15, client: 10, research: 5, startup: 5, professor: 5 },
+  } as unknown as Profile;
+  const settings = {
+    watch_results: false,
+    watch_interval_seconds: 10,
+    claude_timeout_minutes: 15,
+    claude_max_turns: 40,
+    claude_max_runs_per_day: 5,
+  };
+
+  /** The form with Startup Hunter chosen. */
+  async function open({
+    campaigns = [] as Campaign[],
+    changes = {} as Partial<Profile>,
+    list = agents,
+    limits = Promise.resolve(settings),
+  } = {}) {
+    vi.spyOn(api, "agents").mockResolvedValue(list);
+    vi.spyOn(api, "campaigns").mockResolvedValue(campaigns);
     vi.spyOn(api, "runs").mockResolvedValue([]);
-    vi.spyOn(api, "agents").mockResolvedValue([
-      { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true },
-      { id: "startup_hunter", title: "Startup Hunter", description: "Finds startups.", kind: "startup", runs_research: true },
-      { id: "professor_hunter", title: "Professor Hunter", description: "Finds professors.", kind: "professor", runs_research: true },
+    vi.spyOn(api, "researchSettings").mockReturnValue(limits);
+    const create = vi.spyOn(api, "createRun").mockResolvedValue(run);
+    const user = userEvent.setup();
+    renderAt("/research", "/research", <ResearchPage profile={{ ...profile, ...changes }} />);
+    await screen.findByRole("option", { name: "Startup Hunter" });
+    await user.selectOptions(screen.getByLabelText("Agent"), "Startup Hunter");
+    return { create, user };
+  }
+  const createButton = () => screen.getByRole("button", { name: "Create research task" });
+  const count = () => screen.getByLabelText("Number of items (optional)");
+
+  it("offers Startup Hunter, and no search that needs research fields yet", async () => {
+    const professors = agent("professor_hunter", "Professor Hunter", "professor", {
+      positions: [{ id: "doctorate", label: "Doctorate" }],
+      fields: ["Fintech"],
+      max_count: 10,
+    });
+    await open({ list: [...agents, professors] });
+    const options = within(screen.getByLabelText("Agent")).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "Job Hunter", "Startup Hunter", "Company Researcher",
     ]);
-    const profile = { id: 1, claude_mode: "manual", target_countries: [] } as unknown as Profile;
-    render(<MemoryRouter><ResearchPage profile={profile} /></MemoryRouter>);
-    expect(await screen.findByRole("option", { name: "Job Hunter" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Startup|Professor/ })).not.toBeInTheDocument();
+  });
+
+  it("requires a position and sends it", async () => {
+    const { create, user } = await open();
+    const position = screen.getByLabelText("Position");
+    expect(position).toBeRequired();
+    expect(position).toHaveValue("");
+    expect(within(position).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Choose a position", "Junior full-time job", "Internship or graduate job",
+    ]);
+    expect(createButton()).toBeDisabled();
+    await user.selectOptions(position, "Internship or graduate job");
+    await user.click(createButton());
+    expect(create).toHaveBeenCalledWith({
+      agent: "startup_hunter", mode: "claude_code", count: undefined, keywords: [],
+      organizations: [], campaign_id: undefined, position: "internship",
+    });
+    expect(await screen.findByText("another page")).toBeInTheDocument();
+  });
+
+  it("forgets the position when the agent changes and never sends it to another", async () => {
+    const { create, user } = await open();
+    await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
+    await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+    expect(screen.queryByLabelText("Position")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Agent"), "Startup Hunter");
+    expect(screen.getByLabelText("Position")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+    await user.click(createButton());
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].agent).toBe("job_hunter");
+    expect(create.mock.calls[0][0].position).toBeUndefined();
+  });
+
+  it("shows the Claude runs of a full round next to the daily limit", async () => {
+    const { user } = await open();
+    const note = (runs: number) =>
+      `A full round needs about ${runs} Claude runs: 1 search, then 1 email and 1 résumé per startup. Your daily limit is 5.`;
+    expect(await screen.findByText(note(11))).toBeInTheDocument();
+    await user.type(count(), "3");
+    expect(screen.getByText(note(7))).toBeInTheDocument();
+    // The limit counts only the runs that the app starts itself.
+    for (const mode of ["Manual chat (copy and paste)", "Cowork (exchange folder)"]) {
+      await user.selectOptions(screen.getByLabelText("Run with"), mode);
+      expect(
+        screen.getByText(`${note(7)} It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat.`),
+      ).toBeInTheDocument();
+    }
+    await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+    expect(screen.queryByText(/A full round needs/)).not.toBeInTheDocument();
+  });
+
+  it("leaves out the limit when it cannot be read", async () => {
+    await open({ limits: Promise.reject(new Error("not available")) });
+    expect(screen.getByText(/about 11 Claude runs/)).toBeInTheDocument();
+    expect(screen.queryByText(/daily limit/)).not.toBeInTheDocument();
+  });
+
+  // The same cases as in backend/tests/test_direct_runs.py and services/campaigns.py.
+  it.each<[string, Partial<Campaign>[], number, string]>([
+    ["the profile's target", [], 4, "4"],
+    ["5 without a target", [], 0, "5"],
+    ["at most what the agent finds", [], 50, "10"],
+    ["the oldest active campaign", [{ id: 9, daily_target: 8 }, { id: 4, daily_target: 3 }], 5, "3"],
+    ["a paused campaign when none is active", [{ id: 4, daily_target: 2, status: "paused" }], 5, "2"],
+    ["no archived campaign", [{ id: 4, daily_target: 2, status: "archived" }], 6, "6"],
+    ["no mixed campaign", [{ id: 4, daily_target: 2, kind: "mixed" }], 6, "6"],
+    ["the profile's when the campaign has none", [{ id: 4, daily_target: 0 }], 6, "6"],
+  ])("shows as default: %s", async (_name, campaigns, target, expected) => {
+    await open({
+      campaigns: campaigns.map((c) => campaign(c.id!, c)),
+      changes: { daily_targets: { ...profile.daily_targets, startup: target } },
+    });
+    expect(count()).toHaveAttribute("placeholder", expected);
+    expect(screen.getByText(new RegExp(`about ${1 + 2 * Number(expected)} Claude runs`))).toBeInTheDocument();
+  });
+
+  it("uses the chosen campaign", async () => {
+    const own = campaign(2, { name: "Berlin", daily_target: 50, target_countries: ["FR"], keywords: ["payments"] });
+    const { create, user } = await open({ campaigns: [campaign(1, { daily_target: 3 }), own] });
+    expect(count()).toHaveAttribute("placeholder", "3");
+    await user.selectOptions(screen.getByLabelText("Campaign"), "Berlin");
+    expect(count()).toHaveAttribute("placeholder", "10");
+    expect(screen.getByText(/Countries: FR \(from the campaign\)\. Keywords: payments/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
+    await user.click(createButton());
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ campaign_id: 2, count: undefined }));
+  });
+
+  it("names the countries and keywords of the campaign it will go to", async () => {
+    await open({ campaigns: [campaign(1, { target_countries: ["NL"], keywords: ["robotics"] })] });
+    expect(screen.getByText(/Countries: NL \(from the campaign\)\. Keywords: robotics/)).toBeInTheDocument();
+  });
+
+  it.each(["11", "0", "2.5"])("does not accept %s startups", async (value) => {
+    const { user } = await open();
+    await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
+    expect(count()).toHaveAttribute("max", "10");
+    await user.type(count(), value);
+    expect(screen.getByText("Enter a whole number from 1 to 10.")).toBeInTheDocument();
+    expect(count()).toBeInvalid();
+    expect(createButton()).toBeDisabled();
+    expect(screen.queryByText(/A full round needs/)).not.toBeInTheDocument();
+  });
+
+  it("asks for a target role first and links to Profile", async () => {
+    const { user } = await open({ changes: { target_roles: [] } });
+    const hint = screen.getByText(/Startup Hunter needs at least one target role/);
+    expect(within(hint).getByRole("link", { name: "Add one in Profile" })).toHaveAttribute("href", "/profile");
+    await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
+    expect(createButton()).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+    expect(screen.queryByText(/needs at least one target role/)).not.toBeInTheDocument();
+    expect(createButton()).toBeEnabled();
+  });
+
+  it("shows the refusal of the backend", async () => {
+    const { create, user } = await open();
+    create.mockRejectedValue(new ApiError(422, "Add at least one target role in Profile first."));
+    await user.selectOptions(screen.getByLabelText("Position"), "Junior full-time job");
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Add at least one target role in Profile first.",
+    );
+  });
+
+  it("says what the task contains", async () => {
+    const { user } = await open();
+    const names = /For startups it also contains the names of those you already have/;
+    expect(screen.getByText(names)).toBeInTheDocument();
+    expect(screen.getByText(/Never your name, contact details, location or work authorization/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+    expect(screen.queryByText(names)).not.toBeInTheDocument();
+  });
+
+  it("shows the position, the reasons and the warnings on the page of the run", async () => {
+    vi.spyOn(api, "runPrompt").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "claudeCli").mockRejectedValue(new Error("not needed"));
+    const warning = "Kim Example was left out: pages on linkedin.com are not accepted as a source.";
+    vi.spyOn(api, "run").mockResolvedValue({
+      ...run,
+      status: "imported",
+      imported_count: 1,
+      rejected_count: 1,
+      import_report: [
+        { index: 0, title: "Acme Example raises a seed round", outcome: "imported", reason: null, prospect_id: 3, warnings: [warning] },
+        { index: 1, title: "Beta Example launches", outcome: "rejected", reason: "The growth sign has no date.", prospect_id: null, warnings: [] },
+      ],
+    });
+    renderAt("/research/7", "/research/:id", <ResearchRunPage />);
+    expect(await screen.findByText(/up to 5 items · position: Junior full-time job/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Acme Example raises a seed round" })).toHaveAttribute("href", "/prospects/3");
+    expect(screen.getByText(`Note: ${warning}`)).toBeInTheDocument();
+    expect(screen.getByText("The growth sign has no date.")).toBeInTheDocument();
+  });
+
+  it("shows no position for a run that has none", async () => {
+    vi.spyOn(api, "runPrompt").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "claudeCli").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "run").mockResolvedValue({ ...run, agent: "job_hunter", position: null });
+    renderAt("/research/7", "/research/:id", <ResearchRunPage />);
+    expect(await screen.findByText(/up to 5 items · created/)).toBeInTheDocument();
   });
 });
 

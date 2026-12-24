@@ -395,12 +395,12 @@ def test_contact_form_only_for_direct_kinds(
     prospect = add_prospect(session, organization, kind, "Something else", "https://example.org/x")
     form = "https://other.example.com/contact"
     add_channel(session, organization, ChannelType.CONTACT_FORM, form)
-    channel = by_value(eligibility(onboarded, prospect.id))[form]
+    channel = by_value(eligibility(onboarded, prospect.id)).get(form)
     if kind in (ProspectKind.STARTUP, ProspectKind.PROFESSOR):
+        assert channel is not None
         assert channel["status"] == "eligible" and channel["form"] == "application_page"
     else:
-        assert channel["status"] == "ineligible" and channel["form"] == "none"
-        assert channel["reasons"] == ["Contact forms are used only for startups and professors."]
+        assert channel is None  # as if nobody had found it
 
 
 # --- the waiting period ---------------------------------------------------------------------

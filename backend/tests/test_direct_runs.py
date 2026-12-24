@@ -179,6 +179,22 @@ def test_the_position_can_be_read_back_from_the_run(
         assert DirectRequest(position=search.position_id, fields=search.fields)
 
 
+def test_a_run_shows_its_position(onboarded: TestClient, session: Session) -> None:
+    run = startup_run(onboarded, position="internship")
+    other = new_run(onboarded)
+    assert run["position"] == "Internship or graduate job"
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["position"] == run["position"]
+    assert other["position"] is None
+    content = json.dumps(make_result(run["task_id"], []))
+    done = onboarded.post(f"/api/research/runs/{run['id']}/import", json={"content": content})
+    assert done.json()["run"]["position"] == run["position"]
+    stored = session.get(ResearchRun, run["id"])
+    assert stored is not None
+    stored.task_payload = {"format": "something else"}
+    session.commit()
+    assert onboarded.get(f"/api/research/runs/{run['id']}").json()["position"] is None
+
+
 def test_tasks_of_other_agents_look_the_same_as_before(onboarded: TestClient) -> None:
     for agent in ("job_hunter", "client_hunter", "research_hunter", "company_researcher"):
         run = new_run(onboarded, agent, organizations=["Acme Example"])
@@ -227,7 +243,6 @@ def test_agent_list_has_positions(onboarded: TestClient) -> None:
     agents = {agent["id"]: agent for agent in onboarded.get("/api/research/agents").json()}
     startup = agents["startup_hunter"]
     assert startup["title"] == "Startup Hunter"
-    # The Research page leaves out this kind until its form can ask for a position.
     assert startup["kind"] == "startup" and startup["runs_research"] is True
     assert startup["positions"] == [
         {"id": "junior_job", "label": "Junior full-time job"},
@@ -318,6 +333,9 @@ def test_prompt_contains_the_rules(onboarded: TestClient) -> None:
         "to quote requirements does not apply here",
         "First say why there are few results",
         'at most 15 companies as "Name: reason", separated by semicolons',
+        # The import refuses such a website.
+        "A page on GitHub, GitLab, Notion, Linktree, Medium or a similar shared site does not "
+        "count as the startup's own website",
         "Never invent, guess",  # the shared rules
     ):
         assert rule in prompt, rule

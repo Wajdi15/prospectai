@@ -5,6 +5,8 @@ import {
   DemoBadge,
   formatDateTime,
   isDirect,
+  KIND_LABELS,
+  labelOf,
   MODE_LABELS,
   RunStatusBadge,
 } from "@/components/research";
@@ -33,20 +35,48 @@ function folderMessage(outcomes: FolderImport[]): string {
     .join(" · ");
 }
 
+/**
+ * The campaign a run goes to when none is chosen, as `default_campaign` in
+ * services/campaigns.py picks it. Undefined: the backend makes one from the profile.
+ */
+function defaultCampaign(campaigns: Campaign[], agent: AgentInfo | undefined): Campaign | undefined {
+  const own = campaigns.filter((c) => c.kind === agent?.kind).sort((a, b) => a.id - b.id);
+  return own.find((c) => c.status === "active") ?? own.find((c) => c.status === "paused");
+}
+
+/** How many results an empty field asks for, as `build_task` in services/research_tasks.py. */
+function defaultCount(agent: AgentInfo, campaign: Campaign | undefined, profile: Profile): number {
+  const target = campaign?.daily_target || (agent.kind && profile.daily_targets[agent.kind]) || 5;
+  return Math.min(target, agent.max_count);
+}
+
+/** What a full round costs, next to the limit the user has set for a day. */
+function runsNote(kind: string, count: number, mode: ClaudeMode, limit: number | null): string {
+  const note =
+    `A full round needs about ${1 + 2 * count} Claude runs: 1 search, then 1 email and ` +
+    `1 résumé per ${labelOf(KIND_LABELS, kind).toLowerCase()}.`;
+  if (limit === null) return note;
+  const others =
+    " It counts only Claude Code runs that ProspectAI starts, not Cowork or manual chat.";
+  return `${note} Your daily limit is ${limit}.${mode === "claude_code" ? "" : others}`;
+}
+
 export function ResearchPage({ profile }: { profile: Profile }) {
   const navigate = useNavigate();
   const [allAgents, setAllAgents] = useState<AgentInfo[]>([]);
-  // Agents you can start here; the Email Writer starts from a prospect page. The searches for
-  // startups and professors also need a position, which this form cannot ask for yet.
-  const agents = allAgents.filter((a) => a.runs_research && !isDirect(a.kind));
+  // Agents you can start here; the Email Writer starts from a prospect page. This form cannot
+  // ask for research fields yet, so an agent that needs them is left out.
+  const agents = allAgents.filter((a) => a.runs_research && a.fields.length === 0);
   const [runs, setRuns] = useState<ResearchRun[]>([]);
   const [agent, setAgent] = useState("job_hunter");
   const [mode, setMode] = useState<ClaudeMode>(profile.claude_mode);
+  const [position, setPosition] = useState("");
   const [count, setCount] = useState("");
   const [keywords, setKeywords] = useState<string[]>([]);
   const [organizations, setOrganizations] = useState<string[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [campaignId, setCampaignId] = useState<number | "">("");
+  const [dailyLimit, setDailyLimit] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +90,10 @@ export function ResearchPage({ profile }: { profile: Profile }) {
   useEffect(() => {
     api.agents().then(setAllAgents);
     api.campaigns().then(setCampaigns).catch(() => setCampaigns([]));
+    api
+      .researchSettings()
+      .then((s) => setDailyLimit(s.claude_max_runs_per_day))
+      .catch(() => setDailyLimit(null));
     reload();
   }, []);
 
@@ -70,6 +104,19 @@ export function ResearchPage({ profile }: { profile: Profile }) {
     (c) => c.status === "active" && (c.kind === "mixed" || c.kind === selected?.kind),
   );
   const campaign = usable.find((c) => c.id === campaignId);
+  const goesTo = campaign ?? defaultCampaign(campaigns, selected);
+  const needsPosition = Boolean(selected?.positions.length);
+  const needsRole = agent === "startup_hunter" && profile.target_roles.length === 0;
+  const maxCount = selected?.max_count ?? 100;
+  // What the backend uses when the field stays empty. 0: not known yet.
+  const emptyCount = needsOrganizations
+    ? organizations.length
+    : selected
+      ? defaultCount(selected, goesTo, profile)
+      : 0;
+  const wanted = Number(count);
+  const countIsValid =
+    count === "" || (Number.isInteger(wanted) && wanted >= 1 && wanted <= maxCount);
 
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -93,6 +140,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
         keywords,
         organizations: needsOrganizations ? organizations : [],
         campaign_id: campaign?.id,
+        position: position || undefined,
       });
       navigate(`/research/${run.id}`);
     });
@@ -113,15 +161,30 @@ export function ResearchPage({ profile }: { profile: Profile }) {
         <CardHeader>
           <CardTitle>New research run</CardTitle>
           <CardDescription>
-            The task shares only your skills, roles, industries, services and qualifications
-            with Claude. Never your name, contact details, location or work authorization.
+            The task contains at most your headline, skills, qualifications, target roles,
+            industries and services, the countries, keywords and other choices below, and links to
+            prospects you already have.{" "}
+            {selected?.kind === "startup" && (
+              <>
+                For startups it also contains the names of those you already have, so that Claude
+                skips them.{" "}
+              </>
+            )}
+            Never your name, contact details, location or work authorization.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-4">
             <div className="space-y-2">
               <Label htmlFor="agent">Agent</Label>
-              <Select id="agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
+              <Select
+                id="agent"
+                value={agent}
+                onChange={(e) => {
+                  setAgent(e.target.value);
+                  setPosition(""); // the backend refuses one that the agent does not offer
+                }}
+              >
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.title}
@@ -158,12 +221,39 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                 id="count"
                 type="number"
                 min={1}
-                max={100}
+                max={maxCount}
                 value={count}
-                placeholder="daily target"
+                placeholder={
+                  emptyCount ? String(emptyCount) : needsOrganizations ? "one per organization" : ""
+                }
+                aria-invalid={!countIsValid}
+                aria-describedby={countIsValid ? undefined : "count-error"}
                 onChange={(e) => setCount(e.target.value)}
               />
+              {!countIsValid && (
+                <p id="count-error" role="alert" className="text-xs text-destructive">
+                  Enter a whole number from 1 to {maxCount}.
+                </p>
+              )}
             </div>
+            {selected && needsPosition && (
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="position">Position</Label>
+                <Select
+                  id="position"
+                  required
+                  value={position}
+                  onChange={(e) => setPosition(e.target.value)}
+                >
+                  <option value="">Choose a position</option>
+                  {selected.positions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
           </div>
           {selected && <p className="text-sm text-muted-foreground">{selected.description}</p>}
           <TagInput
@@ -182,15 +272,35 @@ export function ResearchPage({ profile }: { profile: Profile }) {
             />
           )}
           <p className="text-xs text-muted-foreground">
-            {campaign && campaign.target_countries.length > 0
-              ? `Countries: ${campaign.target_countries.join(", ")} (from the campaign).`
+            {goesTo && goesTo.target_countries.length > 0
+              ? `Countries: ${goesTo.target_countries.join(", ")} (from the campaign).`
               : `Countries: ${profile.target_countries.join(", ") || "none"} (from your profile).`}
-            {campaign && campaign.keywords.length > 0 && keywords.length === 0 &&
-              ` Keywords: ${campaign.keywords.join(", ")} (from the campaign).`}
+            {goesTo && goesTo.keywords.length > 0 && keywords.length === 0 &&
+              ` Keywords: ${goesTo.keywords.join(", ")} (from the campaign).`}
           </p>
+          {selected?.kind && isDirect(selected.kind) && countIsValid && (
+            <p className="text-sm text-muted-foreground">
+              {runsNote(selected.kind, wanted || emptyCount, mode, dailyLimit)}
+            </p>
+          )}
+          {needsRole && (
+            <Alert variant="warning">
+              {selected?.title ?? "This agent"} needs at least one target role.{" "}
+              <Link to="/profile" className="font-medium underline">
+                Add one in Profile
+              </Link>{" "}
+              first.
+            </Alert>
+          )}
           <Button
             onClick={create}
-            disabled={busy || (needsOrganizations && organizations.length === 0)}
+            disabled={
+              busy ||
+              !countIsValid ||
+              needsRole ||
+              (needsPosition && !position) ||
+              (needsOrganizations && organizations.length === 0)
+            }
           >
             Create research task
           </Button>

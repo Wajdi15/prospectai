@@ -25,6 +25,7 @@ from prospectai.services.html_extract import (
     find_job_boards,
     find_phones,
     is_career_url,
+    is_contact_url,
     parse_page,
 )
 from prospectai.services.http_client import (
@@ -102,6 +103,8 @@ class SiteFindings:
     emails: list[tuple[FoundEmail, ReadPage]] = field(default_factory=list)
     phones: list[tuple[FoundPhone, ReadPage]] = field(default_factory=list)
     career_pages: list[ReadPage] = field(default_factory=list)
+    # Contact pages with a form to write a message in.
+    contact_forms: list[ReadPage] = field(default_factory=list)
     job_boards: dict[str, set[str]] = field(default_factory=dict)
 
 
@@ -199,6 +202,12 @@ class WebsiteReader:
                     findings.phones.append((phone, read))
             if is_career_url(read.page.url):
                 findings.career_pages.append(read)
+            if (
+                read.page.has_message_form
+                and is_contact_url(read.page.url)
+                and domain not in SHARED_HOSTS  # there it is the form of the host
+            ):
+                findings.contact_forms.append(read)
             for source, boards in find_job_boards(read.page).items():
                 findings.job_boards.setdefault(source, set()).update(boards)
         return findings

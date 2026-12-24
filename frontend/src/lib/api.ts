@@ -182,6 +182,10 @@ export interface AgentInfo {
   description: string;
   kind: ProspectKind | null;
   runs_research: boolean;
+  /** What the user must choose from before a run. Empty: the agent does not ask for it. */
+  positions: { id: string; label: string }[];
+  fields: string[];
+  max_count: number;
 }
 
 export interface ItemReport {
@@ -203,6 +207,8 @@ export interface ResearchRun {
   task_id: string | null;
   task_file: string | null;
   result_file: string | null;
+  /** What the user looked for, in words. Null for agents that do not ask for it. */
+  position: string | null;
   requested_count: number;
   imported_count: number;
   duplicate_count: number;
@@ -225,6 +231,7 @@ export interface RunCreate {
   countries?: string[];
   organizations?: string[];
   campaign_id?: number;
+  position?: string;
 }
 
 export interface RunPrompt {

@@ -47,6 +47,7 @@ from prospectai.services.research_tasks import (
     cowork_instruction,
     create_run,
     max_count,
+    run_position,
 )
 from prospectai.services.run_prompts import RunPromptError, prompt_for_run
 
@@ -89,6 +90,7 @@ def _run_out(
         task_id=run.task_uuid,
         task_file=run.task_file,
         result_file=run.result_file,
+        position=run_position(run),
         requested_count=run.requested_count,
         imported_count=run.imported_count,
         duplicate_count=run.duplicate_count,

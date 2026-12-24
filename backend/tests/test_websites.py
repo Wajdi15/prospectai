@@ -7,8 +7,8 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from prospectai.db.enums import ChannelType, SourceType
-from prospectai.db.models import ContactChannel, Evidence
+from prospectai.db.enums import ChannelType, ProspectKind, SourceType
+from prospectai.db.models import ContactChannel, Evidence, Organization
 from prospectai.services.html_extract import (
     candidate_pages,
     find_emails,
@@ -17,8 +17,10 @@ from prospectai.services.html_extract import (
     parse_page,
 )
 from tests.conftest import FakeWeb
-from tests.research_data import PERSONAL_DOMAIN
+from tests.direct_data import add_channel, add_prospect, make_professor
+from tests.research_data import PERSONAL_DOMAIN, make_item
 from tests.source_data import add_organization, enable
+from tests.test_outreach import by_value, eligibility, import_items
 
 SITE = "https://www.acme.example.com"
 HOME = """<html><head><title>Acme Example</title><script>var x = "evil@acme.example.com";</script>
@@ -212,3 +214,210 @@ def test_local_cap_stops_further_scans(
     source = next(s for s in onboarded.get("/api/sources").json() if s["id"] == "websites")
     assert source["usage"]["request_count"] == 1
     assert source["usage"]["blocked_reason"]
+
+
+# --- contact forms --------------------------------------------------------------------------
+
+MESSAGE = '<form action="/send"><input name="email"><textarea name="message"></textarea></form>'
+NEWSLETTER = '<form action="/subscribe"><input type="email" name="email"></form>'
+SEARCH = '<form role="search" action="/search"><input type="search" name="q"></form>'
+CAPTCHA = '<textarea name="g-recaptcha-response"></textarea>'
+TRAP = '<p style="display:none"><textarea name="ak_hp_textarea"></textarea></p>'
+
+
+def serve(fake_web: FakeWeb, *links: str, **pages: str) -> None:
+    """A start page with these links, and pages by path without the slash."""
+    menu = " ".join(f'<a href="{link}">Contact</a>' for link in links)
+    fake_web.add(f"{SITE}/", text=f"<title>Acme Example</title><nav>{menu}</nav>")
+    for path, body in pages.items():
+        fake_web.add(f"{SITE}/{path}", text=f"<title>Write to us</title>{body}")
+
+
+def scan(client: TestClient, organization_id: int) -> dict:
+    enable(client, "websites")
+    response = client.post(f"/api/organizations/{organization_id}/scan-website")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def stored(session: Session) -> dict[str, ChannelType]:
+    session.expire_all()
+    return {c.value: c.channel_type for c in session.scalars(sa.select(ContactChannel))}
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (MESSAGE, True),
+        (NEWSLETTER + MESSAGE, True),
+        ("<form><textarea>", True),  # never closed, as on many real pages
+        (NEWSLETTER, False),
+        (SEARCH, False),
+        ("<textarea></textarea>", False),
+        (NEWSLETTER + "<textarea></textarea>", False),
+        (f"<template>{MESSAGE}</template>", False),
+        (f"<noscript>{MESSAGE}</noscript>", False),
+        (f"<script>document.write('{MESSAGE}')</script>", False),
+        (f"<!-- {MESSAGE} -->", False),
+        (f"<form><input name='email'>{CAPTCHA}</form>", False),
+        (f"<form><input name='email'>{TRAP}</form>", False),
+        (f"<form>{TRAP}<textarea name='message'></textarea>{CAPTCHA}</form>", True),
+    ],
+)
+def test_a_message_form_has_a_text_area(html: str, expected: bool) -> None:
+    assert parse_page(html, f"{SITE}/contact").has_message_form is expected
+
+
+@pytest.mark.parametrize("path", ["contact-us", "de/Kontakt", "fr/nous-contacter"])
+def test_contact_page_with_form_is_recorded(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, path: str
+) -> None:
+    serve(fake_web, f"/{path}", **{path: MESSAGE})
+    org = add_organization(session)
+    outcome = scan(onboarded, org)
+    assert outcome["created"] == 1
+    # The user may look at a job there, where the form is not listed.
+    assert outcome["messages"] == ["Contact forms are used only for startups and professors."]
+    channel = session.scalars(sa.select(ContactChannel)).one()
+    assert channel.organization_id == org
+    assert channel.channel_type == ChannelType.CONTACT_FORM
+    assert channel.value == channel.source_url == f"{SITE}/{path}"
+    evidence = session.scalars(sa.select(Evidence)).one()
+    assert evidence.contact_channel_id == channel.id
+    assert (evidence.source_url, evidence.excerpt) == (channel.value, "Write to us")
+    # Only the pages that were read before: a form needs no request of its own.
+    assert fake_web.urls() == [f"{SITE}/robots.txt", f"{SITE}/", f"{SITE}/{path}"]
+    again = scan(onboarded, org)
+    assert again["created"] == 0 and again["unchanged"] == 1
+
+
+def test_newsletter_and_search_forms_are_not(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    serve(fake_web, "/contact", contact=NEWSLETTER + SEARCH)
+    outcome = scan(onboarded, add_organization(session))
+    assert outcome["created"] == 0 and outcome["messages"] == []
+    assert stored(session) == {}
+
+
+def test_only_the_path_makes_a_contact_page(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    host = "https://contact.acme.example.com"
+    serve(fake_web, "/hello?topic=contact", "/about", f"{host}/hello", hello=MESSAGE, about=MESSAGE)
+    fake_web.add(f"{host}/hello", text=MESSAGE)
+    scan(onboarded, add_organization(session))
+    assert {f"{SITE}/hello?topic=contact", f"{SITE}/about", f"{host}/hello"} <= set(fake_web.urls())
+    assert stored(session) == {}
+
+
+def test_a_form_on_another_site_is_not_recorded(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    form = "https://forms.example.org/contact"
+    serve(fake_web, "/contact", form)
+    fake_web.add(f"{SITE}/contact", status=302, headers={"location": form})
+    fake_web.add(form, text=MESSAGE)
+    scan(onboarded, add_organization(session))
+    assert form not in fake_web.urls()
+    assert stored(session) == {}
+
+
+def test_a_form_of_a_shared_host_is_not_recorded(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    fake_web.add("https://www.notion.so/", text='<a href="/contact">Contact</a>')
+    fake_web.add("https://www.notion.so/contact", text=MESSAGE)
+    scan(onboarded, add_organization(session, domain="notion.so"))
+    assert "https://www.notion.so/contact" in fake_web.urls()
+    assert stored(session) == {}
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("kind", [ProspectKind.JOB, ProspectKind.CLIENT, ProspectKind.RESEARCH])
+def test_a_contact_form_changes_nothing_for_other_prospects(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb, kind: ProspectKind, known: bool
+) -> None:
+    """With and without another way to write to the organization."""
+    serve(fake_web, "/contact", contact=MESSAGE)
+    organization = session.get(Organization, add_organization(session))
+    assert organization is not None
+    if known:
+        office = ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL
+        add_channel(session, organization, office, "info@acme.example.com")
+        add_channel(session, organization, ChannelType.APPLICATION_URL, f"{SITE}/careers")
+    page = "https://example.org"
+    prospect = add_prospect(session, organization, kind, "Something else", f"{page}/other")
+    startup = add_prospect(session, organization, ProspectKind.STARTUP, "Seed round", f"{page}/s")
+
+    def seen() -> list:
+        found = eligibility(onboarded, prospect.id)
+        rows = []
+        for has_contact in (True, False):
+            query = {"kind": kind.value, "has_contact": has_contact}
+            rows.append(onboarded.get("/api/prospects", params=query).json())
+        return [
+            {key: value for key, value in found.items() if key != "checked_at"},
+            rows,
+            onboarded.get(f"/api/prospects/{prospect.id}").json(),
+            onboarded.get("/api/exports/prospects.json", params={"kind": kind.value}).json()[
+                "prospects"
+            ],
+            onboarded.get("/api/evidence", params={"prospect_id": prospect.id}).json(),
+        ]
+
+    before = seen()
+    assert scan(onboarded, organization.id)["created"] == 1
+    assert seen() == before
+
+    form = f"{SITE}/contact"
+    assert by_value(eligibility(onboarded, startup.id))[form]["status"] == "eligible"
+    detail = onboarded.get(f"/api/prospects/{startup.id}").json()
+    assert form in [channel["value"] for channel in detail["channels"]]
+    listed = onboarded.get("/api/prospects", params={"kind": "startup", "has_contact": True})
+    assert listed.json()["total"] == 1
+
+    channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == form)).one()
+    body = {"prospect_id": prospect.id, "channel_id": channel.id}
+    assert onboarded.post("/api/drafts", json=body).status_code == 409
+
+
+def test_an_application_page_with_a_form_stays_one(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    serve(fake_web, "/contact", "/jobs/contact", **{"contact": MESSAGE, "jobs/contact": MESSAGE})
+    org = add_organization(session)
+    organization = session.get(Organization, org)
+    assert organization is not None
+    add_channel(session, organization, ChannelType.APPLICATION_URL, f"{SITE}/contact")
+    scan(onboarded, org)
+    assert stored(session) == {
+        f"{SITE}/contact": ChannelType.APPLICATION_URL,
+        f"{SITE}/jobs/contact": ChannelType.APPLICATION_URL,
+    }
+
+
+def test_a_job_can_name_a_known_contact_form_as_its_application_page(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    """The order of scan and import must not decide whether the job can be applied for."""
+    serve(fake_web, "/contact", contact=MESSAGE)
+    scan(onboarded, add_organization(session))
+    page = f"{SITE}/contact"
+    assert stored(session) == {page: ChannelType.CONTACT_FORM}
+    way = {"type": "application_url", "value": page, "source_url": page}
+    (job,) = import_items(onboarded, [make_item(channels=[way], contacts=[])])
+    assert stored(session) == {page: ChannelType.APPLICATION_URL}
+    assert by_value(eligibility(onboarded, job))[page]["status"] == "eligible"
+
+
+def test_a_research_group_has_no_website_scan(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    """It would collect addresses from the whole university."""
+    enable(onboarded, "websites")
+    group = make_professor(session).organization_id
+    response = onboarded.post(f"/api/organizations/{group}/scan-website")
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Website tools are not available for research groups."
+    assert fake_web.requests == []

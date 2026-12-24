@@ -22,7 +22,9 @@ For each startup, return one item with:
 
 * `kind`: `startup`.
 * `title`: the growth sign as published, the same text as `signal.title`.
-* `url`: the startup's own homepage, the same address as `organization.website`.
+* `url`: the startup's own homepage, the same address as `organization.website`. A page on
+  GitHub, GitLab, Notion, Linktree, Medium or a similar shared site does not count as the
+  startup's own website, and a result without one is refused.
 * `organization`: name, homepage as `website` (always needed), ISO country, `org_type`
   `company` and a short `description` from its own pages.
 * `signal`: exactly one growth sign, the newest one you can prove:

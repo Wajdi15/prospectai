@@ -188,6 +188,7 @@ class EligibilityChecker:
         )
         found.extend((channel, contact) for channel, contact in contact_rows)
         found.extend((channel, None) for channel in direct.shared_channels(self.session, prospect))
+        found = [e for e in found if direct.uses_channel(prospect.kind, e[0].channel_type)]
         # Job and research prospects have one rank for everything and so keep their order.
         found.sort(key=lambda entry: direct.rank_of(prospect.kind, *entry))
         return found
@@ -261,7 +262,7 @@ class EligibilityChecker:
             person_entry = listed.get(contact.id) if contact else None
             if person_entry is None:
                 result.greets = contact or best
-            self._channel_type(result, purpose, is_direct=is_direct)
+            self._channel_type(result, purpose)
             if result.form != "none":
                 self._suppression(result, organization, person_entry or whole_group)
                 if policy and channel.channel_type != ChannelType.APPLICATION_URL:
@@ -293,9 +294,7 @@ class EligibilityChecker:
         summary.do_not_contact = frozenset(listed)
         return summary
 
-    def _channel_type(
-        self, result: ChannelEligibility, purpose: OutreachPurpose, *, is_direct: bool
-    ) -> None:
+    def _channel_type(self, result: ChannelEligibility, purpose: OutreachPurpose) -> None:
         channel = result.channel
         kind = channel.channel_type
         if kind == ChannelType.BUSINESS_PHONE:
@@ -319,11 +318,9 @@ class EligibilityChecker:
             else:
                 result.form = "application_page"
         elif kind == ChannelType.CONTACT_FORM:
-            if is_direct:
-                # The user pastes the text there, as on an application page.
-                result.form = "application_page"
-            else:
-                result.block(EligibilityStatus.INELIGIBLE, direct.FORMS_ARE_FOR_DIRECT)
+            # Only startups and professors have one here (`channels_for`). The user pastes the
+            # text there, as on an application page.
+            result.form = "application_page"
         elif kind in EMAIL_CHANNELS:
             result.form = "email"
             if channel.verification_status == VerificationStatus.UNDELIVERABLE:

@@ -29,7 +29,7 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import ContactChannel, Organization, ResearchRun
 from prospectai.paths import AppPaths
-from prospectai.services import eligibility
+from prospectai.services import direct, eligibility
 from prospectai.services.campaigns import default_campaign
 from prospectai.services.contact_store import (
     EMAIL_TYPES,
@@ -411,6 +411,9 @@ class ContactIntel:
 
     def scan_website(self, organization: Organization) -> Outcome:
         self.require("websites")
+        if organization.org_type == OrganizationType.RESEARCH_GROUP:
+            # Its site is the university's: a scan would collect addresses of everybody there.
+            raise SourceError("Website tools are not available for research groups.")
         domain = organization.domain or (
             domain_of(organization.website_url) if organization.website_url else None
         )
@@ -439,10 +442,18 @@ class ContactIntel:
         for phone, read in findings.phones:
             self._count(outcome, self._org_channel(organization, ChannelType.BUSINESS_PHONE,
                                                    phone.value, read, phone.excerpt))  # fmt: skip
-        for read in findings.career_pages[:3]:
-            excerpt = (read.page.title or read.page.text[:200]) or None
-            self._count(outcome, self._org_channel(organization, ChannelType.APPLICATION_URL,
-                                                   read.page.url, read, excerpt))  # fmt: skip
+        # A page that is both stays an application page (services/contact_store.py).
+        for kind, pages in (
+            (ChannelType.APPLICATION_URL, findings.career_pages),
+            (ChannelType.CONTACT_FORM, findings.contact_forms),
+        ):
+            for read in pages[:3]:
+                excerpt = (read.page.title or read.page.text[:200]) or None
+                self._count(outcome, self._org_channel(organization, kind, read.page.url, read,
+                                                       excerpt))  # fmt: skip
+        if findings.contact_forms:
+            # The user may have started the scan from a job there, which does not list the form.
+            outcome.messages.append(direct.FORMS_ARE_FOR_DIRECT)
         outcome.suggestions = {k: sorted(v) for k, v in findings.job_boards.items()}
         if not findings.visits or all(v.outcome != "read" for v in findings.visits):
             outcome.messages.append("No page could be read.")
