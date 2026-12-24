@@ -238,7 +238,7 @@ export interface RunCreate {
   organizations?: string[];
   campaign_id?: number;
   position?: string;
-  /** In the order of choosing: the email subject names the first one. */
+  /** In the order of choosing: the email template names the first one in its subject. */
   fields?: string[];
 }
 

@@ -66,7 +66,8 @@ export function ResearchPage({ profile }: { profile: Profile }) {
   const [agent, setAgent] = useState("job_hunter");
   const [mode, setMode] = useState<ClaudeMode>(profile.claude_mode);
   const [position, setPosition] = useState("");
-  // Offered and own ones in one list, in the order of choosing: the subject names the first.
+  // Offered and own ones in one list, in the order of choosing: the email template names the
+  // first one in its subject.
   const [fields, setFields] = useState<string[]>([]);
   const [count, setCount] = useState("");
   const [keywords, setKeywords] = useState<string[]>([]);
@@ -305,7 +306,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                 </p>
               ) : (
                 <p className="break-words text-sm text-muted-foreground">
-                  The subject of your email names the first one you chose: {fields[0]}.
+                  The email template names the first one you chose in its subject: {fields[0]}.
                 </p>
               )}
             </fieldset>

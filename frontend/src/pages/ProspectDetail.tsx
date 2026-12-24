@@ -510,10 +510,7 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
                 </div>
               </details>
             )}
-            {/* A group's site is its university's, so the backend refuses to read it. */}
-            {!org.is_demo && org.org_type !== "research_group" && (
-              <OrganizationTools organization={org} onChanged={load} />
-            )}
+            {!org.is_demo && <OrganizationTools organization={org} onChanged={load} />}
           </CardContent>
         </Card>
       )}

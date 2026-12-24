@@ -951,19 +951,81 @@ describe("Organization of a prospect", () => {
     is_demo: false,
     evidence: [],
   };
-  const TOOLS = ["Read contact pages", "Ask Hunter", "Search register"];
+  const WEBSITE_TOOLS = ["Read contact pages", "Ask Hunter"];
+  const TOOLS = [...WEBSITE_TOOLS, "Search register"];
+  const NOTE = "Registers list the university, not the group.";
 
-  it("names the university of a group and offers no website or register tools", async () => {
+  it("names the university of a group and offers its register, but no website tools", async () => {
     showProspect({ ...professor, organization });
     expect(
       await screen.findByText("research group at Example University · DE"),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /data-systems-group/ })).toBeInTheDocument();
-    for (const name of TOOLS) {
+    for (const name of WEBSITE_TOOLS) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
     expect(screen.queryByLabelText("Official website")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Official register")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search register" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Official register")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search for (optional)")).toHaveAttribute(
+      "placeholder",
+      "Example University",
+    );
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    expect(screen.getByText(/Each action below runs only when you click it/)).toBeInTheDocument();
+  });
+
+  it("searches and links the register through the group", async () => {
+    const search = vi.spyOn(api, "registrySearch").mockResolvedValue({
+      note: null,
+      candidates: [
+        {
+          source: "openalex",
+          registry_id: "I100",
+          name: "Example University",
+          summary: "Education, Germany",
+          page_url: "https://registry.example.org/I100",
+          name_matches: true,
+        },
+      ],
+    } as Awaited<ReturnType<typeof api.registrySearch>>);
+    const link = vi.spyOn(api, "registryLink").mockResolvedValue({
+      created: 0,
+      upgraded: 0,
+      unchanged: 0,
+      messages: ["Education, Germany"],
+      skipped: [],
+      suggestions: {},
+    } as Awaited<ReturnType<typeof api.registryLink>>);
+    const user = userEvent.setup();
+    showProspect({ ...professor, organization });
+    await user.click(await screen.findByRole("button", { name: "Search register" }));
+    expect(search).toHaveBeenCalledWith(4, "openalex", "");
+    await user.click(await screen.findByRole("button", { name: "This is the one" }));
+    expect(link).toHaveBeenCalledWith(4, "openalex", "I100");
+    expect(await screen.findByRole("status")).toHaveTextContent("Education, Germany");
+  });
+
+  it("shows the record a group has from its university and a refusal", async () => {
+    const refusal = "This source is turned off in Settings.";
+    vi.spyOn(api, "registrySearch").mockRejectedValue(new ApiError(409, refusal, refusal));
+    const user = userEvent.setup();
+    showProspect({
+      ...professor,
+      organization: { ...organization, registry_source: "openalex", registry_id: "I100" },
+    });
+    expect(await screen.findByText(/Linked to openalex record I100/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Search register" }));
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+  });
+
+  it("offers no tools for a demo group", async () => {
+    showProspect({ ...professor, organization: { ...organization, is_demo: true } });
+    expect(await screen.findByText(/research group at Example University/)).toBeInTheDocument();
+    for (const name of TOOLS) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
   });
 
   it("shows an organization without a university as before", async () => {
@@ -975,6 +1037,11 @@ describe("Organization of a prospect", () => {
     expect(await screen.findByText("company · DE")).toBeInTheDocument();
     for (const name of TOOLS) expect(screen.getByRole("button", { name })).toBeInTheDocument();
     expect(screen.getByLabelText("Official website")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search for (optional)")).toHaveAttribute(
+      "placeholder",
+      "Data Systems Group",
+    );
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
   });
 });
 
@@ -1420,7 +1487,7 @@ describe("Search for startups", () => {
       max_count: 10,
     });
     const OWN = "Fields of your own (optional)";
-    const SUBJECT = "The subject of your email names the first one you chose:";
+    const SUBJECT = "The email template names the first one you chose in its subject:";
 
     async function openProfessors(changes: Partial<Profile> = {}) {
       const form = await open({ list: [...agents, professors], changes });
@@ -1456,7 +1523,7 @@ describe("Search for startups", () => {
       expect(createButton()).toBeEnabled();
     });
 
-    it("keeps the order of choosing and names the first one for the subject", async () => {
+    it("keeps the order of choosing and names the first one for the template", async () => {
       const { create, user } = await openProfessors();
       await user.click(box("Fintech"));
       await user.type(own(), "Robotics{Enter}");
