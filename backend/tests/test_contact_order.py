@@ -530,6 +530,20 @@ PATTERNS_HIRING = {
         "Partenaire RH": 3,
         "Responsable des talents": 3,
         "Charg\u00e9e des candidatures": 3,
+        "Engineering Recruiter": 3,
+        "Head of Engineering Recruiting": 3,
+        "Talent Acquisition Manager": 3,
+        # Not in the people team, or not in that of this company.
+        "People Operations Platform Engineer": OTHER,
+        "HR Product Manager": OTHER,
+        "HR Business Partner Success": OTHER,
+        "Account Talent Partner": OTHER,
+        "Agency Recruiter": OTHER,
+        "Talent Partner Example Ventures": OTHER,
+        "Talent Partner at Example Ventures": OTHER,
+        "Recruiting Partner at Hays": OTHER,
+        "Recruiter @ Hays": OTHER,
+        "HR Manager bei Beta Example": OTHER,
         "Partner": OTHER,
         "Channel Partner Manager": OTHER,
         "Operations": OTHER,
@@ -565,6 +579,29 @@ PATTERNS_HIRING = {
 def test_hiring_patterns(title, rank):
     assert person_rank(ProspectKind.STARTUP, title) == rank
     assert person_rank(ProspectKind.CLIENT, title) == rank
+
+
+@pytest.mark.parametrize(
+    ("title", "organization", "rank"),
+    [
+        ("Talent Partner at Acme", "Acme Example GmbH", 3),
+        ("Recruiter @ Acme Example", "Acme Example GmbH", 3),
+        ("Recruiter at ACME Example GmbH, Berlin", "Acme Example", 3),
+        ("HR Manager bei Acme Example Berlin", "Acme Example", 3),
+        ("Chargée de recrutement chez Älpha", "Aelpha SAS", 3),
+        ("Talent Partner at Alpha Ventures", "Alpha Ventures GmbH", 3),
+        ("Talent Partner at Example Ventures", "Acme Example GmbH", OTHER),
+        ("Recruiting Partner at Hays", "Acme Example GmbH", OTHER),
+        ("Talent Partner at Acme Ventures", "Acme Example GmbH", OTHER),
+        ("Recruiter at", "Acme Example GmbH", OTHER),
+        # A lead of a team is never from outside, and heads keep their own rule.
+        ("Lead AI at Hays", "Acme Example GmbH", 3),
+        ("CTO at Acme", "Acme Example GmbH", 1),
+    ],
+)
+def test_people_team_of_this_company(title, organization, rank):
+    for kind in (ProspectKind.STARTUP, ProspectKind.CLIENT):
+        assert person_rank(kind, title, organization) == rank
 
 
 def test_hiring_words_do_not_change_a_professor():

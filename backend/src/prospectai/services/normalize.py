@@ -112,6 +112,14 @@ LEGAL_SUFFIXES = frozenset(
     }
 )
 
+# Labels below which everybody in a country can have a domain: "ac.uk", "edu.au", "or.at".
+SHARED_BY_A_COUNTRY = frozenset(
+    {
+        "ac", "asso", "co", "com", "ed", "edu", "go", "gob", "gouv", "gov", "gv", "info", "mil",
+        "ne", "net", "nom", "or", "org", "res", "sch", "school",
+    }
+)  # fmt: skip
+
 # Academic titles and forms of address around the name of a person.
 NAME_TITLES = frozenset(
     {
@@ -180,9 +188,29 @@ def is_public_hostname(host: str) -> bool:
     return False
 
 
+def _is_plain_host(host: str) -> bool:
+    """Whether a host is written as what it is, in any alphabet.
+
+    A browser takes "%2e" and look-alikes such as "\u3002" for a dot, and "127.1" for a number.
+    """
+    letters = unicodedata.normalize("NFC", host)
+    if unicodedata.normalize("NFKC", host) != letters:
+        return False
+    if not all(c.isalnum() or c in "-_." or unicodedata.category(c)[0] == "M" for c in letters):
+        return False
+    labels = letters.removesuffix(".").split(".")
+    return all(labels) and not re.fullmatch(r"\d+|0x[0-9a-f]*", labels[-1])
+
+
 def validate_public_url(url: str) -> str:
-    """Return the URL stripped of whitespace, or raise InvalidUrlError."""
+    """Return the URL stripped of whitespace, or raise InvalidUrlError.
+
+    Nothing is accepted that a browser could read in another way than `urlsplit` does: "\\" is
+    "/" there, so "https://evil.example.org\\.example.com" opens evil.example.org.
+    """
     url = url.strip()
+    if "\\" in url or any(c.isspace() or unicodedata.category(c)[0] == "C" for c in url):
+        raise InvalidUrlError("URLs with a backslash, spaces or invisible signs are not accepted.")
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -190,10 +218,12 @@ def validate_public_url(url: str) -> str:
         raise InvalidUrlError("Not a valid URL.") from exc
     if parts.scheme not in ("http", "https"):
         raise InvalidUrlError("Only http and https URLs are accepted.")
-    if parts.username or parts.password:
+    if "@" in parts.netloc:
         raise InvalidUrlError("URLs with credentials are not accepted.")
     if not parts.hostname or not is_public_hostname(parts.hostname):
         raise InvalidUrlError("The URL must point to a public website.")
+    if not _is_plain_host(parts.hostname):
+        raise InvalidUrlError("The host of the URL is not written plainly.")
     if port is not None and not 0 < port < 65536:
         raise InvalidUrlError("Invalid port.")
     return url
@@ -228,6 +258,20 @@ def domain_of(url: str) -> str | None:
     if host.startswith("www."):
         host = host[4:]
     return host or None
+
+
+def share_a_domain(one: str, other: str) -> bool:
+    """Whether two hosts belong to one owner, as "jobs.uni.example.org" and "cs.uni.example.org".
+
+    Two labels at least, and not those that a whole country shares, such as "ac.uk".
+    """
+    common = []
+    for label, there in zip(reversed(one.split(".")), reversed(other.split(".")), strict=False):
+        if label != there:
+            break
+        common.append(label)
+    is_of_a_country = len(common) == 2 and len(common[0]) == 2 and common[1] in SHARED_BY_A_COUNTRY
+    return len(common) > 1 and not is_of_a_country
 
 
 def normalize_email(value: str) -> str:

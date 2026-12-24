@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
+from urllib.parse import urlsplit
 
 from prospectai.db.enums import ApplicationPolicy, ProspectKind, SignalType
 from prospectai.db.models import Opportunity, Organization
@@ -94,6 +95,7 @@ START_PAGES = frozenset({
     "home", "homepage", "start", "startpage", "startseite", "index", "default", "welcome",
     "willkommen", "accueil", "bienvenue",
 })  # fmt: skip
+MIN_WORD_INSIDE = 5  # letters of a word that may stand in the middle of a host
 # "S.A.S.", "e.V." or "A/S": single letters that are one word.
 _ABBREVIATION = re.compile(r"(?<!\w)\w(?:[./] ?\w)+(?!\w)")
 # Policies that stop the user from writing, so they must be proven.
@@ -294,14 +296,32 @@ def is_same_name(name: str, other: str) -> bool:
     """Whether two names mean the same startup, for two pages on one host.
 
     One must say everything that the other one says: "Acme" and "Acme Example GmbH" are the same.
-    A shared word is not enough, because "Alpha Health" and "Beta Health" have one too. When in
-    doubt they are two: a refused startup is reported, but a wrong match greets the wrong person.
+    A shared word is not enough, because "Alpha Health" and "Beta Health" have one too, and
+    nothing may be ignored for it: "Digital Health" is not "Alpha Health". When in doubt they are
+    two: a refused startup is reported, but a wrong match greets the wrong person.
     """
     one, two = _words_of(name), _words_of(other)
     if one and "".join(one) == "".join(two):  # "AcmeExample" and "Acme Example"
         return True
     telling, others = set(one) - FILLER_WORDS, set(two) - FILLER_WORDS
-    return bool(telling and others) and (telling <= others or others <= telling)
+    if not telling or not others:
+        return False
+    return telling == others or set(one) <= set(two) or set(two) <= set(one)
+
+
+def _route(url: str) -> str:
+    """The page behind "#", if it is one: "startups/alpha" of "/#/startups/alpha".
+
+    "#team" is only a place on the page.
+    """
+    fragment = urlsplit(url).fragment.removeprefix("!")
+    return fragment.strip("/") if fragment.startswith("/") else ""
+
+
+def page_key(url: str) -> str:
+    """What the page of a startup is known by. An incubator can have all of them behind "#"."""
+    route = _route(url)
+    return f"{normalize_url(url)}#{route}" if route else normalize_url(url)
 
 
 def is_same_organization(found: ResultOrganization, stored: Organization) -> bool:
@@ -311,7 +331,8 @@ def is_same_organization(found: ResultOrganization, stored: Organization) -> boo
     there is only theirs when the name is the same too.
     """
     own_page = stored.website_url if domain_of(stored.website_url or "") == stored.domain else None
-    is_same = is_same_page(found.website or "", own_page or f"https://{stored.domain}/")
+    website, own_page = found.website or "", own_page or f"https://{stored.domain}/"
+    is_same = is_same_page(website, own_page) and _route(website) == _route(own_page)
     return is_same or is_same_name(found.name, stored.name)
 
 
@@ -321,18 +342,27 @@ def is_own_site(name: str, website: str) -> bool:
     The page of a startup at an incubator shares its host with others, whose people and addresses
     must never be stored for this startup. So the host is only theirs when the website is its
     start page, or when the host has a word of their name. An address that cannot be taken apart
-    counts as one page among others.
+    counts as one page among others, and so does everything behind "#".
     """
     page = page_address(website)
     if page is not None and not page.query:
-        names = (PAGE_FILE.sub("", segment).lower() for segment in page.segments)
+        behind = urlsplit(website).fragment.removeprefix("!").split("/")
+        segments = (*page.segments, *filter(None, behind))
+        names = (PAGE_FILE.sub("", segment).lower() for segment in segments)
         path = [name for name in names if name not in START_PAGES]
         if not path or (len(path) == 1 and is_language_directory(path[0])):
             return True
     # Without the ending: ".org" says nothing about "Alpha Org".
     host = (domain_of(website) or "").rpartition(".")[0]
     telling = set(_words_of(name)) - FILLER_WORDS
-    return any(len(word) > 2 and word in host for word in telling)
+    return any(len(word) > 2 and _is_in_host(word, host) for word in telling)
+
+
+def _is_in_host(word: str, host: str) -> bool:
+    """A short word only at the start or end of a part: "startup" has nothing to do with "Art"."""
+    parts = re.split(r"[.-]", host)
+    is_at_an_edge = any(part.startswith(word) or part.endswith(word) for part in parts)
+    return is_at_an_edge or (len(word) >= MIN_WORD_INSIDE and word in host)
 
 
 # --- startups -------------------------------------------------------------------------------

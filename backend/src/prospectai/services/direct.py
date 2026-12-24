@@ -142,6 +142,7 @@ def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None
         named=anybodys or contact is not None,
         role_title=contact.role_title if contact else None,
         university=university,
+        organization=contact.organization.name if contact else None,
     )
 
 
@@ -154,6 +155,30 @@ def uses_channel(kind: ProspectKind, channel_type: ChannelType) -> bool:
     return kind in DIRECT_KINDS or channel_type != ChannelType.CONTACT_FORM
 
 
+def is_linked(prospect: Prospect) -> sa.ColumnElement[bool]:
+    """Channels that a result for this prospect itself gave."""
+    linked = sa.select(Evidence.contact_channel_id).where(
+        Evidence.opportunity_id == prospect.opportunity_id,
+        Evidence.contact_channel_id.is_not(None),
+    )
+    return ContactChannel.id.in_(linked)
+
+
+def _without_adverts(
+    session: Session, prospect: Prospect, found: list[tuple[ContactChannel, Contact | None]]
+) -> list[tuple[ContactChannel, Contact | None]]:
+    """The application pages of a startup are only those that its own results gave.
+
+    One that came with a job or client is usually the form of one advertised job.
+    """
+    pages = {c.id for c, _ in found if c.channel_type == ChannelType.APPLICATION_URL}
+    if prospect.kind != ProspectKind.STARTUP or not pages:
+        return found
+    own = sa.select(ContactChannel.id).where(ContactChannel.id.in_(pages), is_linked(prospect))
+    adverts = pages.difference(session.scalars(own))
+    return [entry for entry in found if entry[0].id not in adverts]
+
+
 def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel]:
     """Offices, pages and forms at a university that were published for this professor's group.
 
@@ -163,12 +188,8 @@ def shared_channels(session: Session, prospect: Prospect) -> list[ContactChannel
     group = prospect.organization
     if prospect.kind != ProspectKind.PROFESSOR or group is None or group.parent_id is None:
         return []
-    linked = sa.select(Evidence.contact_channel_id).where(
-        Evidence.opportunity_id == prospect.opportunity_id,
-        Evidence.contact_channel_id.is_not(None),
-    )
     found = session.scalars(
-        sa.select(ContactChannel).where(ContactChannel.id.in_(linked)).order_by(ContactChannel.id)
+        sa.select(ContactChannel).where(is_linked(prospect)).order_by(ContactChannel.id)
     ).all()
     users = users_by_channel(session, found) if found else {}
     return [
@@ -232,7 +253,8 @@ def channels_of(
     for channel, contact in found:
         if contact is not None or channel.id not in named:
             once.setdefault(channel.id, (channel, contact))
-    return [entry for entry in once.values() if uses_channel(prospect.kind, entry[0].channel_type)]
+    used = [e for e in once.values() if uses_channel(prospect.kind, e[0].channel_type)]
+    return _without_adverts(session, prospect, used)
 
 
 def channel_evidence(
@@ -241,10 +263,11 @@ def channel_evidence(
     """The pages that show this channel to this prospect.
 
     A page that shows an office for another group says nothing here, and its text may be about
-    that group. So of a channel from the other place only the rows count that lead here.
+    that group. So of a channel from the other place only the rows count that lead here. A page
+    of a startup has two rows for one source, and the one for everybody there is enough.
     """
     mine = [Evidence.organization_id == prospect.organization_id]
-    if prospect.opportunity_id is not None:
+    if prospect.kind == ProspectKind.PROFESSOR and prospect.opportunity_id is not None:
         mine.append(Evidence.opportunity_id == prospect.opportunity_id)
     if contact is not None:
         mine.append(Evidence.contact_id == contact.id)
@@ -297,7 +320,7 @@ def people_at(session: Session, prospect: Prospect) -> list[Contact]:
     return sorted(
         people,
         key=lambda person: (
-            person_rank(prospect.kind, person.role_title),
+            person_rank(prospect.kind, person.role_title, person.organization.name),
             is_after_main(prospect, person),
         ),
     )

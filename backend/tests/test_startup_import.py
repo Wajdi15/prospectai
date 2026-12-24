@@ -920,6 +920,11 @@ def hosts_for_every_way() -> list[tuple[str, bool, bool]]:
             )
         ),
         ("The Alpha AI", "The Beta AI"),
+        # Of one name only a word is left that many have.
+        ("Digital Health", "Alpha Health"),
+        ("A.B. Health", "C.D. Health"),
+        ("AI Health", "Beta Health GmbH"),
+        ("The Mobility Hub", "Alpha Mobility"),
         ("Alpha & Co", "B & Co"),
         ("Acme Health", "Acme Robotics"),
         # Nothing is left of one name but its legal form, which the other one has too.
@@ -956,6 +961,8 @@ def test_two_names_on_one_host_are_two_startups(
         ("The Acme Group", "Acme e.V."),
         ("Digital Labs", "Digital Labs GmbH"),
         ("3D", "3 D GmbH"),
+        ("Acme AI", "The Acme"),
+        ("Digital Health", "Digital Health Berlin"),
     ],
     ids=" - ".join,
 )
@@ -967,6 +974,34 @@ def test_two_ways_to_write_a_name_are_one_startup(
         reports = import_pair(onboarded, host, pair, in_one_result=in_one_result)
         assert [report["reason"] for report in reports] == [None, KNOWN], (pair, host)
         assert reports[0]["prospect_id"] == reports[1]["prospect_id"]
+
+
+@pytest.mark.parametrize("in_one_result", [True, False])
+def test_startups_that_only_differ_behind_the_hash(
+    onboarded: TestClient, session: Session, in_one_result: bool
+) -> None:
+    alpha, beta = (
+        at(f"{HUB}/#/startups/{name.split()[0].lower()}", name)
+        for name in ("Alpha Works", "Beta Foods")
+    )
+    if in_one_result:
+        reports = import_startups(onboarded, alpha, beta)
+    else:
+        reports = [import_startups(onboarded, item)[0] for item in (alpha, beta)]
+    assert [report["reason"] for report in reports] == [None, OTHER_OWNER]
+    assert [contact.full_name for contact in rows(session, Contact)] == ["Kim Alpha"]
+    # The same one again, also when only an anchor on its page is another one.
+    again = at(f"{HUB}/#/startups/alpha", "Alpha")
+    (report,) = import_startups(onboarded, again)
+    assert (report["reason"], report["prospect_id"]) == (KNOWN, reports[0]["prospect_id"])
+
+
+def test_anchor_on_the_page_of_a_startup_is_the_same_page(onboarded: TestClient) -> None:
+    first, second = (
+        import_startups(onboarded, startup(organization={"name": "Acme Example", "website": url}))
+        for url in (SITE, f"{SITE}/#team")
+    )
+    assert (second[0]["reason"], second[0]["prospect_id"]) == (KNOWN, first[0]["prospect_id"])
 
 
 def test_names_without_letters_are_not_the_same() -> None:
@@ -999,6 +1034,20 @@ def test_names_without_letters_are_not_the_same() -> None:
         ("Q2 Robotics", "https://q2.example.org/robotics", False),
         ("Alpha Org", f"{HUB}/alpha", False),
         ("***", f"{HUB}/startups/1", False),
+        # What follows "#" can be a page, too.
+        *(("Alpha Works", f"{HUB}{path}", False) for path in (
+            "/#/startups/alpha", "#/startups/alpha", "/#!/startups/alpha", "/en/#alpha",
+            "/index.html#/alpha",
+        )),
+        *(("Alpha Works", f"{HUB}{path}", True) for path in ("/#", "/#/", "/#!/", "/#/home")),
+        ("Acme Example GmbH", "https://acme.example.com/#/product", True),
+        # A short word can be part of another one, unless it stands at the start or the end.
+        ("Art Works", "https://startup-center.example.org/art", False),
+        ("Arty Works", "https://partygroup.example.org/arty", False),
+        ("Art Works", "https://art.example.org/product", True),
+        ("Art Works", "https://get-artnow.example.org/product", True),
+        ("Art Works", "https://goart.example.org/product", True),
+        ("Alpha Works", "https://getalphanow.example.org/product", True),
     ],
 )  # fmt: skip
 def test_whose_site_a_page_is_on(name: str, website: str, expected: bool) -> None:
@@ -1394,3 +1443,174 @@ def test_other_agents_store_people_as_before(
     item["contacts"][0]["full_name"] = "Dr. Sam Sample"
     import_items(onboarded, [item], agent=agent)
     assert [c.full_name for c in rows(session, Contact)] == ["Sam Sample", "Dr. Sam Sample"]
+
+
+# --- application pages of the startup itself --------------------------------------------------
+
+ADVERT = "https://acme.example.com/careers/backend-engineer"
+ACME_ITEM = {"name": "Acme Example", "website": SITE, "country": "DE", "org_type": "company"}
+
+
+def advertised_job(**changes: Any) -> dict[str, Any]:
+    values = {"organization": ACME_ITEM, "contacts": [], "channels": [page(ADVERT)]}
+    return make_item(**{**values, **changes})
+
+
+def shown(client: TestClient, prospect_id: int) -> list[str]:
+    detail = client.get(f"/api/prospects/{prospect_id}").json()
+    listed = [c["value"] for c in eligibility(client, prospect_id)["channels"]]
+    assert sorted(listed) == sorted(c["value"] for c in detail["channels"])
+    return listed
+
+
+@pytest.mark.parametrize("is_job_first", [True, False])
+@pytest.mark.parametrize("agent", ["job_hunter", "client_hunter", "research_hunter"])
+def test_page_of_one_advertised_job_is_no_application_page(
+    onboarded: TestClient, session: Session, agent: str, is_job_first: bool
+) -> None:
+    job = advertised_job(kind=agent.partition("_")[0])
+    quoted = {
+        "application_policy": "page_only",
+        "application_policy_quote": QUOTE,
+        "application_policy_url": CAREERS,
+        "contacts": [],
+        "channels": [email("jobs@acme.example.com")],
+    }
+    if is_job_first:
+        import_items(onboarded, [job], agent=agent)
+    (report,) = import_startups(onboarded, startup(**quoted))
+    if not is_job_first:
+        import_items(onboarded, [job], agent=agent)
+    id_ = report["prospect_id"]
+    assert shown(onboarded, id_) == ["jobs@acme.example.com"]
+    found = eligibility(onboarded, id_)
+    assert found["status"] == "ineligible" and QUOTE in found["channels"][0]["reasons"][0]
+    other = next(p.id for p in rows(session, Prospect) if p.id != id_)
+    assert ADVERT in shown(onboarded, other)
+
+
+@pytest.mark.parametrize("is_job_first", [True, False])
+@pytest.mark.parametrize("kind", ["application_url", "contact_form"])
+def test_page_that_the_startup_and_a_job_give(
+    onboarded: TestClient, session: Session, kind: str, is_job_first: bool
+) -> None:
+    job = advertised_job(channels=[page(CAREERS, source=CAREERS)])
+    if is_job_first:
+        import_items(onboarded, [job])
+    item = startup(contacts=[], channels=[page(CAREERS, kind, source=CAREERS)])
+    (report,) = import_startups(onboarded, item)
+    if not is_job_first:
+        import_items(onboarded, [job])
+    for prospect in rows(session, Prospect):
+        assert shown(onboarded, prospect.id) == [CAREERS]
+        detail = onboarded.get(f"/api/prospects/{prospect.id}").json()
+        assert [e["source_url"] for e in detail["channels"][0]["evidence"]] == [CAREERS]
+    found = eligibility(onboarded, report["prospect_id"])
+    assert found["channels"][0]["rank_label"] == "Application page"
+    assert found["suggested_channel_id"] == found["channels"][0]["channel_id"]
+
+
+def test_page_of_a_person_of_the_startup(onboarded: TestClient) -> None:
+    team = [person("Sam Sample", "CTO", channels=[page(CAREERS)])]
+    (report,) = import_startups(onboarded, startup(contacts=team, channels=[]))
+    (channel,) = eligibility(onboarded, report["prospect_id"])["channels"]
+    assert (channel["value"], channel["contact_name"]) == (CAREERS, "Sam Sample")
+
+
+def test_filter_for_contacts_knows_the_pages_of_a_startup(
+    onboarded: TestClient, session: Session
+) -> None:
+    """The address was taken by another company, so nothing is left but the page of a job."""
+    taken = make_item(organization={"name": "Beta Example", "website": "https://beta.example.com"},
+                      contacts=[], channels=[email("jobs@acme.example.com")])  # fmt: skip
+    import_items(onboarded, [advertised_job()])
+    import_items(onboarded, [{**taken, "url": "https://beta.example.com/job"}])
+    item = startup(contacts=[], channels=[email("jobs@acme.example.com")])
+    (report,) = import_startups(onboarded, item)
+    assert shown(onboarded, report["prospect_id"]) == []
+    for has_contact in (True, False):
+        params = {"kind": "startup", "has_contact": has_contact}
+        rows_ = onboarded.get("/api/prospects", params=params).json()["items"]
+        assert len(rows_) == (0 if has_contact else 1)
+
+
+@pytest.mark.parametrize("way", ["url", "website", "channel", "source"])
+def test_link_that_opens_another_site_refuses_the_result(
+    onboarded: TestClient, session: Session, way: str
+) -> None:
+    bad = "https://evil.example.org\\.acme.example.com/apply"
+    item = {
+        "url": startup(url=bad),
+        "website": startup(organization={"name": "Acme Example", "website": bad}),
+        "channel": startup(channels=[page(bad)]),
+        "source": startup(contacts=[person("Sam Sample", "CTO", source_url=bad)]),
+    }[way]
+    (report,) = import_startups(onboarded, item)
+    assert report["outcome"] == "rejected" and rows(session, Organization) == []
+
+
+# --- titles that have changed -----------------------------------------------------------------
+
+
+def read_on(days: int) -> dict[str, Any]:
+    day = datetime.combine(TODAY - timedelta(days=days), time(8), UTC)
+    return {"retrieved_at": day.isoformat()}
+
+
+def test_somebody_who_left_is_not_greeted_as_cto(onboarded: TestClient, session: Session) -> None:
+    ways = [email("jobs@acme.example.com")]
+    cto = person("Sam Sample", "CTO", is_decision_maker=True, **read_on(9))
+    team = [cto, person("Robin Sample", "CEO", **read_on(9))]
+    (report,) = import_startups(onboarded, startup(contacts=team, channels=ways))
+    id_ = report["prospect_id"]
+    assert eligibility(onboarded, id_)["greets"] == "Sam Sample"
+    left = person("Dr. Sam Sample", "Former CTO, now Advisor", **read_on(0))
+    import_startups(onboarded, startup(contacts=[left], channels=ways))
+    assert eligibility(onboarded, id_)["greets"] == "Robin Sample"
+    session.expire_all()
+    stored, other = rows(session, Contact)
+    assert (stored.role_title, stored.is_decision_maker) == ("Former CTO, now Advisor", False)
+    assert other.role_title == "CEO"
+    quotes = [e.excerpt for e in rows(session, Evidence) if e.contact_id == stored.id]
+    assert quotes == ["Sam Sample, CTO", "Dr. Sam Sample, Former CTO, now Advisor"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "title"),
+    [
+        (("CTO", 5), ("CEO", 0), "CEO"),
+        (("CTO", 5), ("CEO", 5), "CEO"),
+        (("CTO", 0), ("CEO", 5), "CTO"),  # the older page says nothing new
+        (("CTO", 5), (None, 0), "CTO"),
+        (("CTO", 5), ("", 0), "CTO"),
+        ((None, 0), ("CTO", 5), "CTO"),  # a gap
+    ],
+)
+def test_title_of_the_newer_result_counts(
+    onboarded: TestClient, session: Session, first: Any, second: Any, title: str
+) -> None:
+    for role, days in (first, second):
+        team = [person("Sam Sample", role, **read_on(days))]
+        (report,) = import_startups(onboarded, startup(contacts=team))
+        assert report["outcome"] != "rejected"
+    assert [contact.role_title for contact in rows(session, Contact)] == [title]
+
+
+def test_title_without_an_accepted_source_changes_nothing(
+    onboarded: TestClient, session: Session
+) -> None:
+    import_startups(onboarded, startup(contacts=[person("Sam Sample", "CTO")]))
+    import_startups(
+        onboarded, startup(contacts=[person("Sam Sample", "Advisor", source_url=LINKEDIN)])
+    )
+    assert [contact.role_title for contact in rows(session, Contact)] == ["CTO"]
+
+
+@pytest.mark.parametrize("agent", ["job_hunter", "client_hunter", "research_hunter"])
+def test_other_agents_only_fill_gaps(onboarded: TestClient, session: Session, agent: str) -> None:
+    team = [person("Sam Sample", "CTO", **read_on(5)), person("Robin Sample", None, **read_on(5))]
+    import_startups(onboarded, startup(contacts=team))
+    newer = [person("Sam Sample", "Advisor"), person("Robin Sample", "CEO")]
+    item = advertised_job(kind=agent.partition("_")[0], contacts=newer)
+    import_items(onboarded, [item], agent=agent)
+    assert [contact.role_title for contact in rows(session, Contact)] == ["CTO", "CEO"]

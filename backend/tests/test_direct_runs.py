@@ -27,6 +27,7 @@ from prospectai.db.models import (
     Prospect,
     ProviderUsage,
     ResearchRun,
+    UserProfile,
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.direct import DirectRequest, DirectSignal
@@ -303,6 +304,17 @@ def test_other_agents_have_defaults_too(onboarded: TestClient) -> None:
     assert new_run(onboarded, "company_researcher", organizations=names)["requested_count"] == 2
     assert agents["email_writer"]["default_count"] is None
     assert agents["email_writer"]["default_campaign_id"] is None
+
+
+def test_missing_targets_have_their_defaults(onboarded: TestClient, session: Session) -> None:
+    """A profile from before the direct agents has no target for them, or only a few."""
+    profile = session.scalars(sa.select(UserProfile)).one()
+    for stored, expected in (({"startup": 3}, (3, 15, 10)), ({}, (5, 15, 10)), (None, (5, 15, 10))):
+        profile.daily_targets = stored
+        session.commit()
+        agents = agent_list(onboarded)
+        names = ("startup_hunter", "job_hunter", "client_hunter")
+        assert tuple(agents[name]["default_count"] for name in names) == expected
 
 
 def test_agents_are_listed_before_there_is_a_profile(client: TestClient) -> None:

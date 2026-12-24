@@ -130,7 +130,7 @@ WHOLE_COMPANY_HEADS = (
 # Not even with a legal form at the end.
 NEVER_OF_HEADS = ("executive director", "general manager", "owner")
 
-HIRING_INFLUENCERS = (
+TEAM_LEADS = (
     "head of product", "chief product officer", "cpo", "vp product", "director of product",
     "product lead", "leiter produkt", "leiter produktmanagement", "responsable produit",
     "directeur produit",
@@ -144,6 +144,8 @@ HIRING_INFLUENCERS = (
     "team leader", "tech lead", "lead tech", "technical lead", "lead technique",
     "lead développeur", "chef d équipe", "teamleiter", "teamleiterin", "teamleitung",
     "entwicklungsteamleiter",
+)  # fmt: skip
+HIRING_INFLUENCERS = (
     "talent acquisition", "head of talent", "talent manager", "recruiter", "recruiterin",
     "recruiting manager", "head of recruiting", "head of engineering recruiting",
     "hiring manager", "hr manager", "head of hr", "hr director", "hr business partner",
@@ -176,13 +178,19 @@ HIRING_PATTERNS = (
     r"(?:recruiting|personal|hr) ?(?:leiter|leiterin|leitung)",
     r"(?:responsable|chargee?|partenaire)(?: (?:des|du|de))? "
     r"(?:talents?|rh|recrutements?|candidatures)",
-    # "AI lead" the other way round, but not "Lead AI Trainer".
-    r"(?:ki|ia) lead|lead (?:ai|ki|ia|ml|machine learning|data)(?=$| (?:at|bei|chez)\b)",
 )
+# "AI lead" the other way round, but not "Lead AI Trainer".
+AI_LEADS = r"(?:ki|ia) lead|lead (?:ai|ki|ia|ml|machine learning|data)(?=$| (?:at|bei|chez)\b)"
 HIRING_INFLUENCERS_ALONE = ("hr",)
 NOT_AN_INFLUENCER = (
     "sales", "marketing", "support", "customer", "vertrieb", "kundenservice", "protection",
     "generation",
+)  # fmt: skip
+# In the title of somebody who hires these mean another team, or a company that finds staff.
+NOT_IN_THE_PEOPLE_TEAM = (
+    "engineer", "ingenieur", "ingenieurin", "ingénieur", "ingénieure", "architect", "success",
+    "account", "accounts", "product", "produkt", "produit", "agency", "agentur", "agence",
+    "venture", "ventures", "capital", "portfolio", "consulting", "staffing",
 )  # fmt: skip
 
 # Professor words are often part of somebody's name ("Technician, Prof. Sample"), so only rank
@@ -474,7 +482,10 @@ _LEGAL = _words(LEGAL_FORMS)
 _OF = _words(OF_WORDS)
 _WHOLE_COMPANY = _words(WHOLE_COMPANY_HEADS)
 _NEVER_OF = _words(NEVER_OF_HEADS)
-_INFLUENCER = _any_of(HIRING_INFLUENCERS, *HIRING_PATTERNS)
+_TEAM_LEAD = _any_of(TEAM_LEADS, AI_LEADS)
+_HIRES = _any_of(HIRING_INFLUENCERS, *HIRING_PATTERNS)
+_OTHER_TEAM = _any_of(NOT_IN_THE_PEOPLE_TEAM)
+_AT_A_PLACE = re.compile(r" (?:at|bei|chez)(?: |$)")
 _INFLUENCER_ALONE = _words(HIRING_INFLUENCERS_ALONE)
 _NOT_INFLUENCER = _any_of(SUPPORT_AND_STUDENT_WORDS + NOT_AN_INFLUENCER)
 _PROFESSOR = _any_of(PROFESSOR_WORDS)
@@ -621,10 +632,25 @@ def _leads(part: str, *, first: bool) -> bool:
     return first and bool(re.match(CHAIR_OR_LECTURER, part)) and not _BODY.search(part)
 
 
-def _influences_hiring(part: str) -> bool:
+def _is_here(place: str, organization: str | None) -> bool:
+    """Whether a place in a title is the organization itself, perhaps in short or with its city."""
+    words, own = place.split(), _fold(organization or "").split()
+    while len(own) > 1 and own[-1] in _LEGAL:
+        own.pop()
+    shorter, longer = sorted((words, own), key=len)
+    return bool(shorter) and longer[: len(shorter)] == shorter
+
+
+def _influences_hiring(part: str, organization: str | None) -> bool:
     if part in _INFLUENCER_ALONE:
         return True
-    found = _INFLUENCER.search(part)
+    lead, hires = _TEAM_LEAD.search(part), _HIRES.search(part)
+    if hires is not None:
+        # "Recruiting Partner at Hays" finds staff for others, and nobody else is known by name.
+        role, *place = _AT_A_PLACE.split(part, maxsplit=1)
+        if _OTHER_TEAM.search(role) or (place and not _is_here(place[0], organization)):
+            hires = None
+    found = min(filter(None, (lead, hires)), key=re.Match.start, default=None)
     return bool(
         found and not _NOT_INFLUENCER.search(part) and not _RELATION.search(part[: found.start()])
     )
@@ -635,8 +661,11 @@ def _normalized(role_title: str) -> str:
     return unicodedata.normalize("NFC", " ".join(role_title.split()).casefold())
 
 
-def person_rank(kind: ProspectKind, role_title: str | None) -> int:
-    """1 is the best person to write to. A title that fits several groups takes the best."""
+def person_rank(kind: ProspectKind, role_title: str | None, organization: str | None = None) -> int:
+    """1 is the best person to write to. A title that fits several groups takes the best.
+
+    `organization` is the name of the company, for titles that say where somebody works.
+    """
     if kind not in ORDERED_KINDS or not role_title:
         return OTHER
     title = _normalized(role_title)
@@ -658,7 +687,7 @@ def person_rank(kind: ProspectKind, role_title: str | None) -> int:
         rank = 2 if _fold(title) in _ALONE else _head_rank(parts)
         if rank != OTHER:
             return rank
-    return 3 if any(map(_influences_hiring, parts)) else OTHER
+    return 3 if any(_influences_hiring(part, organization) for part in parts) else OTHER
 
 
 def leads_group(role_title: str | None) -> bool:
@@ -715,6 +744,7 @@ def channel_rank(
     named: bool,
     role_title: str | None,
     university: str | None = None,
+    organization: str | None = None,
 ) -> int:
     """Order of one way to write. Pages and forms keep their place even with a name on them.
 
@@ -729,7 +759,7 @@ def channel_rank(
     if channel_type == ChannelType.CONTACT_FORM:
         return 5 if professor else 7
     if named:
-        return person_rank(kind, role_title)
+        return person_rank(kind, role_title, organization)
     if channel_type not in EMAIL_TYPES:
         return OTHER
     if professor:

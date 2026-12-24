@@ -66,14 +66,15 @@ person comes first. Each item has:
      the group office.
 
   Leave out everybody else, such as postdocs, doctoral candidates and professors of other
-  groups. `full_name` is the name without titles. `role_title` is the published title,
-  copied exactly and in its own language, for example "Professor of Computer Science": do
-  not translate, shorten or improve it. When a page gives several titles, copy the one that
-  says that the person is a professor or leads the group, for example "Prof. Dr.", and not
-  only an office such as dean or director of an institute. For the person whom the group
-  names for applications, `role_title` is that wording as published, for example "Contact
-  for applications"; when it is the professor, keep the professor's title. Set
-  `is_decision_maker` to true only for the people under 1.
+  groups. The contact of the professor whose work this is has the page in `url` as its
+  `source_url` or `profile_url`. `full_name` is the name without titles. `role_title` is
+  the published title, copied exactly and in its own language, for example "Professor of
+  Computer Science": do not translate, shorten or improve it. When a page gives several
+  titles, copy the one that says that the person is a professor or leads the group, for
+  example "Prof. Dr.", and not only an office such as dean or director of an institute. For
+  the person whom the group names for applications, `role_title` is that wording as
+  published, for example "Contact for applications"; when it is the professor, keep the
+  professor's title. Set `is_decision_maker` to true only for the people under 1.
   A person's own email address belongs to their `channels`, never to the `channels` of the
   item, and only when a page prints it.
 * `channels`: the published ways to reach the group. Each result needs at least one, here

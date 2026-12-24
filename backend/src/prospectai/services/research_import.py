@@ -91,11 +91,13 @@ from prospectai.services.direct_import import (
     DIRECT_CHECKS,
     NO_WAY_TO_WRITE,
     OTHER_OWNER,
+    PAGE_CHANNELS,
     RESTRICTIONS,
     CheckedItem,
     DirectItemError,
     can_be_reached,
     is_same_organization,
+    page_key,
     professor_of,
     replaces_stored,
     without_private_addresses,
@@ -116,6 +118,7 @@ from prospectai.services.normalize import (
     normalize_email,
     normalize_name,
     normalize_url,
+    share_a_domain,
 )
 from prospectai.services.preferences import OutreachPreferences, load_preferences
 from prospectai.services.profile_service import ProfileService
@@ -228,6 +231,14 @@ def _by_subdomain(data: ResultOrganization, namesakes: list[Organization]) -> Or
         ):
             return row
     return None
+
+
+def _on_sibling_hosts(
+    data: ResultOrganization, namesakes: list[Organization]
+) -> list[Organization]:
+    """All with the same name whose host has the same owner."""
+    host = data.domain
+    return [row for row in namesakes if host and row.domain and share_a_domain(host, row.domain)]
 
 
 def _is_group(organization: Organization) -> bool:
@@ -391,7 +402,8 @@ class ResearchImporter:
                     outcomes.append(ItemOutcome(index, title, "rejected", str(exc)))
                     continue
                 item = checked.item
-            url_key = normalize_url(item.url)
+            is_startup = item.kind == ProspectKind.STARTUP
+            url_key = page_key(item.url) if is_startup else normalize_url(item.url)
             if item.kind == ProspectKind.PROFESSOR:  # a page can list several of them
                 url_key = f"{url_key}#{name_words(professor_of(item).full_name)}"
             if url_key in seen_urls:
@@ -450,7 +462,7 @@ class ResearchImporter:
         item, demo = checked.item, run.is_demo
         outcome = ItemOutcome(index, item.title, "imported", warnings=list(checked.warnings))
         # Demo rows have a key of their own, because a key can be stored only once.
-        url_key = f"{item.kind.value}:{'demo:' if demo else ''}{normalize_url(item.url)}"
+        url_key = f"{item.kind.value}:{'demo:' if demo else ''}{page_key(item.url)}"
         opportunity = self.session.scalars(
             sa.select(Opportunity).where(Opportunity.url_normalized == url_key)
         ).first()
@@ -636,7 +648,7 @@ class ResearchImporter:
                 continue
             # Under the stored name, so that "Dr. Sam Sample" is not a second person.
             named = data.model_copy(update={"full_name": known.full_name}) if known else data
-            contact = self._contact(named, group, run, retrieved_at, outcome)
+            contact = self._contact(named, group, run, retrieved_at, outcome, is_direct=True)
             if data is professor:
                 person = contact
         self._update_work(opportunity, checked, is_main=is_main)
@@ -907,13 +919,23 @@ class ResearchImporter:
     def _find_university(
         self, data: ResultOrganization, demo: bool
     ) -> tuple[Organization | None, str | None]:
-        """The stored university, also under another name, and the domain it can still take."""
+        """The stored university, also under another name, and the domain it can still take.
+
+        The other agents can have stored it once for each of its hosts. The row that has the
+        research groups is taken then, because people are only compared within one university.
+        """
         holder = self._with_domain(data.domain)
-        university = holder
-        if holder is None or holder.is_demo != demo or _is_group(holder):
-            namesakes = self._namesakes(data, demo)
-            university = _by_subdomain(data, namesakes) or _by_name(data, namesakes)
-        return university, None if holder else data.domain
+        namesakes = self._namesakes(data, demo)
+        found = _on_sibling_hosts(data, namesakes)
+        if holder is not None and holder.is_demo == demo and not _is_group(holder):
+            found = [holder, *(row for row in found if row is not holder)]
+        with_groups = self.session.scalars(
+            sa.select(Organization.parent_id)
+            .where(Organization.parent_id.in_([row.id for row in found]))
+            .distinct()
+        ).all()
+        first = next((row for row in found if row.id in with_groups), found[0]) if found else None
+        return first or _by_name(data, namesakes), None if holder else data.domain
 
     def _stored_university(
         self,
@@ -1061,6 +1083,7 @@ class ResearchImporter:
         outcome: ItemOutcome,
     ) -> list[Contact]:
         is_startup = item.kind == ProspectKind.STARTUP
+        startup = opportunity if is_startup else None
         for evidence in item.evidence:
             self._evidence(
                 evidence.source_url,
@@ -1080,9 +1103,15 @@ class ResearchImporter:
         for data in item.contacts:
             if is_startup:
                 data = self._under_stored_name(data, item.contacts, organization)
-            contacts.append(self._contact(data, organization, run, retrieved_at, outcome))
+            contacts.append(
+                self._contact(
+                    data, organization, run, retrieved_at, outcome,
+                    is_direct=is_startup, startup=startup,
+                )
+            )  # fmt: skip
         for channel in item.channels:
-            self._channel(channel, run, retrieved_at, outcome, organization=organization)
+            stored = self._channel(channel, run, retrieved_at, outcome, organization=organization)
+            self._link_page(channel, stored, run, retrieved_at, startup)
         return contacts
 
     def _new_prospect(
@@ -1236,7 +1265,11 @@ class ResearchImporter:
         run: ResearchRun,
         fallback_retrieved_at: Any,
         outcome: ItemOutcome,
+        *,
+        is_direct: bool = False,
+        startup: Opportunity | None = None,
     ) -> Contact:
+        retrieved_at = data.retrieved_at or fallback_retrieved_at
         contact, _ = find_or_create_contact(
             self.session,
             organization,
@@ -1245,8 +1278,8 @@ class ResearchImporter:
             is_decision_maker=data.is_decision_maker,
             profile_url=data.profile_url,
             demo=run.is_demo,
+            seen_at=retrieved_at if is_direct else None,
         )
-        retrieved_at = data.retrieved_at or fallback_retrieved_at
         self._evidence(
             data.source_url,
             run,
@@ -1254,11 +1287,38 @@ class ResearchImporter:
             source_type="official_website",
             retrieved_at=retrieved_at,
             excerpt=data.excerpt,
+            each_excerpt=is_direct,  # the same page can give a new title
             contact_id=contact.id,
         )
         for channel in data.channels:
-            self._channel(channel, run, retrieved_at, outcome, contact=contact)
+            stored = self._channel(channel, run, retrieved_at, outcome, contact=contact)
+            self._link_page(channel, stored, run, retrieved_at, startup)
         return contact
+
+    def _link_page(
+        self,
+        data: ResultChannel,
+        channel: ContactChannel | None,
+        run: ResearchRun,
+        retrieved_at: Any,
+        startup: Opportunity | None,
+    ) -> None:
+        """Keep that the startup's own result gave this page: see services/direct.py channels_of.
+
+        A form counts too, because a job can turn it into an application page later.
+        """
+        if startup is None or channel is None or data.type not in PAGE_CHANNELS:
+            return
+        self._evidence(
+            data.source_url,
+            run,
+            run.is_demo,
+            source_type="official_website",
+            retrieved_at=retrieved_at,
+            excerpt=data.excerpt,
+            contact_channel_id=channel.id,
+            opportunity_id=startup.id,
+        )
 
     def _channel(
         self,

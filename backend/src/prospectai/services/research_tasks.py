@@ -28,6 +28,7 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import Campaign, Opportunity, Organization, ResearchRun, UserProfile
 from prospectai.paths import AppPaths
+from prospectai.schemas.profile import DailyTargets
 from prospectai.schemas.research import (
     AGENT_KIND,
     MAX_RESULT_ITEMS,
@@ -127,10 +128,10 @@ def default_count(
     """
     if agent == ResearchAgent.COMPANY_RESEARCHER:
         return None
+    # A profile can be older than some of the targets.
+    targets = {**DailyTargets().model_dump(), **(profile.daily_targets or {})}
     target = (
-        (campaign.daily_target if campaign else 0)
-        or int((profile.daily_targets or {}).get(AGENT_KIND[agent].value, 5))
-        or 5
+        (campaign.daily_target if campaign else 0) or int(targets[AGENT_KIND[agent].value]) or 5
     )
     # A target is per day and may be higher than one run can fulfil.
     return min(target, max_count(agent))

@@ -47,7 +47,7 @@ from prospectai.schemas.research_api import (
     ScoreOut,
     SummaryOut,
 )
-from prospectai.services.contact_store import only_linked
+from prospectai.services.contact_store import PAGE_RANK, only_linked
 from prospectai.services.direct import (
     channel_evidence,
     channels_of,
@@ -149,8 +149,21 @@ def filtered(query: ProspectQuery) -> sa.Select[Any]:
                 ContactChannel.organization_id == Prospect.organization_id,
                 sa.not_(only_linked()),
                 sa.or_(
-                    ContactChannel.channel_type != ChannelType.CONTACT_FORM,
-                    Prospect.kind.in_(DIRECT_KINDS),
+                    ContactChannel.channel_type.not_in(PAGE_RANK),
+                    sa.and_(
+                        ContactChannel.channel_type == ChannelType.CONTACT_FORM,
+                        Prospect.kind.in_(DIRECT_KINDS),
+                    ),
+                    sa.and_(
+                        ContactChannel.channel_type == ChannelType.APPLICATION_URL,
+                        sa.or_(
+                            Prospect.kind != ProspectKind.STARTUP,
+                            sa.exists().where(
+                                Evidence.contact_channel_id == ContactChannel.id,
+                                Evidence.opportunity_id == Prospect.opportunity_id,
+                            ),
+                        ),
+                    ),
                 ),
             ),
             sa.exists().where(

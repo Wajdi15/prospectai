@@ -17,7 +17,8 @@ its Evidence says who else may use it:
 
 * a row with nothing but the channel was found for the owner, and everybody there may use it;
 * a row that also names an opportunity links an office to one professor, also when another group
-  has named the person who reads it;
+  has named the person who reads it. For a startup it says that its own result gave this
+  application page or form, and not an advertised job;
 * a row that also names a person or an organization lends them a channel of the other place:
   the university, or another of its groups where the same person was found.
 
@@ -29,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 import sqlalchemy as sa
@@ -194,12 +195,15 @@ def channels_by_user(
 
 def _is_read_by_an_office(channel: ContactChannel, users: Iterable[Contact]) -> bool:
     """Whether several groups can have this channel: no professor uses it, and it is not named
-    after the person who does."""
-    if any(leads_group(user.role_title) for user in users):
+    after somebody who does. They can use it without being stored as its owner."""
+    people = {person.id: person for person in users}
+    if channel.contact is not None:
+        people[channel.contact.id] = channel.contact
+    if any(leads_group(person.role_title) for person in people.values()):
         return False
-    owner = channel.contact
-    is_named = owner is not None and channel.channel_type in EMAIL_TYPES
-    return not (is_named and owner and is_private_address(channel.value, [owner.full_name]))
+    names = [person.full_name for person in people.values()]
+    is_email = channel.channel_type in EMAIL_TYPES
+    return not (names and is_email and is_private_address(channel.value, names))
 
 
 def is_shared_office(channel: ContactChannel, users: Iterable[Contact]) -> bool:
@@ -218,10 +222,12 @@ def is_personal_address(session: Session, channel: ContactChannel, users: list[C
     """Whether a message to this address goes to a person, and not to an office.
 
     An address that is linked to a professor as an office stays one, although another group says
-    who reads it.
+    who reads it. Without a person only its form can say so: "robin.sample@".
     """
-    if channel.channel_type not in EMAIL_TYPES or not users or is_office_address(channel.value):
+    if channel.channel_type not in EMAIL_TYPES or is_office_address(channel.value):
         return False
+    if not users:
+        return is_private_address(channel.value, [])
     if not _is_read_by_an_office(channel, users):
         return True
     link = sa.select(Evidence.id).where(
@@ -362,6 +368,16 @@ def record_channel(
     return ChannelOutcome(channel, status)
 
 
+def _is_not_older(session: Session, contact: Contact, seen_at: datetime) -> bool:
+    """Whether a page was read on the day of the newest stored page about this person, or later."""
+    last = session.scalar(
+        sa.select(sa.func.max(Evidence.retrieved_at)).where(
+            Evidence.contact_id == contact.id, Evidence.contact_channel_id.is_(None)
+        )
+    )
+    return last is None or seen_at.astimezone(UTC).date() >= last.astimezone(UTC).date()
+
+
 def find_or_create_contact(
     session: Session,
     organization: Organization,
@@ -371,7 +387,14 @@ def find_or_create_contact(
     is_decision_maker: bool,
     profile_url: str | None = None,
     demo: bool = False,
+    seen_at: datetime | None = None,
 ) -> tuple[Contact, bool]:
+    """The person of this name at the organization, new or stored.
+
+    Gaps are filled, and nothing that is stored is overwritten. Only with `seen_at`, the day on
+    which a page showed this title, a newer title takes the place of the stored one: somebody who
+    has left must not be greeted as the CTO.
+    """
     normalized = normalize_name(full_name)
     contact = session.scalars(
         sa.select(Contact).where(
@@ -379,7 +402,14 @@ def find_or_create_contact(
         )
     ).first()
     if contact is not None:
-        # Fill gaps only; never overwrite what is already recorded.
+        is_newer = (
+            seen_at is not None
+            and role_title
+            and role_title != contact.role_title
+            and _is_not_older(session, contact, seen_at)
+        )
+        if is_newer:
+            contact.role_title, contact.is_decision_maker = role_title, is_decision_maker
         contact.role_title = contact.role_title or role_title
         contact.profile_url = contact.profile_url or profile_url
         contact.is_decision_maker = contact.is_decision_maker or is_decision_maker

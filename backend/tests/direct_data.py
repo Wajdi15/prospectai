@@ -77,6 +77,20 @@ def add_channel(
     return channel
 
 
+def link_channel(session: Session, prospect: Prospect, channel: ContactChannel) -> None:
+    """What the importer keeps when the result for this very prospect gave the channel."""
+    record_evidence(
+        session,
+        source_url=channel.source_url,
+        source_type=SourceType.OFFICIAL_WEBSITE,
+        retrieved_at=utcnow(),
+        excerpt=f"Office: {channel.value}",
+        contact_channel_id=channel.id,
+        opportunity_id=prospect.opportunity_id,
+    )
+    session.commit()
+
+
 def add_person(
     session: Session, organization: Organization, name: str, role: str | None, source_url: str
 ) -> Contact:
@@ -151,7 +165,7 @@ def make_startup(session: Session, **overrides: Any) -> Prospect:
     session.add(organization)
     session.flush()
     office = ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL
-    add_channel(session, organization, ChannelType.APPLICATION_URL, f"{site}/careers", site)
+    page = add_channel(session, organization, ChannelType.APPLICATION_URL, f"{site}/careers", site)
     add_channel(session, organization, office, f"info@{domain}", f"{site}/contact")
     add_channel(session, organization, office, f"jobs@{domain}", f"{site}/careers")
     add_person(session, organization, "Robin Sample", "CEO", f"{site}/team")
@@ -168,6 +182,7 @@ def make_startup(session: Session, **overrides: Any) -> Prospect:
         date=published,
     )
     prospect = add_prospect(session, organization, ProspectKind.STARTUP, title, site)
+    link_channel(session, prospect, page)
     prospect.opportunity.signal = signal.model_dump(mode="json")
     prospect.opportunity.posted_at = datetime.combine(published, time(), UTC)
     prospect.opportunity.description = organization.description
@@ -245,16 +260,7 @@ def share_channel(
     university = prospect.organization.parent
     channel = add_channel(session, university, channel_type, value, university.website_url)
     if linked:
-        record_evidence(
-            session,
-            source_url=university.website_url,
-            source_type=SourceType.OFFICIAL_WEBSITE,
-            retrieved_at=utcnow(),
-            excerpt=f"Office: {value}",
-            contact_channel_id=channel.id,
-            opportunity_id=prospect.opportunity_id,
-        )
-        session.commit()
+        link_channel(session, prospect, channel)
     return channel
 
 

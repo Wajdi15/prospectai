@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from importlib import resources
 from typing import Any
 
 import pytest
@@ -1301,3 +1303,176 @@ def test_unverified_address_is_upgraded_when_the_page_prints_it(
     assert stored.source_url == PROFILE
     research = prospects(session, ProspectKind.RESEARCH)[0]
     assert research.eligibility_status == "eligible"
+
+
+# --- the instructions of the agent ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["source_url", "profile_url"])
+def test_group_with_two_leaders_as_the_agent_is_told(
+    onboarded: TestClient, session: Session, field: str
+) -> None:
+    """The professor's contact names the page in `url`, so it is clear whose work this is."""
+    text = resources.files("prospectai.agents").joinpath("professor_hunter.md").read_text("utf-8")
+    assert "has the page in `url` as its\n  `source_url` or `profile_url`" in text
+    leader = robin(own(ROBIN, GROUP), source_url=GROUP, role_title="Group Leader")
+    pages = {"source_url": GROUP, field: PROFILE}
+    item = professor(contacts=[leader, sam(own(SAM), **pages)])
+    item["evidence"].append(proof(GROUP, "The group is led by Sam Sample and Robin Sample."))
+    (report,) = import_professors(onboarded, item)
+    assert (report["outcome"], report["warnings"]) == ("imported", [])
+    (prospect,) = prospects(session)
+    assert prospect.contact.full_name == "Sam Sample"
+    # Without it nobody can say so.
+    item["contacts"][1] = sam(own(SAM), source_url=GROUP)
+    (report,) = import_professors(onboarded, item)
+    assert report["reason"] == UNCLEAR_WORK
+
+
+# --- one university under several hosts -------------------------------------------------------
+
+
+def at_host(host: str | None, name: str = "Example University", **changes: Any) -> dict[str, Any]:
+    website = f"https://{host}" if host else None
+    return {**UNIVERSITY, "name": name, "website": website, **changes}
+
+
+@pytest.mark.parametrize(
+    ("stored", "found", "is_same"),
+    [
+        ("jobs.uni.example.org", "cs.uni.example.org", True),
+        ("jobs.example.org", "cs.example.org", True),
+        ("uni.example.org", "cs.uni.example.org", True),
+        ("cs.uni.example.org", "uni.example.org", True),
+        (None, "cs.uni.example.org", True),
+        ("jobs.uni.example.org", "uni.example.com", False),
+        # Two labels in common, but they belong to a whole country.
+        ("jobs.ac.uk", "cs.ac.uk", False),
+        ("one.edu.au", "two.edu.au", False),
+        ("one.co.uk", "two.co.uk", False),
+        ("one.ac.at", "two.ac.at", False),
+        ("jobs.one.ac.uk", "cs.one.ac.uk", True),
+        ("one.fr", "two.fr", False),
+    ],
+)
+def test_university_on_sibling_hosts(
+    onboarded: TestClient, session: Session, stored: str | None, found: str, is_same: bool
+) -> None:
+    import_items(onboarded, [research_item(organization=at_host(stored))], agent="research_hunter")
+    (report,) = import_professors(onboarded, on_host(found))
+    assert report["outcome"] == "imported"
+    universities = [row for row in rows(session, Organization) if row.parent_id is None]
+    assert len(universities) == (1 if is_same else 2)
+    # And the other way round, with a second professor.
+    (second,) = import_professors(onboarded, on_host(f"ee.{found}", other_professor()))
+    groups_ = [row for row in rows(session, Organization) if row.parent_id is not None]
+    assert second["outcome"] == "imported" and len({g.parent_id for g in groups_}) == 1
+
+
+def on_host(host: str, item: dict[str, Any] | None = None) -> dict[str, Any]:
+    text = json.dumps(item or professor()).replace(HOST, host)
+    return {**json.loads(text), "organization": at_host(host)}
+
+
+def test_institutes_under_one_domain_stay_apart(onboarded: TestClient, session: Session) -> None:
+    institutes = ["Institute One", "Institute Two"]
+    for name, item in zip(institutes, (professor(), other_professor()), strict=True):
+        host = f"{name.split()[1].lower()}.society.example.org"
+        item = {**on_host(host, item), "organization": at_host(host, name)}
+        import_professors(onboarded, item)
+    names = [row.name for row in rows(session, Organization) if row.parent_id is None]
+    assert names == institutes
+
+
+@pytest.mark.parametrize("is_listed_first", [True, False])
+def test_listed_person_of_a_university_on_two_hosts(
+    onboarded: TestClient, session: Session, is_listed_first: bool
+) -> None:
+    """Research Hunter stored the university under the host of its job portal."""
+    posting = research_item(
+        organization=at_host("jobs.uni.example.org"),
+        contacts=[person("Dr. Sam Sample", "Contact", channels=[own("sam@jobs.uni.example.org")])],
+    )
+    import_items(onboarded, [posting], agent="research_hunter")
+    if is_listed_first:
+        do_not_contact(onboarded, session, "Dr. Sam Sample")
+    (report,) = import_professors(onboarded, on_host(HOST))
+    if not is_listed_first:
+        do_not_contact(onboarded, session, "Dr. Sam Sample")
+    found = eligibility(onboarded, report["prospect_id"])
+    assert found["status"] == "ineligible" and suggested(found) is None
+
+
+def test_waiting_period_of_a_university_on_two_hosts(
+    onboarded: TestClient, session: Session
+) -> None:
+    (first,) = import_professors(onboarded, on_host(HOST))
+    second = on_host("bio.uni.example.org", other_professor())
+    second["contacts"].append(sam(own(SAM), role_title="Coordinator", source_url=ROBOTICS))
+    second["contacts"][1]["source_url"] = second["group"]["url"]
+    (other,) = import_professors(onboarded, second)
+    send(onboarded, session.get(Prospect, first["prospect_id"]), SAM)
+    found = by_value(eligibility(onboarded, other["prospect_id"]))
+    assert found[SAM]["status"] == "ineligible"
+
+
+def test_row_with_the_groups_is_the_university(onboarded: TestClient, session: Session) -> None:
+    """Research Hunter keeps its own rule, so it can add a second row for a host later."""
+    import_items(
+        onboarded,
+        [research_item(organization=at_host("jobs.uni.example.org"))],
+        agent="research_hunter",
+    )
+    import_professors(onboarded, on_host(HOST))
+    import_items(
+        onboarded,
+        [research_item(posting="another", title="Another position", organization=at_host(HOST))],
+        agent="research_hunter",
+    )
+    import_professors(onboarded, on_host(HOST, other_professor()))
+    found = rows(session, Organization)
+    parents = {row.parent_id for row in found if row.parent_id is not None}
+    assert len(parents) == 1 and len([row for row in found if row.parent_id is None]) == 2
+
+
+# --- who reads an address ---------------------------------------------------------------------
+
+
+def test_block_of_the_domain_of_a_group_reaches_its_leader(
+    onboarded: TestClient, session: Session
+) -> None:
+    """Sam is also the coordinator of another group, with the same address."""
+    own_host = "dbis.example.net"
+    group = {"name": "Data Systems Group", "url": f"https://{own_host}/team"}
+    import_professors(onboarded, professor(group=group))
+    coordinator = sam(own(SAM), role_title="Coordinator", source_url=ROBOTICS)
+    (other,) = import_professors(
+        onboarded, other_professor(contacts=[robin(own(ROBIN, ROBIN_PROFILE)), coordinator])
+    )
+    assert by_value(eligibility(onboarded, other["prospect_id"]))[SAM]["status"] == "eligible"
+    entry = onboarded.post("/api/outreach/suppression", json={"kind": "domain", "value": own_host})
+    found = by_value(eligibility(onboarded, other["prospect_id"]))
+    assert found[SAM]["status"] == "ineligible" and found[ROBIN]["status"] == "eligible"
+    onboarded.delete(f"/api/outreach/suppression/{entry.json()['id']}")
+    assert by_value(eligibility(onboarded, other["prospect_id"]))[SAM]["status"] == "eligible"
+
+
+def test_waiting_period_for_somebody_who_only_uses_the_address(
+    onboarded: TestClient, session: Session
+) -> None:
+    """The address was an office at first. Then two groups named Kim, who leads neither."""
+    address = f"kexample@{HOST}"
+    import_professors(onboarded, other_professor(channels=[email(address, ROBOTICS)]))
+    prospects_ = []
+    for item in (professor(), sara(group={"name": "Networks Group", "url": SARA_PAGE})):
+        item["contacts"].append(kim(email(address, GROUP)))
+        (report,) = import_professors(onboarded, item)
+        assert report["warnings"] == []
+        prospects_.append(session.get(Prospect, report["prospect_id"]))
+    first, second = prospects_
+    assert by_value(eligibility(onboarded, second.id))[address]["status"] == "eligible"
+    send(onboarded, first, address)
+    found = by_value(eligibility(onboarded, second.id))
+    assert found[address]["status"] == "ineligible"
+    assert found[address]["reasons"][0].startswith("You wrote to Data Systems Group")
+    assert found[SARA]["status"] == "eligible"

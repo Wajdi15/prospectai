@@ -59,7 +59,9 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
     result = checker.check(prospect)
     eligibility.store(prospect, result, checker.now)
     session.commit()
-    ranks = {p.id: person_rank(prospect.kind, p.role_title) for p in result.people}
+    ranks = {
+        p.id: person_rank(prospect.kind, p.role_title, p.organization.name) for p in result.people
+    }
     channels = []
     for item in result.channels:
         draft = open_draft(session, prospect.id, item.channel.id)
