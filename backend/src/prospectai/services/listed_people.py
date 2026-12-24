@@ -14,17 +14,24 @@ from dataclasses import dataclass, field
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, contains_eager
 
-from prospectai.db.enums import SuppressionKind
-from prospectai.db.models import Contact, ContactChannel, Organization, SuppressionEntry
+from prospectai.db.enums import DIRECT_KINDS, SuppressionKind
+from prospectai.db.models import (
+    Contact,
+    ContactChannel,
+    Organization,
+    Prospect,
+    SuppressionEntry,
+)
 from prospectai.services.contact_store import users_by_channel
-from prospectai.services.direct import group_leaders, own_domain
+from prospectai.services.direct import group_leaders, own_domain, with_university
+from prospectai.services.direct_text import ListedNames
 from prospectai.services.identity import (
     Names,
     can_be_address_of,
     compare_names,
     name_in_address,
 )
-from prospectai.services.normalize import domain_of
+from prospectai.services.normalize import domain_of, normalize_name
 from prospectai.services.sources.websites import same_site
 from prospectai.services.suppression import SuppressionIndex
 
@@ -176,3 +183,29 @@ class ListedPeople:
             if found_at == place or is_here:
                 found.append((value, entry))
         return found
+
+
+def listed_names(session: Session, prospect: Prospect) -> ListedNames:
+    """The do-not-contact list, for texts about the organization of this prospect.
+
+    It includes everybody there who can be a listed person, and whoever leads a listed group.
+    Everybody else at the organization, its parent and the parent's other groups keeps their name.
+    A startup or professor is not told about anybody else on the list either.
+    """
+    organization = prospect.organization
+    everywhere = ListedPeople(session, SuppressionIndex.load(session))
+    here = everywhere.at(organization)
+    listed = [person.full_name for person in here.people]
+    if prospect.kind in DIRECT_KINDS:
+        listed += [person.full_name for person in everywhere.everybody()]
+    organizations = with_university(organization)
+    names = [row.name for row in organizations]
+    # News often leave out "GmbH", and then the company can look like the founder's last name.
+    kept = [*names, *(normalize_name(name, strip_legal_suffix=True) for name in names)]
+    related = Organization.id.in_([row.id for row in organizations])
+    if organization is not None and organization.parent_id is not None:
+        related |= Organization.parent_id == organization.parent_id
+    own = []
+    for person in session.scalars(sa.select(Contact).join(Contact.organization).where(related)):
+        (own if person.id in here.entries else kept).append(person.full_name)
+    return ListedNames(listed, own, kept)

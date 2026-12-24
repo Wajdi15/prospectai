@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import uuid
 from typing import Any
 from urllib.parse import unquote
@@ -40,10 +41,8 @@ from prospectai.db.enums import (
     ResumeLanguage,
 )
 from prospectai.db.models import (
-    Contact,
     Evidence,
     Opportunity,
-    Organization,
     Prospect,
     ResearchRun,
 )
@@ -65,7 +64,6 @@ from prospectai.services.direct import (
     organization_label,
     own_evidence,
     waiting_email_runs,
-    with_university,
 )
 from prospectai.services.direct_text import (
     NAME_REMOVED,
@@ -84,10 +82,9 @@ from prospectai.services.drafts import (
     target,
 )
 from prospectai.services.http_client import SafeHttpClient
-from prospectai.services.listed_people import ListedPeople
+from prospectai.services.listed_people import listed_names
 from prospectai.services.normalize import (
     InvalidUrlError,
-    normalize_name,
     normalize_url,
     validate_public_url,
 )
@@ -107,7 +104,6 @@ from prospectai.services.resume.organization_copy import (
 )
 from prospectai.services.resume.postings import PostingError
 from prospectai.services.robots import RobotsCache
-from prospectai.services.suppression import SuppressionIndex
 
 DRAFT_RULES = [
     "Write only the message body: a greeting, the message and a closing phrase such as "
@@ -169,15 +165,24 @@ def _cut(text: str | None, limit: int) -> str | None:
 
 
 class _Texts:
-    """Texts for an advertised job, client work or research post: written addresses in
-    quotations are taken out, and the names of people there who are on the do-not-contact list.
-    Everything else stays as it is stored."""
+    """Texts for an advertised job, client work or research post. Contact details in the posting
+    and written addresses in quotations are taken out, and the names of people there who are on
+    the do-not-contact list. Everything else stays as it is stored."""
 
     def __init__(self, session: Session, prospect: Prospect) -> None:
-        self._names = _listed_names(session, prospect)
+        self._names = listed_names(session, prospect)
+        self._known = known_addresses(session, prospect)
 
     def quoted(self, text: str | None) -> str | None:
         return self.stored(without_addresses(text))
+
+    def posting(self, text: str | None) -> str | None:
+        """What the posting or the organization says about itself."""
+        if not text:
+            return text
+        cleaned = without_contact_details(text, self._known)
+        # It comes back in a normalized form, which a text without any does not need.
+        return self.stored(text if cleaned == unicodedata.normalize("NFKC", text) else cleaned)
 
     def stored(self, text: str | None) -> str | None:
         return self._names.removed_from(text) if text else text
@@ -188,32 +193,6 @@ class _Texts:
 
     def url(self, url: str | None) -> str | None:
         return url
-
-
-def _listed_names(session: Session, prospect: Prospect) -> ListedNames:
-    """The do-not-contact list, for texts about the organization of this prospect.
-
-    It includes everybody there who can be a listed person, and whoever leads a listed group.
-    Everybody else at the organization, its parent and the parent's other groups keeps their name.
-    A startup or professor is not told about anybody else on the list either.
-    """
-    organization = prospect.organization
-    everywhere = ListedPeople(session, SuppressionIndex.load(session))
-    here = everywhere.at(organization)
-    listed = [person.full_name for person in here.people]
-    if prospect.kind in DIRECT_KINDS:
-        listed += [person.full_name for person in everywhere.everybody()]
-    organizations = with_university(organization)
-    names = [row.name for row in organizations]
-    # News often leave out "GmbH", and then the company can look like the founder's last name.
-    kept = [*names, *(normalize_name(name, strip_legal_suffix=True) for name in names)]
-    related = Organization.id.in_([row.id for row in organizations])
-    if organization is not None and organization.parent_id is not None:
-        related |= Organization.parent_id == organization.parent_id
-    own = []
-    for person in session.scalars(sa.select(Contact).join(Contact.organization).where(related)):
-        (own if person.id in here.entries else kept).append(person.full_name)
-    return ListedNames(listed, own, kept)
 
 
 def _decoded(url: str) -> str:
@@ -230,17 +209,13 @@ def _named_in_link(names: ListedNames, url: str) -> str | None:
 class _DirectTexts(_Texts):
     """Texts for a startup or professor: no contact details at all, and no listed people."""
 
-    def __init__(self, session: Session, prospect: Prospect) -> None:
-        super().__init__(session, prospect)
-        self._known = known_addresses(session, prospect)
-
     def quoted(self, text: str | None) -> str | None:
         # The names last: the part before the "@" is often one, and the host would stay.
         if not text:
             return text
         return self._names.removed_from(without_contact_details(text, self._known))
 
-    stored = quoted
+    stored = posting = quoted
 
     def cut(self, text: str | None, limit: int) -> str | None:
         text = _cut(text, limit)
@@ -379,18 +354,18 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
         recipient=_recipient(found, texts, direct.get("language")),
         opportunity=DraftTaskOpportunity(
             kind=prospect.kind,
-            title=texts.stored(opportunity.title if opportunity else name) or "",
+            title=texts.posting(opportunity.title if opportunity else name) or "",
             organization=texts.stored(name),
             organization_description=texts.cut(
-                texts.stored(organization.description if organization else None), 1000
+                texts.posting(organization.description if organization else None), 1000
             ),
             country=(opportunity.country if opportunity else None)
             or (organization.country if organization else None),
             description=texts.cut(
-                texts.stored(opportunity.description if opportunity else None), TEXT_LIMIT
+                texts.posting(opportunity.description if opportunity else None), TEXT_LIMIT
             ),
             requirements=texts.cut(
-                texts.stored(opportunity.requirements_text if opportunity else None), 1000
+                texts.posting(opportunity.requirements_text if opportunity else None), 1000
             ),
             url=texts.url(opportunity.url if opportunity else None),
         ),
@@ -584,7 +559,7 @@ def ensure_startable(session: Session, preferences: OutreachPreferences, run: Re
     task = draft_task(run)
     found = target(session, preferences, task.prospect_id, task.channel_id)
     ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
-    name = _listed_in(_listed_names(session, found.prospect), task)
+    name = _listed_in(listed_names(session, found.prospect), task)
     if name is not None:
         raise DraftTaskError(
             f"This task names {name}, who is on your do-not-contact list. "

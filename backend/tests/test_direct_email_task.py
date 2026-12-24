@@ -76,7 +76,7 @@ from tests.test_direct_limits import (
 )
 from tests.test_direct_resumes import GROUP_PAGE, SITE, STARTUP_PAGE, meanwhile
 from tests.test_direct_text import set_profile, set_signal, was_read
-from tests.test_outreach import by_value, eligibility, import_items
+from tests.test_outreach import ALLOWED, by_value, eligibility, import_items
 
 NO_JOB, STARTUP_RULE, PROFESSOR_RULE, NO_ATTACHMENT = DIRECT_RULES
 # The third rule for everybody, as it is when the signal has a link of its own.
@@ -1083,7 +1083,8 @@ def test_language_of_the_draft(
 
 def test_job_task_is_unchanged(onboarded: TestClient, app_paths: AppPaths) -> None:
     """Written out, a task for an advertised job is the same as before, field by field."""
-    prospect = import_items(onboarded, [make_item(summary=f"Ask {JOBS} or +44 20 7946 0123.")])[0]
+    summary = "Build APIs in 2 teams… 40 h, 60 000 €"
+    prospect = import_items(onboarded, [make_item(summary=summary)])[0]
     channel = by_value(eligibility(onboarded, prospect))[CTO]["channel_id"]
     created = onboarded.post(
         "/api/drafts/claude",
@@ -1102,8 +1103,7 @@ def test_job_task_is_unchanged(onboarded: TestClient, app_paths: AppPaths) -> No
         "name": "Sam Sample",
         "role": "Engineering Manager",
     }
-    # Only quotations are cleaned, and only of written addresses.
-    assert task["opportunity"]["description"] == f"Ask {JOBS} or +44 20 7946 0123."
+    assert task["opportunity"]["description"] == summary
     assert [item["excerpt"] for item in task["evidence"]] == [
         "We are hiring a Senior Backend Engineer to build our payments API.",
         "Write to (address removed) about the role.",
@@ -1114,6 +1114,69 @@ def test_job_task_is_unchanged(onboarded: TestClient, app_paths: AppPaths) -> No
     answer = result(run["task_id"], language="es")
     draft_id = paste(onboarded, run, answer).json()["run"]["draft_id"]
     assert onboarded.get(f"/api/drafts/{draft_id}").json()["language"] == "es"
+
+
+def at_acme(client: TestClient, session: Session, kind: ProspectKind) -> Prospect:
+    """A prospect of another kind at the company of the startup. Every email is allowed."""
+    for country in ("DE", "PT"):
+        assert client.put(f"/api/outreach/rules/{country}", json=ALLOWED).status_code == 200
+    return add_prospect(session, make_startup(session).organization, kind, "Engineer", SITE)
+
+
+@pytest.mark.parametrize("kind", [ProspectKind.JOB, ProspectKind.CLIENT, ProspectKind.RESEARCH])
+def test_posting_texts_have_no_addresses(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, kind: ProspectKind
+) -> None:
+    prospect = at_acme(onboarded, session, kind)
+    phone = "+44 (0)20 / 7946 0123"
+    row = prospect.opportunity
+    row.title = f"Engineer, write to {CTO}"
+    row.description = f"Ask {JOBS}, sam.sample (at) acme.example.com or jobs at acme.example.com."
+    row.requirements_text = f"Python 3.12… Call {phone}, 020 7946 0123 or mail {INFO}"
+    prospect.organization.description = f"Builds an ordering API. Office: {INFO}, {phone}"
+    session.commit()
+    run = start_run(onboarded, prospect, JOBS)
+    opportunity = task_of(app_paths, run)["opportunity"]
+    assert opportunity["title"] == "Engineer, write to (address removed)"
+    assert opportunity["description"] == (
+        "Ask (address removed), (address removed) or (address removed)."
+    )
+    assert opportunity["requirements"] == (
+        "Python 3.12... Call (number removed), (number removed) or mail (address removed)"
+    )
+    assert opportunity["organization_description"] == (
+        "Builds an ordering API. Office: (address removed), (number removed)"
+    )
+    for private in (CTO, JOBS, INFO, "sam.sample", "jobs at", "7946"):
+        assert private not in shown(app_paths, run), private
+
+
+@pytest.mark.parametrize("kind", [ProspectKind.JOB, ProspectKind.CLIENT, ProspectKind.RESEARCH])
+def test_posting_texts_without_addresses_stay_as_they_are(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, kind: ProspectKind
+) -> None:
+    """Character by character: no name is removed and no sign is replaced by a similar one."""
+    prospect = at_acme(onboarded, session, kind)
+    text = "Robin Sample\u2019s team… ½ day, 60\u00a0000\u00a0€, C++ 20, 01.10.2026 (at home, too)™"
+    prospect.opportunity.title = text
+    prospect.opportunity.description = text
+    prospect.opportunity.requirements_text = text
+    prospect.organization.description = text
+    session.commit()
+    opportunity = task_of(app_paths, start_run(onboarded, prospect, JOBS))["opportunity"]
+    names = ("title", "description", "requirements", "organization_description")
+    assert [opportunity[name] for name in names] == [text] * 4
+
+
+def test_an_address_at_the_cut_of_a_posting(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = at_acme(onboarded, session, ProspectKind.JOB)
+    prospect.opportunity.description = "x" * 2985 + f" {CTO}"
+    session.commit()
+    task = task_of(app_paths, start_run(onboarded, prospect, JOBS))
+    description = task["opportunity"]["description"]
+    assert len(description) == 3000 and "sam" not in description
 
 
 # --- starting a run again -------------------------------------------------------------------
