@@ -71,8 +71,13 @@ def stored_default(session: Session, profile: UserProfile, kind: ProspectKind) -
     return None
 
 
-def default_campaign(session: Session, profile: UserProfile, kind: ProspectKind) -> Campaign:
-    """Where a run goes when the user chose no campaign: the stored one, or else a new one."""
+def default_campaign(
+    session: Session, profile: UserProfile, kind: ProspectKind, *, demo: bool = False
+) -> Campaign:
+    """Where a run goes when the user chose no campaign: the stored one, or else a new one.
+
+    One that is made for the demo is removed with it, unless the user has worked with it.
+    """
     campaign = stored_default(session, profile, kind)
     if campaign is not None:
         return campaign
@@ -84,6 +89,7 @@ def default_campaign(session: Session, profile: UserProfile, kind: ProspectKind)
         kind=CampaignKind(kind.value),
         daily_target=int(targets[kind.value]),
         target_countries=list(profile.target_countries or []),
+        is_demo=demo,
     )
     session.add(campaign)
     session.flush()
@@ -98,10 +104,15 @@ def get_campaign(session: Session, campaign_id: int) -> Campaign:
 
 
 def campaign_for_run(
-    session: Session, profile: UserProfile, campaign_id: int | None, kind: ProspectKind
+    session: Session,
+    profile: UserProfile,
+    campaign_id: int | None,
+    kind: ProspectKind,
+    *,
+    demo: bool = False,
 ) -> Campaign:
     if campaign_id is None:
-        return default_campaign(session, profile, kind)
+        return default_campaign(session, profile, kind, demo=demo)
     campaign = get_campaign(session, campaign_id)
     if campaign.profile_id != profile.id:  # pragma: no cover - one profile per database
         raise CampaignNotFoundError("Campaign not found.")
@@ -171,6 +182,7 @@ def update_campaign(session: Session, campaign: Campaign, changes: dict[str, Any
         if field in ("target_countries", "keywords"):
             value = list(value or [])
         setattr(campaign, field, value)
+    campaign.is_demo = False  # changed by the user, so it stays when the demo is removed
     if SCORED_FIELDS & changes.keys():
         scoring.rescore(session, campaign_id=campaign.id)
     session.commit()

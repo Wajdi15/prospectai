@@ -163,12 +163,16 @@ def run_defaults(
     )
 
 
-def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) -> list[str]:
+def _check_wishes(
+    spec: AgentSpec, request: RunRequest, profile: UserProfile, *, demo: bool
+) -> list[str]:
     """Refuse a run that lacks what its agent needs, or has what its agent would ignore.
 
     Returns the research fields for the task, which are not always written as the user did.
+    A demo task never goes to Claude, so nobody misses the target role there.
     """
-    if request.agent == ResearchAgent.STARTUP_HUNTER and not profile.target_roles:
+    needs_role = request.agent == ResearchAgent.STARTUP_HUNTER and not demo
+    if needs_role and not profile.target_roles:
         raise TaskError("Add at least one target role in Profile first.")
     positions = AGENT_POSITIONS.get(request.agent, ())
     if positions and request.position is None:
@@ -257,7 +261,7 @@ def build_task(
     spec = research_agent(request.agent)
     if request.agent == ResearchAgent.COMPANY_RESEARCHER and not request.organizations:
         raise TaskError("Company Researcher needs at least one organization name or website.")
-    fields = _check_wishes(spec, request, profile)
+    fields = _check_wishes(spec, request, profile, demo=demo)
     limit = max_count(request.agent)
     if request.count is not None and request.count > limit:
         raise TaskError(f"This agent finds at most {limit} results per run.")
@@ -336,7 +340,7 @@ def create_run(
     research_agent(request.agent)  # before a default campaign is made for it
     try:
         campaign = campaign_for_run(
-            session, profile, request.campaign_id, AGENT_KIND[request.agent]
+            session, profile, request.campaign_id, AGENT_KIND[request.agent], demo=demo
         )
     except CampaignError as exc:
         raise TaskError(str(exc)) from exc

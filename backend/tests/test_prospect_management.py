@@ -22,14 +22,15 @@ def ids(client: TestClient, **params: Any) -> list[int]:
 
 def test_rows_carry_campaign_score_and_source(demo: TestClient) -> None:
     rows = demo.get("/api/prospects").json()["items"]
-    assert {r["campaign_name"] for r in rows} == {"Jobs", "Clients", "Research"}
+    names = {"Jobs", "Clients", "Research", "Startups", "Professors"}
+    assert {r["campaign_name"] for r in rows} == names
     assert all(r["score_total"] is not None for r in rows)  # demo data is scored on import
     assert all(r["source_name"] for r in rows)
 
 
 def test_filters(demo: TestClient) -> None:
     everything = ids(demo)
-    assert len(everything) == 7
+    assert len(everything) == 9
     assert len(ids(demo, kind="client")) == 2
     german = demo.get("/api/prospects", params={"country": "de"}).json()["items"]
     assert german and all(r["country"] == "DE" for r in german)
@@ -85,7 +86,7 @@ def test_status_changes_are_recorded_in_the_timeline(demo: TestClient) -> None:
     assert demo.patch("/api/prospects/99999", json={"status": "new"}).status_code == 404
 
     assert ids(demo, status=["shortlisted"]) == [prospect]
-    assert len(ids(demo, status=["new", "shortlisted"])) == 7
+    assert len(ids(demo, status=["new", "shortlisted"])) == 9
 
 
 def test_bulk_status(demo: TestClient) -> None:
