@@ -25,6 +25,7 @@ const baseRun: ResearchRun = {
   task_file: `tasks/${"a".repeat(32)}.json`,
   result_file: null,
   position: null,
+  fields: [],
   requested_count: 15,
   imported_count: 0,
   duplicate_count: 0,

@@ -224,6 +224,20 @@ def test_a_high_target_in_the_profile_is_lowered_too(
     assert response.json()["detail"] == "This agent finds at most 100 results per run."
 
 
+def test_agents_speak_to_the_user_and_about_them_to_claude(
+    onboarded: TestClient, app_paths: AppPaths
+) -> None:
+    shown = {id_: agent["description"] for id_, agent in agent_list(onboarded).items()}
+    assert not [text for text in shown.values() if "the user" in text.lower()]
+    assert "companies you can write to although no job" in shown["startup_hunter"]
+    assert "groups you can write to although no position" in shown["professor_hunter"]
+    assert "may need your services" in shown["client_hunter"]
+    assert "and your approved profile" in shown["email_writer"]
+    # In the files for Claude "you" would be Claude.
+    for spec in AGENTS.values():
+        assert not re.search(r"\byou\b|\byour\b", spec.description), spec.id
+
+
 def agent_list(client: TestClient) -> dict[str, dict[str, Any]]:
     return {agent["id"]: agent for agent in client.get("/api/research/agents").json()}
 
@@ -400,6 +414,7 @@ def test_the_wishes_can_be_read_back_from_a_professor_run(
     for position in research_tasks.AGENT_POSITIONS[ResearchAgent.PROFESSOR_HUNTER]:
         created = professor_run(onboarded, position=position.value, fields=["fintech", "Robotics"])
         assert created["position"] == research_tasks.POSITION_LABELS[position]
+        assert created["fields"] == ["Fintech", "Robotics"]
         run = session.get(ResearchRun, created["id"])
         assert run is not None
         search = run_task(run).search

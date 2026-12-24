@@ -10,7 +10,7 @@ import {
   MODE_LABELS,
   RunStatusBadge,
 } from "@/components/research";
-import { TagInput } from "@/components/TagInput";
+import { TagInput, cleanTag } from "@/components/TagInput";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Input, Label, Select } from "@/components/ui/form";
@@ -39,10 +39,10 @@ function folderMessage(outcomes: FolderImport[]): string {
 const MAX_OWN_FIELDS = 5;
 const MAX_OWN_FIELD_LENGTH = 60;
 
-/** The offered field that the user means, however they typed it. */
-function offeredField(offered: string[], typed: string): string | undefined {
-  const key = typed.replace(/\s+/g, " ").toLowerCase();
-  return offered.find((field) => field.toLowerCase() === key);
+/** The one of these fields that the user means, however they typed it. */
+function sameField(known: string[], typed: string): string | undefined {
+  const key = cleanTag(typed).toLowerCase();
+  return known.find((field) => field.toLowerCase() === key);
 }
 
 /** What a full round costs, next to the limit the user has set for a day. */
@@ -69,6 +69,8 @@ export function ResearchPage({ profile }: { profile: Profile }) {
   // Offered and own ones in one list, in the order of choosing: the email template names the
   // first one in its subject.
   const [fields, setFields] = useState<string[]>([]);
+  // Typed, but "Add" was not pressed.
+  const [typedField, setTypedField] = useState("");
   const [count, setCount] = useState("");
   const [keywords, setKeywords] = useState<string[]>([]);
   const [organizations, setOrganizations] = useState<string[]>([]);
@@ -134,14 +136,25 @@ export function ResearchPage({ profile }: { profile: Profile }) {
     setFields(on ? [...fields, field] : fields.filter((f) => f !== field));
 
   // The input knows the own fields only. An offered one typed there ticks its box instead.
-  const changeOwnFields = (next: string[]) => {
-    const typed = next.map((value) => offeredField(offered, value) ?? value);
+  const withOwnFields = (next: string[]) => {
+    const typed = next.map((value) => sameField(offered, value) ?? sameField(fields, value) ?? value);
     const kept = fields.filter((field) => offered.includes(field) || typed.includes(field));
-    setFields([...new Set([...kept, ...typed])]);
+    return [...new Set([...kept, ...typed])];
   };
+  const pending = cleanTag(typedField);
+  const allFields = pending ? withOwnFields([...ownFields, pending]) : fields;
 
   const create = () =>
     act(async () => {
+      if (needsFields && pending) {
+        if (allFields.filter((field) => !offered.includes(field)).length > MAX_OWN_FIELDS)
+          throw new Error(
+            `“${pending}” was not added: at most ${MAX_OWN_FIELDS} fields of your own. ` +
+              "Remove one, or clear the text.",
+          );
+        setFields(allFields);
+        setTypedField("");
+      }
       const run = await api.createRun({
         agent,
         mode,
@@ -150,7 +163,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
         organizations: needsOrganizations ? organizations : [],
         campaign_id: campaign?.id,
         position: position || undefined,
-        ...(needsFields && { fields }),
+        ...(needsFields && { fields: allFields }),
       });
       navigate(`/research/${run.id}`);
     });
@@ -201,6 +214,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
                   // The backend refuses what the agent does not offer.
                   setPosition("");
                   setFields([]);
+                  setTypedField("");
                 }}
               >
                 {agents.map((a) => (
@@ -277,7 +291,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
           {selected && needsFields && (
             <fieldset
               className="min-w-0 space-y-3"
-              aria-describedby={fields.length === 0 ? "fields-hint" : undefined}
+              aria-describedby={allFields.length === 0 ? "fields-hint" : undefined}
             >
               <legend className="mb-2 text-sm font-medium">Research fields</legend>
               <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -295,18 +309,20 @@ export function ResearchPage({ profile }: { profile: Profile }) {
               <TagInput
                 label="Fields of your own (optional)"
                 values={ownFields}
-                onChange={changeOwnFields}
+                onChange={(next) => setFields(withOwnFields(next))}
                 maxLength={MAX_OWN_FIELD_LENGTH}
                 max={MAX_OWN_FIELDS}
-                unlimited={(value) => offeredField(offered, value) !== undefined}
+                unlimited={(value) => sameField(offered, value) !== undefined}
+                text={typedField}
+                onTextChange={setTypedField}
               />
-              {fields.length === 0 ? (
+              {allFields.length === 0 ? (
                 <p id="fields-hint" className="text-xs text-muted-foreground">
                   Choose at least one.
                 </p>
               ) : (
                 <p className="break-words text-sm text-muted-foreground">
-                  The email template names the first one you chose in its subject: {fields[0]}.
+                  The email template names the first one you chose in its subject: {allFields[0]}.
                 </p>
               )}
             </fieldset>
@@ -354,7 +370,7 @@ export function ResearchPage({ profile }: { profile: Profile }) {
               !countIsValid ||
               needsRole ||
               (needsPosition && !position) ||
-              (needsFields && fields.length === 0) ||
+              (needsFields && allFields.length === 0) ||
               (needsOrganizations && organizations.length === 0)
             }
           >

@@ -378,6 +378,16 @@ def run_task(run: ResearchRun) -> ResearchTask:
         raise TaskError("This run's task is not readable.") from exc
 
 
+def run_fields(run: ResearchRun) -> list[str]:
+    """The research fields that were chosen for the run, in the order of choosing."""
+    if run.agent not in AGENT_FIELDS:
+        return []
+    try:
+        return run_task(run).search.fields
+    except TaskError:
+        return []
+
+
 def run_position(run: ResearchRun) -> str | None:
     """What the user looked for, in words. None for the agents that do not ask for it."""
     if run.agent not in AGENT_POSITIONS:

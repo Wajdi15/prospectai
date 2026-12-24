@@ -49,6 +49,7 @@ from prospectai.services.research_tasks import (
     create_run,
     max_count,
     run_defaults,
+    run_fields,
     run_position,
 )
 from prospectai.services.run_prompts import RunPromptError, prompt_for_run
@@ -93,6 +94,7 @@ def _run_out(
         task_file=run.task_file,
         result_file=run.result_file,
         position=run_position(run),
+        fields=run_fields(run),
         requested_count=run.requested_count,
         imported_count=run.imported_count,
         duplicate_count=run.duplicate_count,
@@ -128,7 +130,7 @@ def list_agents(session: SessionDep) -> list[AgentOut]:
             AgentOut(
                 id=spec.id,
                 title=spec.title,
-                description=spec.description,
+                description=spec.description_for_user,
                 kind=AGENT_KIND.get(agent) if spec.returns_prospects else None,
                 runs_research=spec.returns_prospects,
                 positions=[

@@ -1479,6 +1479,7 @@ const run: ResearchRun = {
   task_file: null,
   result_file: null,
   position: "Junior full-time job",
+  fields: [],
   requested_count: 5,
   imported_count: 0,
   duplicate_count: 0,
@@ -1809,6 +1810,76 @@ describe("Search for startups", () => {
       expect(box("Quantum computing")).toBeChecked();
     });
 
+    it("announces that there is no place for another field", async () => {
+      const { user } = await openProfessors();
+      const announced = () => screen.getAllByRole("status").map((region) => region.textContent);
+      expect(announced()).not.toContain("At most 5.");
+      // The region is there before its text: only then is the change read out.
+      const regions = screen.getAllByRole("status");
+      for (const n of [1, 2, 3, 4, 5]) await user.type(own(), `Topic ${n}{Enter}`);
+      expect(announced()).toContain("At most 5.");
+      expect(regions).toContain(screen.getByText("At most 5."));
+    });
+
+    it("counts a field once, however it is written", async () => {
+      const { create, user } = await openProfessors();
+      create.mockRejectedValue(new Error("stays on the form"));
+      await user.type(own(), "Compiler   design{Enter}");
+      await user.type(own(), "compiler design{Enter}");
+      await user.type(own(), "  COMPILER  Design {Enter}");
+      expect(ownList()).toEqual(["Compiler design"]);
+      expect(own()).toHaveValue("");
+      await user.click(createButton());
+      expect(create.mock.calls[0][0].fields).toEqual(["Compiler design"]);
+    });
+
+    it("adds a typed field when the run is created", async () => {
+      const { create, user } = await openProfessors();
+      create.mockRejectedValue(new Error("stays on the form"));
+      await user.type(own(), "Compiler  design");
+      expect(createButton()).toBeEnabled();
+      expect(screen.queryByText("Choose at least one.")).not.toBeInTheDocument();
+      await user.click(createButton());
+      expect(create.mock.calls[0][0].fields).toEqual(["Compiler design"]);
+      // Now it stands in the list, so that a second try looks the same.
+      expect(await screen.findByText("stays on the form")).toBeInTheDocument();
+      expect(ownList()).toEqual(["Compiler design"]);
+      expect(own()).toHaveValue("");
+
+      await user.type(own(), "fintech");
+      await user.click(createButton());
+      expect(create.mock.calls[1][0].fields).toEqual(["Compiler design", "Fintech"]);
+      expect(box("Fintech")).toBeChecked();
+    });
+
+    it("says that a sixth field cannot be added instead of dropping it", async () => {
+      const { create, user } = await openProfessors();
+      for (const n of [1, 2, 3, 4, 5]) await user.type(own(), `Topic ${n}{Enter}`);
+      await user.type(own(), "Topic 6");
+      await user.click(createButton());
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "“Topic 6” was not added: at most 5 fields of your own. Remove one, or clear the text.",
+      );
+      expect(create).not.toHaveBeenCalled();
+      expect(own()).toHaveValue("Topic 6");
+      // One of the five again, or an offered one, needs no place.
+      await user.clear(own());
+      await user.type(own(), "topic 5");
+      await user.click(createButton());
+      expect(create.mock.calls[0][0].fields).toHaveLength(5);
+    });
+
+    it("does not add what was typed for another agent", async () => {
+      const { create, user } = await openProfessors();
+      await user.type(own(), "Robotics");
+      await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+      await user.selectOptions(screen.getByLabelText("Agent"), "Professor Hunter");
+      expect(own()).toHaveValue("");
+      await user.selectOptions(screen.getByLabelText("Agent"), "Job Hunter");
+      await user.click(createButton());
+      expect(create.mock.calls[0][0]).not.toHaveProperty("fields");
+    });
+
     it("forgets position and fields when the agent changes and sends none to another", async () => {
       const { create, user } = await openProfessors();
       create.mockRejectedValue(new Error("stays on the form"));
@@ -1864,6 +1935,18 @@ describe("Search for startups", () => {
     expect(screen.getByRole("link", { name: "Acme Example raises a seed round" })).toHaveAttribute("href", "/prospects/3");
     expect(screen.getByText(`Note: ${warning}`)).toBeInTheDocument();
     expect(screen.getByText("The growth sign has no date.")).toBeInTheDocument();
+  });
+
+  it("shows the research fields beside the position", async () => {
+    vi.spyOn(api, "runPrompt").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "claudeCli").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "run").mockResolvedValue({
+      ...run, agent: "professor_hunter", position: "Doctorate", fields: ["Robotics", "Health tech"],
+    });
+    renderAt("/research/7", "/research/:id", <ResearchRunPage />);
+    expect(
+      await screen.findByText(/position: Doctorate · fields: Robotics, Health tech · created/),
+    ).toBeInTheDocument();
   });
 
   it("shows no position for a run that has none", async () => {

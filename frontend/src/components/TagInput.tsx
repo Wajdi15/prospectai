@@ -13,6 +13,14 @@ interface TagInputProps {
   max?: number;
   /** What the caller takes even when the greatest number is reached. */
   unlimited?: (value: string) => boolean;
+  /** For a caller that also uses what is typed but not added yet. */
+  text?: string;
+  onTextChange?: (text: string) => void;
+}
+
+/** Two values that differ only in spaces are the same one. */
+export function cleanTag(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
 }
 
 /** Free-text list editor: type, press Enter or "Add", remove with the x button. */
@@ -24,13 +32,17 @@ export function TagInput({
   maxLength = 120,
   max,
   unlimited,
+  text,
+  onTextChange,
 }: TagInputProps) {
-  const [draft, setDraft] = useState("");
+  const [ownText, setOwnText] = useState("");
+  const draft = text ?? ownText;
+  const setDraft = onTextChange ?? setOwnText;
   const id = useId();
   const full = max !== undefined && values.length >= max;
 
   const add = () => {
-    const value = draft.trim();
+    const value = cleanTag(draft);
     if (!value) return;
     if (!values.some((v) => v.toLowerCase() === value.toLowerCase())) {
       // Refused text stays in the input. The input stays open for what is unlimited.
@@ -62,9 +74,10 @@ export function TagInput({
           Add
         </Button>
       </div>
-      {full && (
-        <p id={`${id}-max`} className="text-xs text-muted-foreground">
-          At most {max}.
+      {max !== undefined && (
+        // Always there: a screen reader announces only a change inside of it.
+        <p id={`${id}-max`} role="status" className={full ? "text-xs text-muted-foreground" : "sr-only"}>
+          {full && `At most ${max}.`}
         </p>
       )}
       {values.length > 0 && (

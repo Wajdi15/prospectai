@@ -90,6 +90,7 @@ class RunOut(BaseModel):
     result_file: str | None
     # What the user looked for, in words. Only for the agents that ask for it.
     position: str | None
+    fields: list[str]
     requested_count: int
     imported_count: int
     duplicate_count: int

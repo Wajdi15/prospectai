@@ -221,9 +221,9 @@ def test_demo_has_a_startup_and_a_professor(onboarded: TestClient) -> None:
     reports = [
         onboarded.get(f"/api/research/runs/{outcome['run_id']}").json() for outcome in outcomes[3:]
     ]
-    assert [(r["agent"], r["position"]) for r in reports] == [
-        ("startup_hunter", "Junior full-time job"),
-        ("professor_hunter", "Doctorate"),
+    assert [(r["agent"], r["position"], bool(r["fields"])) for r in reports] == [
+        ("startup_hunter", "Junior full-time job", False),
+        ("professor_hunter", "Doctorate", True),
     ]
     # The rule at work in each set, with the reason the user reads.
     reasons = [

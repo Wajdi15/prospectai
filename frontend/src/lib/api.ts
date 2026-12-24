@@ -215,6 +215,8 @@ export interface ResearchRun {
   result_file: string | null;
   /** What the user looked for, in words. Null for agents that do not ask for it. */
   position: string | null;
+  /** The chosen research fields. Empty for agents that do not use them. */
+  fields: string[];
   requested_count: number;
   imported_count: number;
   duplicate_count: number;

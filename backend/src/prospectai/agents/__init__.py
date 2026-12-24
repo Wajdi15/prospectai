@@ -22,6 +22,11 @@ class AgentSpec:
     tools: tuple[str, ...]
     returns_prospects: bool
 
+    @property
+    def description_for_user(self) -> str:
+        """`description` also stands in the files that Claude reads. The pages speak to the user."""
+        return self.description.replace("the user's", "your").replace("the user", "you")
+
 
 AGENTS: dict[str, AgentSpec] = {
     spec.id: spec
