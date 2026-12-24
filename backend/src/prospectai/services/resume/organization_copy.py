@@ -6,7 +6,8 @@ one: the start page and up to three more about its work.
 * A startup's pages may be anywhere on its own site. When its website is one page among those
   of others, as at an incubator, only that page counts.
 * A group shares its host with other groups, so only pages below the group page count, plus
-  the professor's official profile. A colleague's page must never end up in the copy.
+  the professor's official profile. A colleague's page must never end up in the copy. When the
+  group page is a list of people, only the profile counts.
 * When the pages say too little, the text stored with the prospect is used instead.
 
 Page text is untrusted data: it is stored as plain text and never written to the log.
@@ -176,6 +177,38 @@ class _GroupArea:
 
 _Scope = _Site | _GroupArea
 
+# "/people", "/our-team", "/mitarbeiterinnen-und-mitarbeiter", "/membres-de-l-equipe"
+_STAFF = re.compile(
+    r"people|persons?|personen|personnes?|staff|teams?|(?:our|the|das|unser|notre)?team|"
+    r"(?:team|staff|group)?members?|mitglieder|mitarbeiter(?:in|innen)?|mitarbeitende[nr]?|"
+    r"beschaftigten?|beschaeftigten?|personal|personnels?|personenverzeichnis|equipes?|membres?|"
+    r"collaborateurs?|employees|faculty|colleagues|kolleg(?:en|innen|ium)|directory|annuaire|"
+    r"researchers|scientists|forschende|wissenschaftler(?:in|innen)?|chercheurs?|chercheuses"
+)
+_BESIDE_STAFF = re.compile(
+    r"our|the|us|meet|all|current|and|of|group|lab|research|academic|scientific|list|overview|"
+    r"das|die|der|unser|unsere|alle|und|in|innen|gruppe|liste|ubersicht|uebersicht|"
+    r"wissenschaftliche[rs]?|nos|notre|les|la|l|le|des|de|du|et"
+)
+
+
+def _lists_people(address: PageAddress) -> bool:
+    """Whether the address is that of a list of people: "/people", but not "/people/sam-sample"."""
+    if not address.segments:
+        return False
+    words = normalize_name(PAGE_FILE.sub("", address.segments[-1])).split()
+    return any(_STAFF.fullmatch(word) for word in words) and all(
+        _STAFF.fullmatch(word) or _BESIDE_STAFF.fullmatch(word) for word in words
+    )
+
+
+def _is_profile(url: str) -> bool:
+    """Whether the page can be that of one person: also "/people?id=12" and "/people#sam"."""
+    address = page_address(url)
+    if address is None or not _lists_people(address):
+        return address is not None
+    return bool(address.query) or urlsplit(url).fragment.lower() not in _PLAIN_FRAGMENTS
+
 
 def _is_shared_host(host: str, university: Organization | None) -> bool:
     """Whether this is the university's main host. Without a known host nobody can tell."""
@@ -314,9 +347,14 @@ def _organization_pages(
     if address is None:
         return []
     if prospect.kind == ProspectKind.PROFESSOR:
-        area = _group_area(start, address, organization.parent)
         # The opportunity of a professor is stored with the official profile.
-        return _read_pages(collector, start, area, opportunity.url)
+        profile = opportunity.url if _is_profile(opportunity.url or "") else None
+        if _lists_people(address):
+            # It says what each of the colleagues does, and below it are their pages.
+            page = page_address(profile) if profile else None
+            return _read_pages(collector, profile, _GroupArea(page, None)) if page else []
+        area = _group_area(start, address, organization.parent)
+        return _read_pages(collector, start, area, profile)
     if not is_own_site(organization.name, start):
         return _read_pages(collector, start, _GroupArea(address, None))
     return _read_pages(collector, start, _Site(organization.domain or address.host))

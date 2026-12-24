@@ -696,6 +696,65 @@ def test_invalid_group_page_leaves_the_profile(
     assert blocks(snapshot) == [PROFILE, own]
 
 
+STAFF_LISTS = [
+    "/people", "/people/", "/people/index.html", "/en/people.html", "/cs/data-systems/team",
+    "/cs/persons", "/person", "/personen.php", "/staff", "/our-team", "/OurTeam", "/members",
+    "/group_members", "/staff-members", "/mitglieder", "/mitarbeiter", "/mitarbeiter-innen",
+    "/mitarbeiterinnen-und-mitarbeiter", "/mitarbeitende", "/das-team", "/personal", "/equipe",
+    "/%C3%A9quipe", "/l-equipe", "/membres-de-l-equipe", "/personnel", "/employees",
+    "/people?group=data", "/people#sam-sample",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("path", STAFF_LISTS)
+def test_only_the_professors_page_when_the_group_page_lists_people(
+    session: Session, fake_web: FakeWeb, path: str
+) -> None:
+    """Below such a page are those of colleagues, and it says itself what each of them does."""
+    start = f"https://cs.example.edu{path}"
+    colleague = "https://cs.example.edu/people/robin-sample/projects"
+    links = [(colleague, "Projects"), (f"{start}/research", "Research"), (PROFILE, "Sam Sample")]
+    fake_web.add(start, text=page("staff", *links))
+    fake_web.add(PROFILE, text=page("profile", (colleague, "Projects")))
+    serve(fake_web, colleague, f"{start}/research")
+    snapshot = copy(session, fake_web, make_professor(session, website_url=start, url=PROFILE))
+    assert visited(fake_web) == [PROFILE] and blocks(snapshot) == [PROFILE]
+
+
+@pytest.mark.parametrize("profile", ["https://cs.example.edu/people", "https://cs.example.edu/404"])
+def test_stored_text_when_only_a_list_of_people_is_known(
+    session: Session, fake_web: FakeWeb, profile: str
+) -> None:
+    start = "https://cs.example.edu/people"
+    serve(fake_web, start)
+    description = "Studies how shared databases plan their queries. " * 5
+    prospect = make_professor(session, website_url=start, url=profile, description=description)
+    snapshot = copy(session, fake_web, prospect)
+    assert snapshot.method == SnapshotMethod.STORED
+    assert "staff" not in snapshot.text and "shared databases" in snapshot.text
+
+
+def test_a_list_of_people_is_not_read_as_the_profile(session: Session, fake_web: FakeWeb) -> None:
+    people = "https://www.example.edu/people"
+    fake_web.add(GROUP, text=page("group", (f"{GROUP}/research", "Research")))
+    serve(fake_web, people, f"{GROUP}/research")
+    snapshot = copy(session, fake_web, make_professor(session, website_url=GROUP, url=people))
+    assert blocks(snapshot) == [GROUP, f"{GROUP}/research"] and people not in visited(fake_web)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/people/sam-sample", "/team/data-systems", "/teamwork", "/data-systems-team", "/personalized",
+     "/people-and-robots", "/membership-inference"],
+)  # fmt: skip
+def test_pages_that_are_no_list_of_people(session: Session, fake_web: FakeWeb, path: str) -> None:
+    start = f"https://cs.example.edu{path}"
+    fake_web.add(start, text=page("group", (f"{start}/research", "Research")))
+    serve(fake_web, PROFILE, f"{start}/research")
+    snapshot = copy(session, fake_web, make_professor(session, website_url=start, url=PROFILE))
+    assert blocks(snapshot) == [start, PROFILE, f"{start}/research"]
+
+
 def test_group_on_its_own_subdomain(session: Session, fake_web: FakeWeb) -> None:
     own = "https://data.example.edu"
     links = [
