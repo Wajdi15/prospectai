@@ -601,6 +601,22 @@ describe("Growth sign and research", () => {
     expect(screen.getByRole("button", { name: "Tailor résumé" })).toBeInTheDocument();
   });
 
+  it("does not call the reading date of a growing team its date of publication", async () => {
+    const signal = { ...detail().signal!, type: "growing_team" as const };
+    const day = new Date("2026-12-10T12:00:00Z").toLocaleDateString();
+    showProspect(detail({ signal, posted_at: null }));
+    expect(
+      await screen.findByText(`Growing team · no date published, page read on ${day}`),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the date of a growing team when its page has one", async () => {
+    const signal = { ...detail().signal!, type: "growing_team" as const };
+    const day = new Date("2026-12-10T12:00:00Z").toLocaleDateString();
+    showProspect(detail({ signal }));
+    expect(await screen.findByText(`Growing team · ${day}`)).toBeInTheDocument();
+  });
+
   it("shows only the year of a professor's publication", async () => {
     showProspect(professor);
     expect(await screen.findByText("Research")).toBeInTheDocument();

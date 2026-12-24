@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.enums import ProspectKind, RemotePolicy, SourceType
 from prospectai.db.models import Prospect
+from prospectai.schemas.direct import read_signal
+from prospectai.services.research_fields import field_terms
 from prospectai.services.scoring import (
     DEFAULT_WEIGHTS,
     Goals,
@@ -21,8 +23,11 @@ from prospectai.services.scoring import (
     Subject,
     Terms,
     WeightsError,
+    rescore,
+    subject_for,
     validate_weights,
 )
+from tests.direct_data import make_professor, make_startup
 from tests.research_data import make_item, make_result, new_run
 
 NOW = datetime(2026, 6, 15, 12, tzinfo=UTC)
@@ -201,3 +206,178 @@ def test_imported_prospects_are_scored_and_rescored(
     session.expire_all()
     prospect = session.scalars(sa.select(Prospect)).one()
     assert prospect.score_breakdown["criteria"][0]["points"] == 0
+
+
+# Points of all criteria and the reasons for relevance and freshness, as they were before
+# startups and professors had their own rules.
+UNDATED = {
+    "title": "Platform team",
+    "text": "A Backend Engineer for API development with Python.",
+    "posted_at": None,
+}
+WEIGHTING = "Roles count 60%, industries 40%."
+INDUSTRY, NO_INDUSTRY = (
+    "Matches your target industries: Health tech.",
+    "None of your target industries is mentioned.",
+)
+READ_ONLY = [
+    "No posting date is published; the source was read 1 day ago.",
+    "Without a posting date, at most 70% of this score is given.",
+]
+UNCHANGED = [
+    ("job", {}, [21, 25, 11, 8, 10], "The title matches: Backend Engineer."),
+    (
+        "job",
+        UNDATED,
+        [7, 8, 11, 8, 7],
+        "Mentioned in the description, not the title: Backend Engineer.",
+    ),
+    (
+        "client",
+        {},
+        [21, 10, 11, 15, 10],
+        "None of your services or campaign keywords is mentioned.",
+    ),
+    (
+        "client",
+        UNDATED,
+        [14, 8, 11, 15, 7],
+        "Mentioned in the description, not the title: API development.",
+    ),
+    ("research", {}, [21, 25, 11, 8, 10], "The title matches: Backend Engineer."),
+    (
+        "research",
+        UNDATED,
+        [7, 8, 11, 8, 7],
+        "Mentioned in the description, not the title: Backend Engineer.",
+    ),
+]
+
+
+@pytest.mark.parametrize(("kind", "changes", "points", "reason"), UNCHANGED)
+def test_job_client_research_scores_are_unchanged(
+    kind: str, changes: dict, points: list[int], reason: str
+) -> None:
+    subject = job(kind=ProspectKind(kind), country="NL", **changes)
+    result = Scorer(GOALS, now=NOW).score(subject)
+    assert [c.points for c in result.criteria] == points
+    industry = NO_INDUSTRY if changes else INDUSTRY
+    assert criterion(result, "relevance").reasons == [reason, industry, WEIGHTING]
+    dated = ["Posted 3 days ago."]
+    assert criterion(result, "freshness").reasons == (READ_ONLY if changes else dated)
+
+
+def startup(**overrides: object) -> Subject:
+    values: dict[str, object] = {
+        "kind": ProspectKind.STARTUP,
+        "title": "Acme Example raises a seed round",
+        "text": "Every Backend Engineer here works on our health tech API.",
+        "posted_at": NOW - timedelta(days=10),
+    }
+    return job(**{**values, **overrides})
+
+
+def test_startup_relevance_and_freshness() -> None:
+    scorer = Scorer(GOALS, now=NOW)
+    result = scorer.score(startup())
+    # The title is a headline, so a role in the description is worth as much.
+    relevance = criterion(result, "relevance")
+    assert relevance.points == 25
+    assert relevance.reasons == [
+        "The growth sign or the description mentions: Backend Engineer.",
+        "Matches your target industries: Health tech.",
+        WEIGHTING,
+    ]
+    in_title = scorer.score(startup(title="A new Backend Engineer joins", text="Health tech."))
+    assert criterion(in_title, "relevance").points == 25
+    neither = criterion(scorer.score(startup(text="We bake bread.")), "relevance")
+    assert neither.points == 0
+    assert neither.reasons[0] == "None of your target roles or campaign keywords is mentioned."
+    keyword = Scorer(Goals(keywords=["bread"]), now=NOW).score(startup(text="We bake bread."))
+    assert criterion(keyword, "relevance").points == 25
+
+    assert criterion(result, "freshness").points == 7
+    assert criterion(result, "freshness").reasons == ["The growth sign is 10 days old."]
+    for days, points in ((7, 10), (30, 7), (90, 4), (91, 1)):
+        aged = scorer.score(startup(posted_at=NOW - timedelta(days=days)))
+        assert criterion(aged, "freshness").points == points
+
+
+def test_undated_growth_sign_counts_from_the_day_it_was_read() -> None:
+    scorer = Scorer(GOALS, now=NOW)
+    # The sources were read yesterday, but the page of the sign 20 days ago.
+    read = startup(posted_at=None, signal_date=(NOW - timedelta(days=20)).date())
+    freshness = criterion(scorer.score(read), "freshness")
+    assert freshness.points == 7
+    assert freshness.reasons == [
+        "The page about the growing team shows no date. It was read 20 days ago."
+    ]
+    today = criterion(scorer.score(startup(posted_at=None, signal_date=NOW.date())), "freshness")
+    assert today.points == 7
+    assert today.reasons == [
+        "The page about the growing team shows no date. It was read 0 days ago.",
+        "Without a published date, at most 70% of this score is given.",
+    ]
+    unknown = criterion(scorer.score(startup(posted_at=None)), "freshness")
+    assert (unknown.points, unknown.reasons) == (0, ["No date is known."])
+
+
+def professor(**overrides: object) -> Subject:
+    values: dict[str, object] = {
+        "kind": ProspectKind.PROFESSOR,
+        "title": "Query planning for shared databases",
+        "text": "The group works on query optimization.",
+        "posted_at": None,
+        "goal_terms": tuple(field_terms(["Data and databases"])),
+        "signal_year": NOW.year,
+    }
+    return job(**{**values, **overrides})
+
+
+def test_professor_relevance_and_freshness() -> None:
+    scorer = Scorer(GOALS, now=NOW)
+    # Neither target roles nor industries count here: only the chosen fields and the keywords.
+    relevance = criterion(scorer.score(professor()), "relevance")
+    assert relevance.points == 25
+    assert relevance.reasons == [
+        "The research topic or the description mentions: databases, query optimization."
+    ]
+    other = professor(title="Soil", text="A Backend Engineer in health tech.")
+    missing = criterion(scorer.score(other), "relevance")
+    assert missing.points == 0
+    assert missing.reasons == ["None of your research fields or campaign keywords is mentioned."]
+    keyword = Scorer(Goals(keywords=["soil"]), now=NOW).score(other)
+    assert criterion(keyword, "relevance").points == 25
+    nothing = criterion(Scorer(Goals(), now=NOW).score(professor(goal_terms=())), "relevance")
+    assert nothing.points == 0
+    assert nothing.reasons == ["Add research fields or campaign keywords to measure relevance."]
+
+    for year, points in ((NOW.year, 10), (NOW.year - 1, 10), (NOW.year - 2, 5)):
+        freshness = criterion(scorer.score(professor(signal_year=year)), "freshness")
+        assert freshness.points == points
+        assert freshness.reasons[0] == f"The research work is from {year}."
+    assert freshness.reasons[1:] == ["Work from before last year earns half of this score."]
+    undated = criterion(scorer.score(professor(signal_year=None)), "freshness")
+    assert (undated.points, undated.reasons) == (0, ["No date is known."])
+
+
+def test_stored_startups_and_professors_are_scored_by_their_own_rules(
+    onboarded: TestClient, session: Session
+) -> None:
+    group = make_professor(session)
+    company = make_startup(session, posted_at=None)
+    rescore(session)
+    subjects = {p.id: subject_for(p, p.opportunity, p.organization, []) for p in (group, company)}
+    assert "databases" in subjects[group.id].goal_terms
+    assert subjects[group.id].signal_year == company.created_at.year
+    assert subjects[company.id].goal_terms == ()
+    assert subjects[company.id].signal_date == read_signal(company.opportunity).date
+    reasons = {
+        p.id: {c["key"]: c["reasons"][0] for c in p.score_breakdown["criteria"]}
+        for p in (group, company)
+    }
+    assert "research topic" in reasons[group.id]["relevance"]
+    assert reasons[group.id]["freshness"].startswith("The research work is from ")
+    # A sign that can no longer be read counts as no sign.
+    group.opportunity.signal = {"type": "publication"}
+    assert subject_for(group, group.opportunity, None, []).signal_year is None

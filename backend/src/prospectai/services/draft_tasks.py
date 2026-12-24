@@ -47,7 +47,7 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.paths import AppPaths
-from prospectai.schemas.direct import read_request, read_signal
+from prospectai.schemas.direct import published_on, read_request, read_signal
 from prospectai.schemas.drafts import (
     DRAFT_RESULT_FORMAT,
     DraftResult,
@@ -286,7 +286,7 @@ def _direct_fields(session: Session, prospect: Prospect, texts: _Texts) -> dict[
             type=signal.type,
             title=texts.stored(signal.title) or "",
             url=texts.url(signal.url),
-            date=signal.date,
+            date=published_on(opportunity),
             year=signal.year,
         )
         if signal

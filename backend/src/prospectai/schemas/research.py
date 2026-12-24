@@ -134,6 +134,7 @@ PublicUrl = Annotated[
 Country = Annotated[str | None, BeforeValidator(_country)]
 When = Annotated[datetime, BeforeValidator(_aware_datetime)]
 RetrievedAt = Annotated[datetime, BeforeValidator(_aware_datetime), AfterValidator(_not_in_future)]
+Year = Annotated[int, Field(ge=1900, le=2100)]
 
 
 EVIDENCE_SOURCE_TYPES = (
@@ -273,7 +274,7 @@ class ResultSignal(_ResultModel):
     url: PublicUrl
     # Both are optional here, so that the import can say what is missing in plain words.
     date: dt.date | None = None
-    year: Annotated[int, Field(ge=1900, le=2100)] | None = None
+    year: Year | None = None
 
 
 class ResultGroup(_ResultModel):

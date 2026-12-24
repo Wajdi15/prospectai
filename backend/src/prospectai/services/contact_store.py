@@ -7,7 +7,7 @@ registries, job boards, optional providers).
   an organization). A value already recorded for another owner is never re-linked.
 * A channel type only moves up, as stronger evidence arrives:
   unverified email < verified email < email published on a page.
-* Evidence is recorded once per subject and source URL.
+* Evidence is recorded once per subject and source URL, and for startups once per excerpt.
 """
 
 from __future__ import annotations
@@ -71,10 +71,17 @@ def record_evidence(
     run: ResearchRun | None = None,
     demo: bool = False,
     content_sha256: str | None = None,
+    each_excerpt: bool = False,
     **subject: int | None,
 ) -> bool:
-    """Record where a fact came from, once per subject and source URL. True if new."""
+    """Record where a fact came from, once per subject and source URL. True if new.
+
+    With `each_excerpt` a known page is recorded again for another excerpt: one page can report
+    two growth signs, or a growth sign and how to apply.
+    """
     conditions = [Evidence.source_url == source_url]
+    if each_excerpt and excerpt:
+        conditions.append(Evidence.excerpt == excerpt)
     for column, value in subject.items():
         conditions.append(getattr(Evidence, column) == value)
     if session.scalars(sa.select(Evidence.id).where(*conditions)).first():

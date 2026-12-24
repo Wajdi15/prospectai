@@ -160,7 +160,7 @@ def _professor_signal(signal: DirectSignal) -> str:
         return ""
     domain = _domain(signal.url)
     where = f" on {domain}" if domain else ""
-    year = signal.year or (signal.date.year if signal.date else None)
+    year = signal.known_year
     return f"I saw the {_WORKS[signal.type]} “{title}”{f' ({year})' if year else ''}{where}."
 
 

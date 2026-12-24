@@ -15,7 +15,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 import sqlalchemy as sa
@@ -23,9 +23,17 @@ from sqlalchemy.orm import Session
 
 from prospectai.countries import COUNTRIES
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ProspectKind, RemotePolicy, SourceType, WorkAuthorization
+from prospectai.db.enums import (
+    DIRECT_KINDS,
+    ProspectKind,
+    RemotePolicy,
+    SourceType,
+    WorkAuthorization,
+)
 from prospectai.db.models import Campaign, Evidence, Opportunity, Organization, Prospect
+from prospectai.schemas.direct import read_request, read_signal
 from prospectai.services.normalize import domain_of
+from prospectai.services.research_fields import field_terms
 
 SCORING_VERSION = 1
 CRITERIA: dict[str, str] = {
@@ -44,6 +52,8 @@ DEFAULT_WEIGHTS: dict[str, int] = {
 }
 # Matching this many of the user's skills earns the full fit score.
 FULL_FIT_MATCHES = 5
+# Without a published date, the day the page was read earns at most this share of freshness.
+UNDATED_CAP = 0.7
 MAX_LISTED = 8
 SOURCE_LABELS = {
     SourceType.OFFICIAL_WEBSITE: "the organization's own website",
@@ -123,6 +133,13 @@ class Subject:
     deadline_at: datetime | None = None
     sources: Sequence[SourceRecord] = ()
     in_official_register: bool = False
+    # The rest is only for startups and professors, where no job is advertised.
+    # What the chosen research fields of a professor are looked for by.
+    goal_terms: tuple[str, ...] = ()
+    # When the research work of a professor was published.
+    signal_year: int | None = None
+    # The day of a startup's growth sign. Without `posted_at` it is the day its page was read.
+    signal_date: date | None = None
 
 
 @dataclass
@@ -207,6 +224,14 @@ def _days_ago(moment: datetime, now: datetime) -> int:
     return max(0, (now - moment).days)
 
 
+def _age_fraction(days: int) -> float:
+    if days <= 7:
+        return 1.0
+    if days <= 30:
+        return 0.7
+    return 0.4 if days <= 90 else 0.1
+
+
 def _points(weight: int, fraction: float) -> int:
     """Half rounds up (10.5 -> 11), as people expect; float noise is removed first."""
     return math.floor(round(weight * fraction, 6) + 0.5)
@@ -277,6 +302,8 @@ class Scorer:
         ]
 
     def _relevance(self, subject: Subject) -> tuple[float, list[str]]:
+        if subject.kind == ProspectKind.PROFESSOR:
+            return self._research_relevance(subject)
         if subject.kind == ProspectKind.CLIENT:
             goal_terms, goal_label = self.services_and_keywords, "services or campaign keywords"
         else:
@@ -289,7 +316,12 @@ class Scorer:
         if goal_terms:
             in_title = goal_terms.found_in(subject.title)
             in_text = goal_terms.found_in(subject.text)
-            if in_title:
+            if subject.kind == ProspectKind.STARTUP and (in_title or in_text):
+                # The title is a headline about the growth, so a role is rarely in it.
+                goal = 1.0
+                found = list(dict.fromkeys([*in_title, *in_text]))
+                reasons.append(f"The growth sign or the description mentions: {_listing(found)}.")
+            elif in_title:
                 goal = 1.0
                 reasons.append(f"The title matches: {_listing(in_title)}.")
             elif in_text:
@@ -309,6 +341,17 @@ class Scorer:
         if goal_terms and self.industries:
             return 0.6 * goal + 0.4 * industry, [*reasons, "Roles count 60%, industries 40%."]
         return (goal if goal_terms else industry), reasons
+
+    def _research_relevance(self, subject: Subject) -> tuple[float, list[str]]:
+        """Only what the user wants to research. Target roles and industries are about companies."""
+        terms = Terms([*self.goals.keywords, *subject.goal_terms])
+        if not terms:
+            return 0.0, ["Add research fields or campaign keywords to measure relevance."]
+        in_title, in_text = terms.found_in(subject.title), terms.found_in(subject.text)
+        found = list(dict.fromkeys([*in_title, *in_text]))
+        if not found:
+            return 0.0, ["None of your research fields or campaign keywords is mentioned."]
+        return 1.0, [f"The research topic or the description mentions: {_listing(found)}."]
 
     def _evidence(self, subject: Subject) -> tuple[float, list[str]]:
         sources = list(subject.sources)
@@ -378,6 +421,8 @@ class Scorer:
         return fraction, reasons
 
     def _freshness(self, subject: Subject) -> tuple[float, list[str]]:
+        if subject.kind in DIRECT_KINDS:
+            return self._signal_freshness(subject)
         reasons: list[str] = []
         if subject.deadline_at is not None:
             deadline = subject.deadline_at
@@ -399,21 +444,37 @@ class Scorer:
             reasons.insert(
                 0, f"No posting date is published; the source was read {_plural(age, 'day')} ago."
             )
-            cap = 0.7
+            cap = UNDATED_CAP
         else:
             return 0.0, ["No date is known."]
 
-        if age <= 7:
-            fraction = 1.0
-        elif age <= 30:
-            fraction = 0.7
-        elif age <= 90:
-            fraction = 0.4
-        else:
-            fraction = 0.1
+        fraction = _age_fraction(age)
         if cap < fraction:
             reasons.append("Without a posting date, at most 70% of this score is given.")
         return min(fraction, cap), reasons
+
+    def _signal_freshness(self, subject: Subject) -> tuple[float, list[str]]:
+        """By the growth sign of a startup or the work of a professor: there is no posting."""
+        if subject.kind == ProspectKind.PROFESSOR:
+            if subject.signal_year is None:
+                return 0.0, ["No date is known."]
+            reasons = [f"The research work is from {subject.signal_year}."]
+            if subject.signal_year >= self.now.year - 1:
+                return 1.0, reasons
+            return 0.5, [*reasons, "Work from before last year earns half of this score."]
+        if subject.posted_at is not None:
+            age = _days_ago(subject.posted_at, self.now)
+            return _age_fraction(age), [f"The growth sign is {_plural(age, 'day')} old."]
+        if subject.signal_date is None:
+            return 0.0, ["No date is known."]
+        age = _days_ago(datetime.combine(subject.signal_date, time(), UTC), self.now)
+        reasons = [
+            f"The page about the growing team shows no date. It was read {_plural(age, 'day')} ago."
+        ]
+        fraction = _age_fraction(age)
+        if fraction > UNDATED_CAP:
+            reasons.append("Without a published date, at most 70% of this score is given.")
+        return min(fraction, UNDATED_CAP), reasons
 
 
 # --- database --------------------------------------------------------------------------------
@@ -444,6 +505,10 @@ def subject_for(
     if organization is not None:
         texts.append(organization.description or "")
     title = opportunity.title if opportunity else (organization.name if organization else "")
+    signal = request = None
+    if prospect.kind in DIRECT_KINDS:
+        signal = read_signal(opportunity) if opportunity else None
+        request = read_request(prospect)
     return Subject(
         kind=prospect.kind,
         title=title,
@@ -458,6 +523,9 @@ def subject_for(
             for e in evidence
         ],
         in_official_register=bool(organization and organization.registry_id),
+        goal_terms=tuple(field_terms(request.fields)) if request else (),
+        signal_year=signal.known_year if signal else None,
+        signal_date=signal.date if signal else None,
     )
 
 

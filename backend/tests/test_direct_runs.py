@@ -26,6 +26,7 @@ from prospectai.paths import AppPaths
 from prospectai.schemas.direct import DirectRequest, DirectSignal
 from prospectai.schemas.research import ResearchResultDocument, ResultItem
 from prospectai.services import research_tasks
+from prospectai.services.direct_import import check_startup
 from prospectai.services.research_tasks import RunRequest, create_run, known_organizations, run_task
 from tests.direct_data import add_prospect, make_professor, make_startup
 from tests.research_data import make_item, make_result, new_run
@@ -350,6 +351,7 @@ def test_result_guide_example_is_valid() -> None:
     assert item.url == item.organization.website
     assert item.application_policy_quote and item.application_policy_url
     assert {channel.type for channel in item.channels} >= {"contact_form"}
+    assert check_startup(item, today=utcnow().date()).warnings == []
 
 
 def test_a_client_result_may_still_have_a_key_called_signal(onboarded: TestClient) -> None:

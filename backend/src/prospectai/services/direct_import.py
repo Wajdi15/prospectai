@@ -1,0 +1,231 @@
+"""Checks for results about startups, where no job is advertised.
+
+A result item is refused when it lacks proof that the startup is growing, its website or a
+published way to reach it. Of an accepted item only what may be stored is kept: nothing from
+social networks and similar sites, no claim about their application rules without the sentence,
+and nothing that belongs to an advertised job.
+
+Everything here is pure. services/research_import.py stores what passed, in the same way for
+every kind listed in DIRECT_CHECKS.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
+
+from prospectai.db.enums import ApplicationPolicy, ProspectKind, SignalType
+from prospectai.schemas.direct import DirectSignal
+from prospectai.schemas.research import (
+    GROWTH_SIGNS,
+    ResultChannel,
+    ResultEvidence,
+    ResultItem,
+)
+from prospectai.services.normalize import domain_of, normalize_url
+from prospectai.services.sources.websites import is_denied_host, same_site
+
+MAX_SIGN_AGE_DAYS = 183
+NOT_IN_EVIDENCE = "The page of the growth sign is not in the evidence."
+# Policies that stop the user from writing, so they must be proven.
+RESTRICTIONS = frozenset({ApplicationPolicy.PAGE_ONLY, ApplicationPolicy.NO_UNSOLICITED})
+PAGE_CHANNELS = frozenset({"application_url", "contact_form"})
+# A phone number alone is not enough, and an unverified address was not published.
+WAYS_TO_WRITE = PAGE_CHANNELS | {"published_professional_email", "published_organizational_email"}
+CHANNEL_NAMES = {
+    "published_professional_email": "An email address",
+    "published_organizational_email": "An email address",
+    "unverified_email": "An email address",
+    "business_phone": "A phone number",
+    "application_url": "An application page",
+    "contact_form": "A contact form",
+}
+
+
+class DirectItemError(ValueError):
+    """The item is refused. The text is the reason shown to the user."""
+
+
+@dataclass(frozen=True)
+class CheckedItem:
+    """An item that passed, reduced to what may be stored.
+
+    In `item`, `url` is the page that identifies the startup or group, `title` is the sign or
+    work as published, and `posted_at` is the day its page says it was published, if it does.
+    """
+
+    item: ResultItem
+    signal: DirectSignal
+    warnings: list[str]
+
+
+# --- shared by all direct kinds -------------------------------------------------------------
+
+
+def denied_host(url: str) -> str | None:
+    """The site of a page that is not accepted as a source (LinkedIn and the like), or None."""
+    host = domain_of(url)
+    return host if host and is_denied_host(host) else None
+
+
+def _as_utc(moment: datetime) -> datetime:
+    """Claude sometimes leaves out the time zone."""
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
+def _read_at(item: ResultItem, url: str) -> datetime | None:
+    """When this page was read, or None if it is not in the evidence."""
+    page = normalize_url(url)
+    found = (e.retrieved_at for e in item.evidence if normalize_url(e.source_url) == page)
+    return max(map(_as_utc, found), default=None)
+
+
+def _left_out(what: str, host: str) -> str:
+    return f"{what} was left out: pages on {host} are not accepted as a source."
+
+
+def _allowed_channels(channels: list[ResultChannel], warnings: list[str]) -> list[ResultChannel]:
+    allowed = []
+    for channel in channels:
+        pages = [channel.source_url]
+        if channel.type in PAGE_CHANNELS:
+            pages.append(channel.value)
+        denied = next(filter(None, map(denied_host, pages)), None)
+        if denied is None:
+            allowed.append(channel)
+        else:
+            warnings.append(_left_out(CHANNEL_NAMES[channel.type], denied))
+    return allowed
+
+
+def _policy(item: ResultItem, warnings: list[str]) -> tuple[ApplicationPolicy | None, str | None]:
+    """What they say about applications, and the sentence if its page can be shown too."""
+    policy, page = item.application_policy, item.application_policy_url
+    if policy is None:
+        return None, None
+    if item.application_policy_quote and page and denied_host(page) is None:
+        return policy, item.application_policy_quote
+    if policy in RESTRICTIONS:
+        warnings.append(
+            "What they say about applications was left out: a quote and its page are needed."
+        )
+        return None, None
+    return policy, None
+
+
+def _policy_evidence(item: ResultItem, url: str, quote: str) -> ResultEvidence:
+    """The quoted sentence as evidence. Its page may be there already, for something else."""
+    page = normalize_url(url)
+    known = next((e for e in item.evidence if normalize_url(e.source_url) == page), None)
+    if known is not None:
+        return known.model_copy(update={"excerpt": quote})
+    domain = item.organization.domain
+    own_page = domain is not None and same_site(domain_of(url) or "", domain)
+    return ResultEvidence(
+        source_url=url,
+        source_type="official_website" if own_page else "web_search",
+        retrieved_at=max(e.retrieved_at for e in item.evidence),
+        excerpt=quote,
+    )
+
+
+def allowed_item(item: ResultItem) -> tuple[ResultItem, list[str]]:
+    """The item without what may not be stored, and a warning for everything the user may miss.
+
+    Fields of an advertised job are dropped without one: the agent is told to leave them out.
+    """
+    warnings: list[str] = []
+    evidence = [
+        e.model_copy(update={"retrieved_at": _as_utc(e.retrieved_at)}) for e in item.evidence
+    ]
+    item = item.model_copy(update={"evidence": evidence})
+    contacts = []
+    for person in item.contacts:
+        denied = denied_host(person.source_url)
+        if denied is not None:
+            warnings.append(_left_out(person.full_name, denied))
+            continue
+        read_at = _as_utc(person.retrieved_at) if person.retrieved_at else None
+        channels = _allowed_channels(person.channels, warnings)
+        contacts.append(person.model_copy(update={"channels": channels, "retrieved_at": read_at}))
+    channels = _allowed_channels(item.channels, warnings)
+    policy, quote = _policy(item, warnings)
+    page = item.application_policy_url if quote else None
+    if quote and page:
+        evidence = [*evidence, _policy_evidence(item, page, quote)]
+    kept = {
+        "contacts": contacts,
+        "channels": channels,
+        "evidence": evidence,
+        "application_policy": policy,
+        "application_policy_quote": quote,
+        "application_policy_url": page,
+        "requirements_text": None,
+        "posted_at": None,
+        "deadline_at": None,
+    }
+    return item.model_copy(update=kept), warnings
+
+
+def can_be_reached(item: ResultItem) -> bool:
+    channels = [*item.channels, *(c for person in item.contacts for c in person.channels)]
+    return any(channel.type in WAYS_TO_WRITE for channel in channels)
+
+
+def is_newer(signal: DirectSignal, stored: DirectSignal | None) -> bool:
+    """Compared by day, or by year when one of them has only that."""
+    if stored is None:
+        return True
+    if signal.date and stored.date:
+        return signal.date > stored.date
+    return (signal.known_year or 0) > (stored.known_year or 0)
+
+
+# --- startups -------------------------------------------------------------------------------
+
+
+def _growth_sign(item: ResultItem, today: date) -> DirectSignal:
+    sign = item.signal
+    if sign is None or sign.type not in GROWTH_SIGNS or denied_host(sign.url):
+        raise DirectItemError("No growth sign with a source.")
+    read_at = _read_at(item, sign.url)
+    day = sign.date
+    if day is None:
+        if sign.type != SignalType.GROWING_TEAM:
+            raise DirectItemError("The growth sign has no date.")
+        if read_at is None:
+            raise DirectItemError(NOT_IN_EVIDENCE)
+        # Claude's clock may be ahead, but nobody has read the page after today.
+        day = min(read_at.date(), today)
+    if (today - day).days > MAX_SIGN_AGE_DAYS:
+        raise DirectItemError("The growth sign is older than 6 months.")
+    if day > today:
+        raise DirectItemError("The growth sign is dated in the future.")
+    if read_at is None:
+        raise DirectItemError(NOT_IN_EVIDENCE)
+    return DirectSignal(type=sign.type, title=sign.title, url=sign.url, date=day)
+
+
+def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
+    """Raises DirectItemError with the first reason that applies. `today` is the UTC date."""
+    signal = _growth_sign(item, today)
+    website = item.organization.website
+    if website is None or denied_host(website):
+        raise DirectItemError("No website is given.")
+    allowed, warnings = allowed_item(item)
+    if not can_be_reached(allowed):
+        raise DirectItemError("No published way to contact them.")
+    published = item.signal.date if item.signal else None
+    # `item.url` is not used: it may be a news page that reports on several startups.
+    stored = {
+        "url": website,
+        "title": signal.title,
+        "posted_at": datetime.combine(published, time(), UTC) if published else None,
+    }
+    return CheckedItem(allowed.model_copy(update=stored), signal, warnings)
+
+
+DIRECT_CHECKS: dict[ProspectKind, Callable[..., CheckedItem]] = {
+    ProspectKind.STARTUP: check_startup,
+}

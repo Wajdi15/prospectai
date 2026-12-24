@@ -450,7 +450,6 @@ def test_an_address_at_the_cut_does_not_slip_through(
         "https://news.example.org/contact?mail=sam.sample%2540acme.example.com",
         "https://news.example.org/jobs-at-acme.example.com",
         "https://news.example.org/#robin@example.org",
-        "not a link",
     ],
 )
 def test_link_with_an_address_is_left_out(
@@ -467,6 +466,19 @@ def test_link_with_an_address_is_left_out(
     # The source can still be cited, and nothing else breaks.
     answer = result(run["task_id"], evidence_ids=[evidence.id])
     assert paste(onboarded, run, answer).status_code == 200
+
+
+def test_text_that_is_no_link_is_left_out(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    prospect = make_startup(session)
+    # Stored before the address of a sign was checked: without a source there is no sign.
+    prospect.opportunity.signal = {**prospect.opportunity.signal, "url": "not a link"}
+    prospect.opportunity.url = "not a link"
+    evidence = add_source(session, prospect, "Acme Example grows.", source_url="not a link")
+    task = task_of(app_paths, start_run(onboarded, prospect, CTO))
+    assert task["signal"] is None and task["opportunity"]["url"] is None
+    assert {item["id"]: item["url"] for item in task["evidence"]}[evidence.id] is None
 
 
 @pytest.mark.parametrize(

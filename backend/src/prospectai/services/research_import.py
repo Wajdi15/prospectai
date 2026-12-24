@@ -12,6 +12,9 @@ Deduplication:
 * prospects by (campaign, opportunity);
 * contacts by (organization, normalized name);
 * contact channels by normalized value.
+
+Startups, where no job is advertised, are checked first (services/direct_import.py) and are
+identified by their website: each has one opportunity and one prospect in all campaigns.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from prospectai.db.base import utcnow
 from prospectai.db.enums import (
     ChannelType,
     OrganizationType,
+    ProspectKind,
     ResearchAgent,
     ResearchMode,
     ResearchRunStatus,
@@ -46,6 +50,7 @@ from prospectai.db.models import (
     ResearchRun,
 )
 from prospectai.paths import AppPaths
+from prospectai.schemas.direct import DirectRequest, read_signal
 from prospectai.schemas.research import (
     MAX_RESULT_BYTES,
     ResultChannel,
@@ -55,10 +60,17 @@ from prospectai.schemas.research import (
     ResultOrganization,
 )
 from prospectai.services import eligibility, scoring
+from prospectai.services.contact_order import person_rank
 from prospectai.services.contact_store import (
     find_or_create_contact,
     record_channel,
     record_evidence,
+)
+from prospectai.services.direct_import import (
+    DIRECT_CHECKS,
+    CheckedItem,
+    DirectItemError,
+    is_newer,
 )
 from prospectai.services.normalize import (
     fingerprint,
@@ -255,6 +267,14 @@ class ResearchImporter:
             if item.kind.value != kind:
                 outcomes.append(ItemOutcome(index, title, "rejected", f"Expected kind '{kind}'."))
                 continue
+            checked = None
+            if item.kind in DIRECT_CHECKS:
+                try:
+                    checked = DIRECT_CHECKS[item.kind](item, today=utcnow().date())
+                except DirectItemError as exc:
+                    outcomes.append(ItemOutcome(index, title, "rejected", str(exc)))
+                    continue
+                item = checked.item
             url_key = normalize_url(item.url)
             if url_key in seen_urls:
                 outcomes.append(
@@ -262,7 +282,10 @@ class ResearchImporter:
                 )
                 continue
             seen_urls.add(url_key)
-            outcomes.append(self._store_item(index, item, run))
+            if checked is None:
+                outcomes.append(self._store_item(index, item, run))
+            else:
+                outcomes.append(self._store_direct_item(index, checked, run))
         return outcomes
 
     def _store_item(self, index: int, item: ResultItem, run: ResearchRun) -> ItemOutcome:
@@ -270,27 +293,7 @@ class ResearchImporter:
         outcome = ItemOutcome(index, item.title, "imported")
         organization = self._organization(item.organization, demo)
         opportunity, created = self._opportunity(item, organization, demo)
-
-        for evidence in item.evidence:
-            self._evidence(
-                evidence.source_url,
-                run,
-                demo,
-                title=evidence.source_title,
-                source_type=evidence.source_type,
-                retrieved_at=evidence.retrieved_at,
-                excerpt=evidence.excerpt,
-                opportunity_id=opportunity.id,
-                organization_id=organization.id,
-            )
-
-        retrieved_at = max(e.retrieved_at for e in item.evidence)
-        contacts = [
-            self._contact(contact, organization, run, retrieved_at, outcome)
-            for contact in item.contacts
-        ]
-        for channel in item.channels:
-            self._channel(channel, run, retrieved_at, outcome, organization=organization)
+        contacts = self._sources_and_people(item, opportunity, organization, run, outcome)
 
         if not created:
             opportunity.last_seen_at = utcnow()
@@ -306,35 +309,173 @@ class ResearchImporter:
             outcome.prospect_id = existing.id
             return outcome
 
+        lead = next((c for c in contacts if c.is_decision_maker), contacts[0] if contacts else None)
+        prospect = self._new_prospect(item, opportunity, organization, run, dedupe_key)
+        prospect.contact_id = lead.id if lead else None
+        self.session.flush()
+        outcome.prospect_id = prospect.id
+        return outcome
+
+    def _store_direct_item(self, index: int, checked: CheckedItem, run: ResearchRun) -> ItemOutcome:
+        """Store a startup, or add to the one that is known in any campaign.
+
+        It is known by its organization first, because a result may give another page of the same
+        website, and else by its page, because the user may have changed the website since.
+        """
+        item, demo = checked.item, run.is_demo
+        outcome = ItemOutcome(index, item.title, "imported", warnings=list(checked.warnings))
+        # Demo rows have a key of their own, because a key can be stored only once.
+        url_key = f"{item.kind.value}:{'demo:' if demo else ''}{normalize_url(item.url)}"
+        opportunity = self.session.scalars(
+            sa.select(Opportunity).where(Opportunity.url_normalized == url_key)
+        ).first()
+        known = None
+        if opportunity is not None:
+            same_page = Prospect.opportunity_id == opportunity.id
+            known = self._direct_prospect(item.kind, demo, same_page)
+        organization = self._organization(
+            item.organization, demo, own_rows=True, known=known.organization if known else None
+        )
+        same_organization = Prospect.organization_id == organization.id
+        prospect = self._direct_prospect(item.kind, demo, same_organization) or known
+        if prospect is not None:
+            organization = prospect.organization or organization
+            opportunity = prospect.opportunity or opportunity
+        if opportunity is None:
+            opportunity = self._new_opportunity(item, organization, url_key, demo)
+        else:
+            opportunity.last_seen_at = utcnow()
+            opportunity.description = opportunity.description or item.summary
+        self._update_direct(opportunity, checked)
+        self._sources_and_people(item, opportunity, organization, run, outcome, each_excerpt=True)
+
+        if prospect is not None:
+            outcome.outcome = "duplicate"
+            outcome.reason = "Already in your prospects."
+        else:
+            dedupe_key = f"{item.kind.value}:{organization.id}"
+            prospect = self._new_prospect(item, opportunity, organization, run, dedupe_key)
+            search = run_task(run).search
+            if search.position_id is not None:
+                request = DirectRequest(position=search.position_id, fields=search.fields)
+                prospect.direct_request = request.model_dump(mode="json")
+        prospect.contact_id = self._best_person(item.kind, organization)
+        self.session.flush()
+        outcome.prospect_id = prospect.id
+        return outcome
+
+    def _direct_prospect(
+        self, kind: ProspectKind, demo: bool, same: sa.ColumnElement[bool]
+    ) -> Prospect | None:
+        return self.session.scalars(
+            sa.select(Prospect)
+            .where(Prospect.kind == kind, Prospect.is_demo == demo, same)
+            .order_by(Prospect.id)
+        ).first()
+
+    def _update_direct(self, opportunity: Opportunity, checked: CheckedItem) -> None:
+        """Take over a newer sign or work, and a policy unless only the stored one is quoted."""
+        item = checked.item
+        if is_newer(checked.signal, read_signal(opportunity)):
+            opportunity.signal = checked.signal.model_dump(mode="json")
+            opportunity.title = item.title
+            opportunity.posted_at = item.posted_at
+        quote = item.application_policy_quote
+        if item.application_policy and (quote or not opportunity.application_policy_quote):
+            opportunity.application_policy = item.application_policy
+            opportunity.application_policy_quote = quote
+
+    def _best_person(self, kind: ProspectKind, organization: Organization) -> int | None:
+        people = self.session.scalars(
+            sa.select(Contact)
+            .where(Contact.organization_id == organization.id)
+            .order_by(Contact.id)
+        ).all()
+        best = min(people, key=lambda person: person_rank(kind, person.role_title), default=None)
+        return best.id if best else None
+
+    def _sources_and_people(
+        self,
+        item: ResultItem,
+        opportunity: Opportunity,
+        organization: Organization,
+        run: ResearchRun,
+        outcome: ItemOutcome,
+        *,
+        each_excerpt: bool = False,
+    ) -> list[Contact]:
+        for evidence in item.evidence:
+            self._evidence(
+                evidence.source_url,
+                run,
+                run.is_demo,
+                title=evidence.source_title,
+                source_type=evidence.source_type,
+                retrieved_at=evidence.retrieved_at,
+                excerpt=evidence.excerpt,
+                each_excerpt=each_excerpt,
+                opportunity_id=opportunity.id,
+                organization_id=organization.id,
+            )
+
+        retrieved_at = max(e.retrieved_at for e in item.evidence)
+        contacts = [
+            self._contact(contact, organization, run, retrieved_at, outcome)
+            for contact in item.contacts
+        ]
+        for channel in item.channels:
+            self._channel(channel, run, retrieved_at, outcome, organization=organization)
+        return contacts
+
+    def _new_prospect(
+        self,
+        item: ResultItem,
+        opportunity: Opportunity,
+        organization: Organization,
+        run: ResearchRun,
+        dedupe_key: str,
+    ) -> Prospect:
         if run.campaign_id is None:  # pragma: no cover - runs always have a campaign
             raise ResultFileError("The run has no campaign.")
-        lead = next((c for c in contacts if c.is_decision_maker), contacts[0] if contacts else None)
         prospect = Prospect(
             campaign_id=run.campaign_id,
             kind=item.kind,
             opportunity_id=opportunity.id,
             organization_id=organization.id,
-            contact_id=lead.id if lead else None,
             research_run_id=run.id,
             dedupe_key=dedupe_key,
             agent_notes=item.fit_notes,
-            is_demo=demo,
+            is_demo=run.is_demo,
         )
         self.session.add(prospect)
-        self.session.flush()
-        outcome.prospect_id = prospect.id
-        return outcome
+        return prospect
 
     # --- entities --------------------------------------------------------------------------
 
-    def _organization(self, data: ResultOrganization, demo: bool) -> Organization:
+    def _organization(
+        self,
+        data: ResultOrganization,
+        demo: bool,
+        *,
+        own_rows: bool = False,
+        known: Organization | None = None,
+    ) -> Organization:
+        """With `own_rows`, demo and real data never share an organization.
+
+        `known` is taken when no organization has the domain.
+        """
         domain = data.domain
         normalized = normalize_name(data.name, strip_legal_suffix=True)
         organization = None
+        domain_is_free = True
         if domain:
             organization = self.session.scalars(
                 sa.select(Organization).where(Organization.domain == domain)
             ).first()
+            if own_rows and organization is not None and organization.is_demo != demo:
+                # A domain can be stored only once, so this organization goes without it.
+                organization, domain_is_free = None, False
+        organization = organization or known
         if organization is None:
             candidates = self.session.scalars(
                 sa.select(Organization).where(
@@ -355,7 +496,7 @@ class ResearchImporter:
                 normalized_name=normalized,
                 org_type=OrganizationType(data.org_type),
                 country=data.country,
-                domain=domain,
+                domain=domain if domain_is_free else None,
                 website_url=data.website,
                 description=data.description,
                 is_demo=demo,
@@ -366,7 +507,7 @@ class ResearchImporter:
             organization.country = organization.country or data.country
             organization.website_url = organization.website_url or data.website
             organization.description = organization.description or data.description
-            if domain and not organization.domain:
+            if domain and domain_is_free and not organization.domain:
                 organization.domain = domain
         self.session.flush()
         return organization
@@ -386,6 +527,11 @@ class ResearchImporter:
             opportunity.deadline_at = opportunity.deadline_at or item.deadline_at
             opportunity.description = opportunity.description or item.summary
             return opportunity, False
+        return self._new_opportunity(item, organization, url_key, demo), True
+
+    def _new_opportunity(
+        self, item: ResultItem, organization: Organization, url_key: str, demo: bool
+    ) -> Opportunity:
         opportunity = Opportunity(
             organization_id=organization.id,
             kind=item.kind,
@@ -397,7 +543,7 @@ class ResearchImporter:
             url=item.url,
             url_normalized=url_key,
             source_name=self.source_name,
-            fingerprint=print_key,
+            fingerprint=fingerprint(item.kind.value, organization.name, item.title, item.country),
             posted_at=item.posted_at,
             deadline_at=item.deadline_at,
             requirements_text=item.requirements_text,
@@ -405,7 +551,7 @@ class ResearchImporter:
         )
         self.session.add(opportunity)
         self.session.flush()
-        return opportunity, True
+        return opportunity
 
     def _contact(
         self,
@@ -479,6 +625,7 @@ class ResearchImporter:
         retrieved_at: Any,
         excerpt: str | None,
         title: str | None = None,
+        each_excerpt: bool = False,
         **subject: int | None,
     ) -> None:
         record_evidence(
@@ -490,6 +637,7 @@ class ResearchImporter:
             title=title,
             run=run,
             demo=demo,
+            each_excerpt=each_excerpt,
             **subject,
         )
 

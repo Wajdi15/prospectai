@@ -279,12 +279,17 @@ def test_title_that_is_only_a_link_is_left_out(onboarded: TestClient, session: S
 
 def test_unusable_signal_url_names_no_domain(onboarded: TestClient, session: Session) -> None:
     prospect = make_startup(session)
-    for url in ("not a url", "https://[broken", "https://a b.example.com/", "x:y"):
-        set_signal(session, prospect, url=url)
-        body = direct_template(look_up(session, prospect))[1]
-        assert "I saw the news “Acme Example grows”." in body
+    url = "https://a b.example.com/"
+    set_signal(session, prospect, url=url)
+    body = direct_template(look_up(session, prospect))[1]
+    assert "I saw the news “Acme Example grows”." in body
     set_signal(session, prospect, url=url, type=SignalType.GROWING_TEAM)
     assert "I saw that your team is growing." in direct_template(look_up(session, prospect))[1]
+    # Without a web address there is no source, so the sign is not mentioned at all.
+    for url in ("not a url", "https://[broken", "x:y"):
+        prospect.opportunity.signal = {**prospect.opportunity.signal, "url": url}
+        session.commit()
+        assert "I saw" not in direct_template(look_up(session, prospect))[1]
 
 
 def test_title_with_a_risky_phrase_is_a_quote(onboarded: TestClient, session: Session) -> None:

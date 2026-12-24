@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import DIRECT_KINDS, ProspectKind, SignalType, WantedPosition
 from prospectai.db.models import Opportunity, Prospect, UserProfile
 from prospectai.paths import AppPaths
-from prospectai.schemas.direct import DirectRequest, DirectSignal, read_request, read_signal
+from prospectai.schemas.direct import (
+    DirectRequest,
+    DirectSignal,
+    published_on,
+    read_request,
+    read_signal,
+)
 from prospectai.schemas.research_api import KindCounts
 from prospectai.services.campaigns import DEFAULT_CAMPAIGN_NAMES
 from prospectai.services.contact_intel import ContactIntel
@@ -37,9 +43,24 @@ def test_signal_needs_a_date_or_a_year() -> None:
     assert DirectSignal.model_validate({**SIGNAL, "year": 2025}).year == 2025
 
 
-def test_signal_title_is_limited() -> None:
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"title": "x" * 301},
+        {"year": 1899},
+        {"year": 2101},
+        {"url": "not a url"},
+        {"url": "javascript:alert(1)"},
+        {"url": "http://127.0.0.1/news"},
+        {"url": f"https://example.com/{'x' * 2048}"},
+    ],
+)
+def test_signal_values_are_limited(wrong: dict[str, object]) -> None:
+    values = {**SIGNAL, "year": 2026, **wrong}
     with pytest.raises(ValidationError):
-        DirectSignal.model_validate({**SIGNAL, "title": "x" * 301, "year": 2026})
+        DirectSignal.model_validate(values)
+    # A row that was stored before the limit counts as no signal.
+    assert read_signal(Opportunity(signal=values)) is None
 
 
 def test_stored_values_are_read_back() -> None:
@@ -57,6 +78,23 @@ def test_unreadable_signal_is_none(stored: object) -> None:
 @pytest.mark.parametrize("stored", [None, {}, {"position": "boss"}, "internship"])
 def test_unreadable_request_is_none(stored: object) -> None:
     assert read_request(Prospect(direct_request=stored)) is None
+
+
+def test_published_date_of_a_signal() -> None:
+    posted = dt.datetime(2026, 11, 2, tzinfo=dt.UTC)
+
+    def published(posted_at: dt.datetime | None, **values: object) -> dt.date | None:
+        signal = {**SIGNAL, **values}
+        return published_on(Opportunity(signal=signal, posted_at=posted_at))
+
+    assert published(posted, date="2026-11-02") == dt.date(2026, 11, 2)
+    assert published(posted, date="2026-11-02", type="growing_team") == dt.date(2026, 11, 2)
+    # The page showed no date: the stored one says when it was read.
+    assert published(None, date="2026-11-02", type="growing_team") is None
+    # The work of a professor never has a posting date.
+    assert published(None, date="2026-11-02", type="project") == dt.date(2026, 11, 2)
+    assert published(None, year=2026, type="publication") is None
+    assert published(None) is None  # not readable
 
 
 def test_direct_kinds_have_names_and_counts() -> None:

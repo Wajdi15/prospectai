@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, 
 
 from prospectai.db.enums import SignalType, WantedPosition
 from prospectai.db.models import Opportunity, Prospect
+from prospectai.schemas.research import PublicUrl, Year
 
 
 class DirectSignal(BaseModel):
@@ -19,9 +20,10 @@ class DirectSignal(BaseModel):
     type: SignalType
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
     # The page that reports it, which is not necessarily the organization's own.
-    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    url: PublicUrl
+    # For a growing team whose page shows no date, the day it was read (see published_on).
     date: dt.date | None = None
-    year: int | None = None
+    year: Year | None = None
 
     @model_validator(mode="after")
     def _when_it_happened(self) -> Self:
@@ -29,6 +31,11 @@ class DirectSignal(BaseModel):
         if self.date is None and self.year is None:
             raise ValueError("A date or a year is required.")
         return self
+
+    @property
+    def known_year(self) -> int | None:
+        """The year, also when only the day is stored."""
+        return self.year or (self.date.year if self.date else None)
 
 
 class DirectRequest(BaseModel):
@@ -52,6 +59,19 @@ def _read(model: type[_Model], stored: object) -> _Model | None:
 
 def read_signal(opportunity: Opportunity) -> DirectSignal | None:
     return _read(DirectSignal, opportunity.signal)
+
+
+def published_on(opportunity: Opportunity) -> dt.date | None:
+    """The day the signal was published, if its page says so.
+
+    The import accepts a page about a growing team without a date and stores the day it was
+    read. `posted_at` stays empty then, and nothing may call that day the date of publication.
+    """
+    signal = read_signal(opportunity)
+    if signal is None:
+        return None
+    undated = signal.type is SignalType.GROWING_TEAM and opportunity.posted_at is None
+    return None if undated else signal.date
 
 
 def read_request(prospect: Prospect) -> DirectRequest | None:
