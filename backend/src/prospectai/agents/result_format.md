@@ -207,6 +207,12 @@ One entry of `items` for a professor, also with fictional data:
       "source_type": "official_website",
       "retrieved_at": "2026-12-15T09:32:00Z",
       "excerpt": "Research topics: query planning for shared databases"
+    },
+    {
+      "source_url": "https://cs.uni.example.org/data-systems",
+      "source_type": "official_website",
+      "retrieved_at": "2026-12-15T09:34:00Z",
+      "excerpt": "We build our prototypes in Python and PostgreSQL."
     }
   ],
   "contacts": [

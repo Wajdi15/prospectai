@@ -104,7 +104,6 @@ FIELDS: dict[str, tuple[str, ...]] = {
         "cryptomonnaies", "détection de fraude", "finance quantitative",
     ),
 }  # fmt: skip
-_BY_LABEL = {label.casefold(): terms for label, terms in FIELDS.items()}
 _LABELS = {label.casefold(): label for label in FIELDS}
 
 
@@ -137,6 +136,7 @@ def field_terms(fields: Iterable[str]) -> list[str]:
     """The terms of the chosen fields. A field the user added stands for itself."""
     terms: dict[str, str] = {}
     for name in (" ".join(field.split()) for field in fields):
-        for term in _BY_LABEL.get(name.casefold(), (name,) if name else ()):
+        label = _LABELS.get(name.casefold(), name)
+        for term in FIELDS.get(label, (name,) if name else ()):
             terms.setdefault(term.casefold(), term)
     return list(terms.values())

@@ -655,14 +655,25 @@ def test_professor_prompt_rules(onboarded: TestClient) -> None:
         "Never estimate it",
         "The page in `signal.url` and the profile page in `url` must both be in `evidence`",
         "When the university names no group, leave `group` out",
-        "Never make up a name",
+        "a group without a page of its own, give the page of the university that names it",
+        "Never make up a name or an address",
+        "and the page in `group.url` when there is a `group`",
+        "`url` is the profile of the one whose work is in `signal`, and that person comes first",
         "copied exactly",
+        # Such an office alone has no rank, so the professor would not be recognized.
+        "When a page gives several titles, copy the one that says that the person is a professor "
+        'or leads the group, for example "Prof. Dr.", and not only an office such as dean or '
+        "director of an institute",
         "`role_title` is that wording",
+        "Set `is_decision_maker` to true only for the people under 1",
         "never to the `channels` of the item",
         "Never guess or decode an address",
         '"name [at] …"',
         "An address for the whole university is the last choice",
         "only when the group or the professor has published",
+        "statement of the group about applications in general covers it",
+        '"Please do not send unsolicited applications"',
+        "One that is only about other positions does not",
         "A statement of the university, a faculty or a graduate school in general is not the "
         "group's statement",
         "`application_policy_quote`",
@@ -671,6 +682,8 @@ def test_professor_prompt_rules(onboarded: TestClient) -> None:
         "jobs. The request in rule 7 below and in the `rules` of the task to quote requirements "
         "does not apply here.",
         "Research Hunter",
+        "People, addresses and pages that only an advertised position names do not belong in "
+        "`contacts` or `channels`",
         "Social networks",
         "ResearchGate, Academia.edu, Google Scholar profiles",
         "never a source for people",
@@ -753,10 +766,14 @@ def test_professor_example_is_valid() -> None:
     assert DirectSignal.model_validate(item.signal.model_dump())
     # It follows the rules of the agent.
     assert item.signal.type in RESEARCH_WORK and item.signal.date is None
-    assert {item.signal.url, item.url} <= {evidence.source_url for evidence in item.evidence}
+    assert item.group is not None and item.group.name not in item.organization.name
+    pages = {evidence.source_url for evidence in item.evidence}
+    assert {item.group.url, item.signal.url, item.url} <= pages
+    for tool in ("Python", "PostgreSQL"):  # what the summary says is on one of these pages
+        assert tool in (item.summary or "")
+        assert any(tool in (evidence.excerpt or "") for evidence in item.evidence), tool
     assert item.organization.org_type == "university" and item.organization.domain
     assert same_site(domain_of(item.url) or "", item.organization.domain)
-    assert item.group is not None and item.group.name not in item.organization.name
     ranks = [person_rank(item.kind, person.role_title) for person in item.contacts]
     assert ranks == [1, 2]
     assert [person.is_decision_maker for person in item.contacts] == [True, False]

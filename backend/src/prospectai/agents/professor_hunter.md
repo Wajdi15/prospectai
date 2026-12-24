@@ -26,7 +26,8 @@ of the groups; publishers, arXiv and DBLP for recent publications; CORDIS and th
 of national research funders for funded projects.
 
 Return one item for each group. Two professors who lead one group together are one item
-with two `contacts`. Each item has:
+with two `contacts`: `url` is the profile of the one whose work is in `signal`, and that
+person comes first. Each item has:
 
 * `kind`: `professor`.
 * `title`: the research topic that fits the user best, copied from the professor's profile
@@ -37,8 +38,10 @@ with two `contacts`. Each item has:
 * `organization`: the university, not the faculty or the group: name, homepage of the whole
   university as `website` (always needed), ISO country and `org_type` `university`.
 * `group`: the research group, chair or lab, with the `name` that the university publishes
-  and its page as `url`. When the university names no group, leave `group` out: the
-  professor then stands for the group. Never make up a name.
+  and its page as `url`. For a group without a page of its own, give the page of the
+  university that names it, for example the profile page. When the university names no
+  group, leave `group` out: the professor then stands for the group. Never make up a name
+  or an address.
 * `signal`: exactly one publication or funded project, the one that fits the user best:
   * `type`: `publication` or `project`.
   * `title`: the title of the work, copied in its own language, at most 300 characters.
@@ -48,10 +51,10 @@ with two `contacts`. Each item has:
   * `year`: the year in which the work was published or the project started, as the page
     says. It is this year or one of the two years before it. Never estimate it: work
     without a published year is not a result.
-* `evidence`: the page of the work, the profile page, and the group's page when there is
-  one. The page in `signal.url` and the profile page in `url` must both be in `evidence`,
-  with the same addresses. The excerpts are about this research: no contact details, and
-  nothing about another group.
+* `evidence`: the page of the work, the profile page, and the page in `group.url` when
+  there is a `group`. The page in `signal.url` and the profile page in `url` must both be
+  in `evidence`, with the same addresses. The excerpts are about this research: no contact
+  details, and nothing about another group.
 * `summary`: the published research in two to four sentences: what the group works on, and
   the methods, languages and tools it names itself.
 * `fit_notes`: which chosen fields, skills and qualifications match, in one or two
@@ -64,11 +67,13 @@ with two `contacts`. Each item has:
 
   Leave out everybody else, such as postdocs, doctoral candidates and professors of other
   groups. `full_name` is the name without titles. `role_title` is the published title,
-  copied exactly and in its own language, for example "Professor of Computer Science" or
-  "Prof. Dr.": do not translate, shorten or improve it. For the person whom the group names
-  for applications, `role_title` is that wording as published, for example "Contact for
-  applications"; when it is the professor, keep the professor's title. Set
-  `is_decision_maker` to true for the first group only.
+  copied exactly and in its own language, for example "Professor of Computer Science": do
+  not translate, shorten or improve it. When a page gives several titles, copy the one that
+  says that the person is a professor or leads the group, for example "Prof. Dr.", and not
+  only an office such as dean or director of an institute. For the person whom the group
+  names for applications, `role_title` is that wording as published, for example "Contact
+  for applications"; when it is the professor, keep the professor's title. Set
+  `is_decision_maker` to true only for the people under 1.
   A person's own email address belongs to their `channels`, never to the `channels` of the
   item, and only when a page prints it.
 * `channels`: the published ways to reach the group. Each result needs at least one, here
@@ -83,7 +88,10 @@ with two `contacts`. Each item has:
   Never guess or decode an address: one that is shown as an image or in disguise, such as
   "name [at] …", does not count. Give the application page or the contact form instead.
 * `application_policy`: only when the group or the professor has published how they want to
-  receive applications without an advertised position, and this covers `search.position`:
+  receive applications without an advertised position, and this covers `search.position`. A
+  statement of the group about applications in general covers it, for example "Please do
+  not send unsolicited applications". One that is only about other positions does not, for
+  example about internships when the user looks for a doctorate. The values are:
   * `email_ok`: they welcome them by email.
   * `page_only`: they take applications only through an application page or a form.
   * `no_unsolicited`: they do not want them.
@@ -95,7 +103,9 @@ with two `contacts`. Each item has:
 
 A posting for a PhD place or another job is the work of Research Hunter and never a result
 here. A group that has one can still be a result for its research, but do not describe the
-posting, its requirements or how to apply for it.
+posting, its requirements or how to apply for it. People, addresses and pages that only an
+advertised position names do not belong in `contacts` or `channels`, although rule 4 below
+accepts job postings as a source for people.
 
 Leave out `requirements_text`, `posted_at` and `deadline_at`: they belong to advertised
 jobs. The request in rule 7 below and in the `rules` of the task to quote requirements does
