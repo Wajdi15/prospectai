@@ -48,7 +48,7 @@ from prospectai.schemas.direct import DirectRequest
 from prospectai.schemas.resume import ResumeTask
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.research_fields import field_terms
-from prospectai.services.resume import build
+from prospectai.services.resume import build, requirements
 from prospectai.services.resume.contact import has_email_or_phone, without_contact_details
 from prospectai.services.resume.requirements import (
     Requirement,
@@ -231,10 +231,12 @@ def test_a_title_that_continues_in_a_word_or_name_is_another_one() -> None:
 
 
 def test_many_similar_topics_stay_fast() -> None:
-    lines = [f"{'We use Python here ' * 5}{i}" for i in range(3000)]
+    """Comparing each one with every other one would take minutes."""
+    found = [(f"{'We use Python here ' * 5}{i}", 1) for i in range(20_000)]
     started = time.perf_counter()
-    organization_topics("\n".join(lines))
-    assert time.perf_counter() - started < 3
+    kept = requirements._without_beginnings(found)
+    assert time.perf_counter() - started < 5
+    assert 0 < len(kept) < len(found)
 
 
 def test_stored_work_of_a_professor_is_one_topic(
