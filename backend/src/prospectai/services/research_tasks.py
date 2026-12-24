@@ -117,6 +117,9 @@ def _check_wishes(spec: AgentSpec, request: RunRequest, profile: UserProfile) ->
         raise TaskError(f"{spec.title} does not search for this position: {label}.")
     if request.fields and request.agent not in AGENT_FIELDS:
         raise TaskError(f"{spec.title} does not use research fields.")
+    # The other agents get the names in their task, as they always did.
+    if request.organizations and AGENT_KIND[request.agent] in DIRECT_KINDS:
+        raise TaskError(f"{spec.title} does not use organization names.")
 
 
 def task_profile(profile: UserProfile, agent: ResearchAgent) -> TaskProfile:

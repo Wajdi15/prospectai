@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
     DIRECT_KINDS,
+    ProspectKind,
     QuotaPeriod,
     ResearchAgent,
     ResearchMode,
@@ -46,7 +47,12 @@ from prospectai.db.models import ResearchRun
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftResult
-from prospectai.schemas.research import AGENT_KIND, DIRECT_ITEM_FIELDS, ResearchResultDocument
+from prospectai.schemas.research import (
+    AGENT_KIND,
+    DIRECT_ITEM_FIELDS,
+    GROWTH_SIGNS,
+    ResearchResultDocument,
+)
 from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
 from prospectai.services.draft_tasks import DraftTaskError, ensure_startable
@@ -135,17 +141,31 @@ RESULT_MODELS: dict[ResearchAgent, type[BaseModel]] = {
 }
 
 
-def _without_direct_fields(schema: dict[str, Any]) -> None:
-    """Leave out what only startups and professors have.
+def _fit_to_kind(schema: dict[str, Any], kind: ProspectKind) -> None:
+    """Offer an agent only what its results can have.
 
-    The import rejects a contact form from any other agent, so Claude must not be offered it.
+    A contact form rejects a job, for example, and a publication is no growth sign of a startup.
+    The descriptions are replaced too: in the models they are written for all kinds.
     """
     definitions = schema["definitions"]
-    for name in DIRECT_ITEM_FIELDS:
-        del definitions["ResultItem"]["properties"][name]
-    for name in ("ResultSignal", "SignalType", "ResultGroup", "ApplicationPolicy"):
-        del definitions[name]
-    definitions["ResultChannel"]["properties"]["type"]["enum"].remove("contact_form")
+    item = definitions["ResultItem"]
+    if kind not in DIRECT_KINDS:
+        item["description"] = (
+            "One opportunity: a job posting, a client need or a research position."
+        )
+        for name in DIRECT_ITEM_FIELDS:
+            del item["properties"][name]
+        for name in ("ResultSignal", "SignalType", "ResultGroup", "ApplicationPolicy"):
+            del definitions[name]
+        definitions["ResultChannel"]["properties"]["type"]["enum"].remove("contact_form")
+    elif kind == ProspectKind.STARTUP:
+        item["description"] = "One startup to write to although no job is advertised."
+        del item["properties"]["group"]
+        del definitions["ResultGroup"]
+        signal = definitions["ResultSignal"]
+        signal["description"] = "The published growth sign of the startup."
+        del signal["properties"]["year"]
+        definitions["SignalType"]["enum"] = [sign.value for sign in GROWTH_SIGNS]
 
 
 def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:
@@ -172,8 +192,8 @@ def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) ->
 
     model = RESULT_MODELS.get(agent, ResearchResultDocument)
     schema = simplify(model.model_json_schema())
-    if model is ResearchResultDocument and AGENT_KIND.get(agent) not in DIRECT_KINDS:
-        _without_direct_fields(schema)
+    if agent in AGENT_KIND:
+        _fit_to_kind(schema, AGENT_KIND[agent])
     return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
 
 

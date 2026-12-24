@@ -77,9 +77,11 @@ def test_run_needs_role_and_position(onboarded: TestClient) -> None:
     assert refusal(onboarded) == missing
 
 
-def test_startup_hunter_takes_no_research_fields(onboarded: TestClient) -> None:
-    reason = refusal(onboarded, position="junior_job", fields=["Fintech"])
-    assert reason == "Startup Hunter does not use research fields."
+def test_startup_hunter_refuses_what_it_would_ignore(onboarded: TestClient) -> None:
+    fields = refusal(onboarded, position="junior_job", fields=["Fintech"])
+    assert fields == "Startup Hunter does not use research fields."
+    names = refusal(onboarded, position="junior_job", organizations=["Acme Example"])
+    assert names == "Startup Hunter does not use organization names."
 
 
 @pytest.mark.parametrize(
@@ -309,7 +311,12 @@ def test_prompt_contains_the_rules(onboarded: TestClient) -> None:
         "copied exactly",
         "`application_policy_quote`",
         "`search.exclude_organizations`",
-        "with the reason in `notes`",
+        "at most 300 characters; prefer the headline to a long sentence",
+        # The shared rules ask for these, but they describe an advertised job.
+        "Leave out `requirements_text`, `posted_at` and `deadline_at`",
+        "to quote requirements does not apply here",
+        "First say why there are few results",
+        'at most 15 companies as "Name: reason", separated by semicolons',
         "Never invent, guess",  # the shared rules
     ):
         assert rule in prompt, rule

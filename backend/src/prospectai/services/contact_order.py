@@ -156,6 +156,28 @@ HIRING_INFLUENCERS = (
     "personalmanager", "leiter personal", "leiterin personal", "leiter hr", "hr leiter",
     "hr leiterin",
 )  # fmt: skip
+# More of them by pattern, written as folded text (see _fold). Whom to ask about applications:
+_CONTACT = (
+    r"(?:(?:point of )?contact(?: person)?|kontakt(?:person)?|ansprech(?:partner(?:in)?|person)|"
+    r"personne de contact|interlocut(?:eur|rice))"
+)
+_APPLICATIONS = (
+    r"(?:applications|applicants|candidates|hiring|recruiting|recruitment|careers|"
+    r"bewerbungen|bewerber(?:innen)?|karriere|candidatures|candidats|recrutement)"
+)
+_PEOPLE_TEAM = r"(?:talent|people(?: culture)?|hr|hiring|recruiting|recruitment)"
+HIRING_PATTERNS = (
+    rf"{_CONTACT}(?: (?:for|fuer|pour))?(?: (?:job|the|die|les))? {_APPLICATIONS}",
+    r"applications? contact",
+    # "Talent Partner", "People Operations", "Hiring Lead"
+    rf"{_PEOPLE_TEAM} (?:(?:business )?partner(?:in)?|operations|ops|lead)",
+    r"(?:leiter|leiterin|leitung) (?:recruiting|personal|hr)",
+    r"(?:recruiting|personal|hr) ?(?:leiter|leiterin|leitung)",
+    r"(?:responsable|chargee?|partenaire)(?: (?:des|du|de))? "
+    r"(?:talents?|rh|recrutements?|candidatures)",
+    # "AI lead" the other way round, but not "Lead AI Trainer".
+    r"(?:ki|ia) lead|lead (?:ai|ki|ia|ml|machine learning|data)(?=$| (?:at|bei|chez)\b)",
+)
 HIRING_INFLUENCERS_ALONE = ("hr",)
 NOT_AN_INFLUENCER = (
     "sales", "marketing", "support", "customer", "vertrieb", "kundenservice", "protection",
@@ -367,7 +389,7 @@ _LEGAL = _words(LEGAL_FORMS)
 _OF = _words(OF_WORDS)
 _WHOLE_COMPANY = _words(WHOLE_COMPANY_HEADS)
 _NEVER_OF = _words(NEVER_OF_HEADS)
-_INFLUENCER = _any_of(HIRING_INFLUENCERS)
+_INFLUENCER = _any_of(HIRING_INFLUENCERS, *HIRING_PATTERNS)
 _INFLUENCER_ALONE = _words(HIRING_INFLUENCERS_ALONE)
 _NOT_INFLUENCER = _any_of(SUPPORT_AND_STUDENT_WORDS + NOT_AN_INFLUENCER)
 _PROFESSOR = _any_of(PROFESSOR_WORDS)

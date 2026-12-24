@@ -31,6 +31,16 @@ def test_exchange_folder_has_instructions_for_cowork_and_claude_code(
     assert "Cowork has no programmable interface" in (root / "COWORK.md").read_text("utf-8")
 
 
+def test_procedure_names_the_settings_that_only_some_tasks_have() -> None:
+    files = exchange_files()
+    for name in ("COWORK.md", "CLAUDE.md", ".claude/skills/prospectai-research/SKILL.md"):
+        text = " ".join(files[name].split())
+        assert (
+            "`search.exclude_urls`, and, if the task has them, `search.position` and "
+            "`search.exclude_organizations`)" in text
+        ), name
+
+
 def test_result_schema_file_matches_the_validator(client: TestClient, app_paths: AppPaths) -> None:
     schema = json.loads(
         (app_paths.exchange_root / "schemas/research_result.v1.schema.json").read_text("utf-8")

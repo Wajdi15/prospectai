@@ -492,6 +492,88 @@ def test_professor_patterns(title, rank):
     assert person_rank(ProspectKind.PROFESSOR, title) == rank
 
 
+# The person in charge of hiring, and a lead with the field after the word.
+PATTERNS_HIRING = {
+    "a contact for applications": {
+        "Contact for applications": 3,
+        "Contact person for job applications": 3,
+        "Point of contact for candidates": 3,
+        "Application contact": 3,
+        "Office Manager, contact for applications": 3,
+        "Ansprechpartnerin f\u00fcr Bewerbungen": 3,
+        "Ansprechpartner:in Bewerbungen": 3,
+        "Ansprechperson f\u00fcr Bewerbungen": 3,
+        "Kontakt f\u00fcr Bewerberinnen": 3,
+        "Contact pour les candidatures": 3,
+        "Interlocutrice candidatures": 3,
+        "Contact for press": OTHER,
+        "Contact for grant applications": OTHER,
+        "Applications Engineer": OTHER,
+        "Ansprechpartner f\u00fcr Presse": OTHER,
+        "Assistant to the contact for applications": OTHER,
+        "Former contact for applications": OTHER,
+    },
+    "a role in the people team": {
+        "Talent Partner": 3,
+        "Senior Talent Partner (Tech)": 3,
+        "People Partner": 3,
+        "People & Culture Partner": 3,
+        "HR Partnerin": 3,
+        "People Business Partner": 3,
+        "People Operations": 3,
+        "People Ops Manager": 3,
+        "Hiring Lead": 3,
+        "Recruiting Lead": 3,
+        "Leitung Recruiting": 3,
+        "Personalleitung": 3,
+        "HR-Leitung": 3,
+        "Partenaire RH": 3,
+        "Responsable des talents": 3,
+        "Charg\u00e9e des candidatures": 3,
+        "Partner": OTHER,
+        "Channel Partner Manager": OTHER,
+        "Operations": OTHER,
+        "Head of Operations": OTHER,
+        "People Operations Intern": OTHER,
+        "Talent Partner Assistant": OTHER,
+        "Reports to the Talent Partner": OTHER,
+        "ex-Talent Partner": OTHER,
+        "Leitung Vertrieb": OTHER,
+        "Responsable commercial": OTHER,
+        "CEO & Hiring Lead": 2,
+        "CTO, Hiring Lead": 1,
+    },
+    "a lead of AI or data": {
+        "Lead AI": 3,
+        "Lead AI at Example": 3,
+        "Lead KI": 3,
+        "Lead IA": 3,
+        "KI-Lead": 3,
+        "Lead Data": 3,
+        "Lead AI & Automation": 3,
+        "Lead AI Trainer": OTHER,
+        "Lead AI Sales": OTHER,
+        "Lead": OTHER,
+        "Lead Designer": OTHER,
+        "Lead Generation": OTHER,
+        "AI Engineer": OTHER,
+    },
+}
+
+
+@pytest.mark.parametrize(("title", "rank"), rule_cases(PATTERNS_HIRING))
+def test_hiring_patterns(title, rank):
+    assert person_rank(ProspectKind.STARTUP, title) == rank
+    assert person_rank(ProspectKind.CLIENT, title) == rank
+
+
+def test_hiring_words_do_not_change_a_professor():
+    for title in ("Talent Partner", "People Operations", "Hiring Lead", "Lead AI"):
+        assert person_rank(ProspectKind.PROFESSOR, title) == OTHER
+    assert person_rank(ProspectKind.PROFESSOR, "Contact for applications") == 2
+    assert person_rank(ProspectKind.PROFESSOR, "Contact person for candidates") == OTHER
+
+
 @pytest.mark.parametrize(
     ("title", "rank"),
     [
@@ -526,7 +608,20 @@ def test_other_addresses_are_not_for_applications(local):
 
 
 @pytest.mark.parametrize(
-    "word", ["former ", "prof ", "ceo of ", "ceo ", "bis ", "c.", "head of x "]
+    "word",
+    [
+        "former ",
+        "prof ",
+        "ceo of ",
+        "ceo ",
+        "bis ",
+        "c.",
+        "head of x ",
+        "contact for the ",
+        "people ",
+        "responsable des ",
+        "lead ",
+    ],
 )
 def test_long_titles_stay_fast(word):
     start = time.monotonic()

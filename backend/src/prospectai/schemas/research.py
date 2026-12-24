@@ -261,6 +261,10 @@ class ResultOrganization(_ResultModel):
         return domain_of(self.website) if self.website else None
 
 
+# The signals of a startup. The others belong to professors.
+GROWTH_SIGNS = (SignalType.FUNDING, SignalType.LAUNCH, SignalType.GROWING_TEAM)
+
+
 class ResultSignal(_ResultModel):
     """The published growth sign of a startup, or the publication or project of a professor."""
 

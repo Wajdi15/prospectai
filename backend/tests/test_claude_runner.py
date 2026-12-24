@@ -110,15 +110,32 @@ def test_structured_output_schema_drops_unsupported_constraints() -> None:
     assert "draft-07" in text and "#/definitions/" in text
 
 
+def assert_no_unused_definitions(schema: str) -> None:
+    used = set(re.findall(r"#/definitions/(\w+)", schema))
+    assert used == set(json.loads(schema)["definitions"])
+
+
+def test_startup_hunter_is_not_offered_what_belongs_to_professors() -> None:
+    schema = structured_output_schema(ResearchAgent.STARTUP_HUNTER)
+    definitions = schema["definitions"]
+    assert definitions["SignalType"]["enum"] == ["funding", "launch", "growing_team"]
+    assert set(definitions["ResultSignal"]["properties"]) == {"type", "title", "url", "date"}
+    assert "group" not in definitions["ResultItem"]["properties"]
+    text = json.dumps(schema)
+    for word in ("publication", "ResultGroup", "of a professor", "or professor"):
+        assert word not in text
+    assert_no_unused_definitions(text)
+
+
 def test_only_direct_agents_are_offered_the_fields_of_direct_applications() -> None:
-    direct = ("signal", "ResultGroup", "application_policy", "contact_form")
+    direct = ("signal", "application_policy", "contact_form")
     startup = json.dumps(structured_output_schema(ResearchAgent.STARTUP_HUNTER))
     assert all(f'"{name}"' in startup for name in direct)
     for agent in ("job_hunter", "client_hunter", "research_hunter", "company_researcher"):
         text = json.dumps(structured_output_schema(ResearchAgent(agent)))
-        assert not [name for name in direct if name in text]
-        used = set(re.findall(r"#/definitions/(\w+)", text))
-        assert used == set(json.loads(text)["definitions"])
+        assert not [name for name in (*direct, "ResultGroup") if name in text]
+        assert "to write to" not in text and "growth" not in text
+        assert_no_unused_definitions(text)
 
 
 def test_billing_variables_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:
