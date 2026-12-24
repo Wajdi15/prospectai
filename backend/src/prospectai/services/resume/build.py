@@ -216,7 +216,7 @@ def _put_back(folder: Path, stored_tex: str | None = None) -> None:
         try:
             with zipfile.ZipFile(kept) as archive:
                 old = {name: archive.read(name) for name in archive.namelist()}
-        except zipfile.BadZipFile:  # after a power cut: nothing can be put back
+        except zipfile.BadZipFile:  # emptied, or after a power cut: nothing can be put back
             old = {}
             keep_new = True
         else:
@@ -273,8 +273,12 @@ def write_output(
             _put_back(folder)
         raise
     # The new build counts from here on, so a problem with the kept files is no failure.
-    with contextlib.suppress(OSError):
+    try:
         (folder / KEPT_NAME).unlink()
+    except OSError:
+        # Emptied, they cannot take the place of this build when the next one fails.
+        with contextlib.suppress(OSError):
+            (folder / KEPT_NAME).write_bytes(b"")
     return folder
 
 

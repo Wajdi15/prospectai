@@ -357,6 +357,33 @@ def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, 
     assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"
 
 
+@pytest.mark.parametrize("pdf", [True, False])
+def test_kept_files_that_cannot_be_deleted_never_come_back(app_paths, monkeypatch, pdf):
+    """Build B was saved, but the files of A stayed next to it. A failing build C must not take
+    them for the last ones, and the LaTeX source of A and B is the same."""
+    row = {"tex": sha256_text("same")}
+    folder = write_output(app_paths, 7, result("A", tex="same"), store=lambda: None)
+    with monkeypatch.context() as patch:
+        cannot_delete(patch, folder / build.KEPT_NAME)
+        write_output(
+            app_paths,
+            7,
+            result("B", tex="same", pdf=pdf),
+            store=lambda: None,
+            stored_tex=row["tex"],
+        )
+    second = content(folder)
+    second.pop(build.KEPT_NAME, None)
+    assert ("resume.pdf" in second) is pdf
+
+    def fail() -> None:
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("C", tex="same"), store=fail, stored_tex=row["tex"])
+    assert content(folder) == second
+
+
 def test_damaged_kept_files_do_not_stop_the_next_build(app_paths):
     """After a power cut the file with the old ones can be empty."""
     folder = write_output(app_paths, 7, result("old"))

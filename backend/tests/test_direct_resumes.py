@@ -1101,7 +1101,7 @@ def test_older_files_do_not_come_back_under_a_newer_row(
         cannot_delete(patch, built.folder / build.KEPT_NAME)
         assert built.build(FakeRunner(log="newer")).status == ResumeStatus.PREPARED
     before, newer = built.state(), built.files()
-    assert newer.pop(build.KEPT_NAME) and newer["resume.tex"] != older["resume.tex"]
+    assert newer.pop(build.KEPT_NAME) == b"" and newer["resume.tex"] != older["resume.tex"]
     with monkeypatch.context() as patch:
         lock(patch, built.folder / name)
         with pytest.raises(ResumeError):
