@@ -10,11 +10,13 @@ prospect is checked on its own:
 3. The do-not-contact list wins over everything. Entries of a university cover its groups. For
    startups, professors and clients, a person with one listed address is not written to at
    another one and not greeted by name either. At a university with research groups an entry on
-   a person counts everywhere by name, and for every address that this person uses.
+   a person counts everywhere by name, and for every address that this person uses. An entry on
+   a group is one on everybody who leads it.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
 5. Startups and research groups have a waiting period of their own, and what they say about
-   applications counts (services/direct.py).
+   applications counts (services/direct.py). The address of a professor also waits where another
+   group shows it.
 6. Client messages are unsolicited marketing, so the country rules apply
    (services/outreach_rules.py). A missing country, a missing rule or a rule that depends on
    facts ProspectAI cannot check all mean "unknown": no draft.
@@ -171,6 +173,7 @@ class EligibilityChecker:
         universities = sa.select(Organization.parent_id).where(Organization.parent_id.is_not(None))
         self._universities = frozenset(session.scalars(universities.distinct()))
         self._listed_names: dict[int, list[tuple[str, SuppressionEntry]]] = {}
+        self._waiting_leaders: dict[int, list[direct.WaitingLeader]] = {}
 
     # --- data ------------------------------------------------------------------------------
 
@@ -186,14 +189,32 @@ class EligibilityChecker:
 
     def _listed_at(self, organization: Organization | None) -> list[tuple[str, SuppressionEntry]]:
         """The people on the list at a university with groups. Elsewhere nobody is known twice."""
-        if organization is None:
-            return []
-        id_ = organization.parent_id or organization.id
-        if id_ not in self._universities:
+        id_ = self._university_of(organization)
+        if id_ is None:
             return []
         if id_ not in self._listed_names:
             self._listed_names[id_] = direct.listed_names(self.session, self.suppression, id_)
         return self._listed_names[id_]
+
+    def _waiting_at(self, organization: Organization | None) -> list[direct.WaitingLeader]:
+        """Leaders of the other groups who got a message lately. Its own group waits as a whole."""
+        id_ = self._university_of(organization)
+        days = self.preferences.direct_cooldown_days
+        if organization is None or id_ is None or not days:
+            return []
+        if id_ not in self._waiting_leaders:
+            found = direct.waiting_leaders(self.session, id_, days, self.now)
+            self._waiting_leaders[id_] = found
+        return [
+            leader
+            for leader in self._waiting_leaders[id_]
+            if leader.person.organization_id != organization.id
+        ]
+
+    def _university_of(self, organization: Organization | None) -> int | None:
+        """Only a university with research groups has an id here."""
+        id_ = (organization.parent_id or organization.id) if organization else None
+        return id_ if id_ in self._universities else None
 
     def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
         rows = self.session.execute(
@@ -248,7 +269,9 @@ class EligibilityChecker:
         listed = direct.listed_people(self.suppression, prospect.kind, everyone, channels)
         # An address can be shown without the person who reads it, or with another one.
         names = self._listed_at(organization)
-        users = users_by_channel(self.session, (c for c, _ in channels)) if names else {}
+        waiting_leaders = self._waiting_at(organization) if is_direct else []
+        is_needed = bool(names or waiting_leaders)
+        users = users_by_channel(self.session, (c for c, _ in channels)) if is_needed else {}
         readers = {
             channel.id: [*([contact] if contact else []), *users.get(channel.id, [])]
             for channel, contact in channels
@@ -289,6 +312,12 @@ class EligibilityChecker:
                     )
                 if waiting:
                     result.block(EligibilityStatus.INELIGIBLE, waiting)
+                for reason in dict.fromkeys(
+                    leader.reason
+                    for leader in waiting_leaders
+                    if leader.is_one_of(readers[channel.id])
+                ):
+                    result.block(EligibilityStatus.INELIGIBLE, reason)
             if cooldown_hit is not None and organization is not None:
                 result.block(
                     EligibilityStatus.INELIGIBLE,

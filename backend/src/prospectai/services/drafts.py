@@ -527,8 +527,11 @@ def mark_sent(
     profile = ProfileService(session).get()
     session.flush()
     # The waiting period starts for every prospect of the organization, not only for this one.
-    if prospect.organization_id is not None:
-        recheck(session, profile, preferences, organization_id=prospect.organization_id)
+    # At a university other groups can show the address of the same professor.
+    organization = prospect.organization
+    if organization is not None:
+        place = organization.parent_id or organization.id
+        recheck(session, profile, preferences, organization_id=place)
     else:
         recheck(session, profile, preferences, prospect_ids=[prospect.id])
     session.commit()

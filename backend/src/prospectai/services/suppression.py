@@ -132,8 +132,9 @@ class SuppressionIndex:
 
     @property
     def lists_people(self) -> bool:
-        """Whether anybody is listed by name or by an exact address."""
-        return any(k in (SuppressionKind.CONTACT, SuppressionKind.EMAIL) for k, _ in self.entries)
+        """Whether anybody can be listed: by name, by an exact address, or as the one who leads a
+        research group. A domain says nothing about people."""
+        return any(kind != SuppressionKind.DOMAIN for kind, _ in self.entries)
 
     def match_person(self, contact_id: int, addresses: Iterable[str]) -> SuppressionEntry | None:
         """An entry on the person or on one of their exact addresses.

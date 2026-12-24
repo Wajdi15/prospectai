@@ -62,6 +62,7 @@ from prospectai.schemas.drafts import (
 from prospectai.services.direct import (
     is_own_work,
     known_addresses,
+    leaders_of_listed_groups,
     organization_label,
     own_evidence,
     waiting_email_runs,
@@ -105,7 +106,7 @@ from prospectai.services.resume.organization_copy import (
 )
 from prospectai.services.resume.postings import PostingError
 from prospectai.services.robots import RobotsCache
-from prospectai.services.suppression import listed_contacts
+from prospectai.services.suppression import SuppressionIndex, listed_contacts
 
 DRAFT_RULES = [
     "Write only the message body: a greeting, the message and a closing phrase such as "
@@ -186,9 +187,14 @@ class _Texts:
 def _listed_names(session: Session, organization: Organization | None) -> ListedNames:
     """The do-not-contact list, for texts about this organization.
 
+    For a research group it includes whoever leads a listed group of the same university.
     Everybody else at the organization, its parent and the parent's other groups keeps their name.
     """
     listed, organizations = listed_contacts(session), with_university(organization)
+    if organization is not None and organization.parent_id is not None:
+        index = SuppressionIndex.load(session)
+        leaders = leaders_of_listed_groups(session, index, organization.parent_id)
+        listed = list(dict.fromkeys([*listed, *(leader for leader, _ in leaders)]))
     names = [row.name for row in organizations]
     # News often leave out "GmbH", and then the company can look like the founder's last name.
     kept = [*names, *(normalize_name(name, strip_legal_suffix=True) for name in names)]

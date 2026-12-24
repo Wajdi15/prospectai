@@ -43,6 +43,7 @@ from prospectai.services.contact_order import (
     ORDERED_KINDS,
     channel_rank,
     is_application_address,
+    leads_group,
     person_rank,
 )
 from prospectai.services.contact_store import (
@@ -367,12 +368,53 @@ def listed_people(
     return {id_: entry for id_, entry in entries if entry is not None}
 
 
+def group_leaders(session: Session, university_id: int) -> dict[int, list[Contact]]:
+    """Who stands for each research group of a university, by the id of the group.
+
+    A group is the people who lead it, and whoever its prospect is about.
+    """
+    here = Organization.parent_id == university_id
+    mains = set(
+        session.scalars(
+            sa.select(Prospect.contact_id)
+            .join(Organization, Prospect.organization_id == Organization.id)
+            .where(Prospect.kind == ProspectKind.PROFESSOR, here)
+        )
+    )
+    people = session.scalars(
+        sa.select(Contact)
+        .join(Organization, Contact.organization_id == Organization.id)
+        .where(here)
+        .order_by(Contact.id)
+    )
+    found: dict[int, list[Contact]] = {}
+    for person in people:
+        if leads_group(person.role_title) or person.id in mains:
+            found.setdefault(person.organization_id, []).append(person)
+    return found
+
+
+def leaders_of_listed_groups(
+    session: Session, suppression: SuppressionIndex, university_id: int
+) -> list[tuple[Contact, SuppressionEntry]]:
+    """An entry on a group is one on everybody who leads it, wherever their address is shown."""
+    if not suppression.lists_people:
+        return []
+    return [
+        (leader, entry)
+        for group_id, leaders in group_leaders(session, university_id).items()
+        if (entry := suppression.match(organization_ids=(group_id,))) is not None
+        for leader in leaders
+    ]
+
+
 def listed_names(
     session: Session, suppression: SuppressionIndex, university_id: int
 ) -> list[tuple[str, SuppressionEntry]]:
     """Everybody on the do-not-contact list at a university or in one of its groups.
 
-    A person can be stored at several of these places, and the user listed the one they saw.
+    A person can be stored at several of these places, and the user listed the one they saw, or
+    the group that this person leads.
     """
     if not suppression.lists_people:
         return []
@@ -384,11 +426,13 @@ def listed_names(
         .order_by(Contact.id)
     ).all()
     used = channels_by_user(session, [person.id for person in people])
+    of_groups = leaders_of_listed_groups(session, suppression, university_id)
+    entries = {leader.id: entry for leader, entry in of_groups}
     listed = []
     for person in people:
         channels = used.get(person.id, [])
         addresses = [c.value for c in channels if c.channel_type in EMAIL_TYPES]
-        entry = suppression.match_person(person.id, addresses)
+        entry = suppression.match_person(person.id, addresses) or entries.get(person.id)
         if entry is not None:
             listed.append((person.full_name, entry))
     return listed
@@ -445,6 +489,50 @@ def waiting_reason(
         f"You wrote to {organization_label(organization)} on {last:%Y-%m-%d}. "
         f"New direct messages wait {days} days (Settings → Outreach)."
     )
+
+
+@dataclass(frozen=True)
+class WaitingLeader:
+    """Somebody who leads a group to which the user wrote within the waiting period."""
+
+    person: Contact
+    reason: str
+
+    def is_one_of(self, people: Iterable[Contact]) -> bool:
+        """The same professor can be stored in several groups."""
+        name = self.person.full_name
+        return any(
+            person.id == self.person.id or compare_names(person.full_name, name) == Names.EQUAL
+            for person in people
+        )
+
+
+def waiting_leaders(
+    session: Session, university_id: int, days: int, now: datetime
+) -> list[WaitingLeader]:
+    """Whose addresses wait at every group of the university, not only at their own.
+
+    An office is not among them: it also works for groups that got no message.
+    """
+    written_to = sa.select(Prospect.organization_id).join(Draft, Draft.prospect_id == Prospect.id)
+    groups = session.scalars(
+        sa.select(Organization)
+        .where(
+            Organization.parent_id == university_id,
+            Organization.id.in_(written_to.where(Draft.sent_at.is_not(None))),
+        )
+        .order_by(Organization.id)
+    )
+    reasons = {group.id: waiting_reason(session, group, days, now) for group in groups}
+    if not any(reasons.values()):
+        return []
+    leaders = group_leaders(session, university_id)
+    return [
+        WaitingLeader(person, reason)
+        for group_id, reason in reasons.items()
+        if reason is not None
+        for person in leaders.get(group_id, [])
+    ]
 
 
 def policy_reason(opportunity: Opportunity | None) -> str | None:

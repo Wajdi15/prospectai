@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -13,13 +14,19 @@ from sqlalchemy.orm import Session
 from prospectai.db.base import utcnow
 from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact, ContactChannel, Evidence, Organization, Prospect
+from prospectai.paths import AppPaths
 from prospectai.schemas.direct import read_signal
 from prospectai.services.contact_store import record_channel
 from prospectai.services.direct import own_evidence
+from tests.direct_data import record_sent
 from tests.research_data import new_run
+from tests.test_direct_email_task import shown
 from tests.test_direct_limits import (
     LISTED,
+    WAIT,
     do_not_contact,
+    send,
+    start_run,
     suggested,
     values,
     write_to,
@@ -621,6 +628,154 @@ def test_office_of_a_listed_secretary(
         found = by_value(eligibility(onboarded, prospect.id))
         assert found.pop(OFFICE)["reasons"] == [LISTED]
         assert [c["status"] for c in found.values()] == ["eligible"]
+
+
+# --- a group that must not be written to ----------------------------------------------------
+
+
+def helper(name: str = "Robin Sample", address: str = ROBIN) -> dict[str, Any]:
+    """Robin again, who leads the Robotics Group and also answers questions about Sam's group."""
+    return person(
+        name, "Contact for applications", source_url=GROUP, channels=[own(address, GROUP)]
+    )
+
+
+def two_groups(
+    client: TestClient, session: Session, *, robotics_first: bool, contact: dict[str, Any]
+) -> tuple[Prospect, Prospect]:
+    """Sam's prospect and Robin's, whichever was stored first."""
+    items = [professor(contacts=[sam(own(SAM)), contact]), other_professor()]
+    import_professors(client, *(reversed(items) if robotics_first else items))
+    found = {prospect.organization.name: prospect for prospect in prospects(session)}
+    return found["Data Systems Group"], found["Robotics Group"]
+
+
+def block_group(client: TestClient, prospect: Prospect) -> None:
+    body = {"kind": "organization", "value": str(prospect.organization_id), "reason": "They asked"}
+    assert client.post("/api/outreach/suppression", json=body).status_code == 201
+
+
+def statuses(client: TestClient, prospect: Prospect) -> dict[str, str]:
+    return {c["value"]: c["status"] for c in eligibility(client, prospect.id)["channels"]}
+
+
+OPEN, CLOSED = "eligible", "ineligible"
+
+
+@pytest.mark.parametrize("robotics_first", [True, False])
+@pytest.mark.parametrize("contact", [helper(), helper(address=KIM), helper("R. Sample")])
+def test_leader_of_a_blocked_group(
+    onboarded: TestClient, session: Session, robotics_first: bool, contact: dict[str, Any]
+) -> None:
+    """Robin is the group that asked not to be written to, wherever the address is shown."""
+    sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=contact)
+    (address,) = (channel["value"] for channel in contact["channels"])
+    run = new_run(onboarded, "research_hunter")
+    (job,) = import_into(onboarded, run, research_item(channels=[own(ROBIN, SITE)]))
+    block_group(onboarded, robins)
+    found = eligibility(onboarded, sams.id)
+    assert statuses(onboarded, sams) == {SAM: OPEN, address: CLOSED, OFFICE: OPEN}
+    assert by_value(found)[address]["reasons"] == [LISTED]
+    assert (suggested(found), found["greets"]) == (SAM, "Sam Sample")
+    refused = write_to(onboarded, sams, address)
+    assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+    assert statuses(onboarded, robins) == {ROBIN: CLOSED, OFFICE: CLOSED}
+    advertised = session.get(Prospect, job["prospect_id"])
+    assert statuses(onboarded, advertised) == {ROBIN: CLOSED}
+    # The office of the department is also Sam's.
+    assert write_to(onboarded, sams, OFFICE).status_code == 201
+
+
+@pytest.mark.parametrize("robotics_first", [True, False])
+def test_group_of_somebody_who_helps_a_blocked_group(
+    onboarded: TestClient, session: Session, robotics_first: bool
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=helper())
+    block_group(onboarded, sams)
+    assert set(statuses(onboarded, sams).values()) == {CLOSED}
+    assert statuses(onboarded, robins) == {ROBIN: OPEN, OFFICE: OPEN}
+    assert write_to(onboarded, robins, ROBIN).status_code == 201
+
+
+def test_main_contact_without_a_title_stands_for_the_group(
+    onboarded: TestClient, session: Session
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=True, contact=helper())
+    robins.contact.role_title = None
+    session.commit()
+    block_group(onboarded, robins)
+    assert statuses(onboarded, sams) == {SAM: OPEN, ROBIN: CLOSED, OFFICE: OPEN}
+
+
+def test_blocked_leader_is_not_named_to_claude(
+    onboarded: TestClient, session: Session, app_paths: AppPaths
+) -> None:
+    text = "Builds databases together with Robin Sample. The prototypes are written in Python."
+    import_professors(onboarded, professor(summary=text), other_professor())
+    sams, robins = prospects(session)
+    run = start_run(onboarded, sams, SAM)
+    assert "together with Robin Sample" in shown(app_paths, run)
+    assert onboarded.post(f"/api/research/runs/{run['id']}/cancel").status_code == 200
+    block_group(onboarded, robins)
+    written = shown(app_paths, start_run(onboarded, sams, SAM))
+    assert "Builds databases" in written and "Robin" not in written
+
+
+def waits(prospect: Prospect, days_ago: int = 0) -> str:
+    day = utcnow() - timedelta(days=days_ago)
+    name = f"{prospect.organization.name}, Example University"
+    return f"You wrote to {name} on {day:%Y-%m-%d}. {WAIT.format(days=90)}"
+
+
+@pytest.mark.parametrize("robotics_first", [True, False])
+@pytest.mark.parametrize("sent_to", [ROBIN, OFFICE])
+def test_leader_of_a_group_that_was_written_to(
+    onboarded: TestClient, session: Session, robotics_first: bool, sent_to: str
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=helper())
+    send(onboarded, robins, sent_to)
+    found = by_value(eligibility(onboarded, sams.id))
+    assert statuses(onboarded, sams) == {SAM: OPEN, ROBIN: CLOSED, OFFICE: OPEN}
+    assert found[ROBIN]["reasons"] == [waits(robins)]
+    refused = write_to(onboarded, sams, ROBIN)
+    assert refused.status_code == 409 and waits(robins) in refused.json()["detail"]
+    assert write_to(onboarded, sams, OFFICE).status_code == 201
+
+
+@pytest.mark.parametrize("robotics_first", [True, False])
+def test_group_of_somebody_who_helps_a_group_that_was_written_to(
+    onboarded: TestClient, session: Session, robotics_first: bool
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=robotics_first, contact=helper())
+    send(onboarded, sams, SAM)
+    assert statuses(onboarded, robins) == {ROBIN: OPEN, OFFICE: OPEN}
+    assert write_to(onboarded, robins, ROBIN).status_code == 201
+
+
+@pytest.mark.parametrize(("days_ago", "status"), [(89, CLOSED), (91, OPEN)])
+def test_waiting_for_a_leader_ends(
+    onboarded: TestClient, session: Session, days_ago: int, status: str
+) -> None:
+    sams, robins = two_groups(onboarded, session, robotics_first=True, contact=helper())
+    record_sent(session, robins, days_ago=days_ago)
+    assert statuses(onboarded, sams)[ROBIN] == status
+    # An answer to an advertised position never waits, as before.
+    run = new_run(onboarded, "research_hunter")
+    (job,) = import_into(onboarded, run, research_item(channels=[own(ROBIN, SITE)]))
+    assert statuses(onboarded, session.get(Prospect, job["prospect_id"])) == {ROBIN: OPEN}
+
+
+def test_lists_show_at_once_that_a_leader_was_written_to(
+    onboarded: TestClient, session: Session
+) -> None:
+    """The stored status of the other groups changes too, without opening the prospect."""
+    items = professor(contacts=[sam(), helper()], channels=[]), other_professor()
+    import_professors(onboarded, *items)
+    sams, robins = prospects(session)
+    assert sams.eligibility_status == OPEN
+    send(onboarded, robins, ROBIN)
+    session.expire_all()
+    assert (sams.eligibility_status, sams.eligibility_reasons) == (CLOSED, [waits(robins)])
 
 
 # --- offices that groups share --------------------------------------------------------------
