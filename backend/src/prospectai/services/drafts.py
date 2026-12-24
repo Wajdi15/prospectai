@@ -311,11 +311,12 @@ def to_eml(recipient: str, subject: str, text: str, attachment: Attachment | Non
 # --- lifecycle ------------------------------------------------------------------------------
 
 
-def warnings_for(prospect: Prospect | None, subject: str, body: str) -> list[str]:
+def warnings_for(prospect: Prospect | None, draft: Draft) -> list[str]:
     """Sentences to confirm. An advertised job may be named, so other prospects have none."""
     if prospect is None or prospect.kind not in DIRECT_KINDS:
         return []
-    return text_warnings(subject, body)
+    # A résumé can be chosen only where the message can carry one.
+    return text_warnings(draft.subject, draft.body, has_file=draft.resume_id is not None)
 
 
 def ensure_nobody_listed_is_named(target: DraftTarget, subject: str, body: str) -> None:
@@ -360,13 +361,13 @@ def new_draft(
         recipient_name=channel.contact.full_name if channel.contact else None,
         subject=subject,
         body=body,
-        warnings=warnings_for(target.prospect, subject, body),
         language=language,
         resume_id=choices[0].id if choices else None,
         evidence_ids=evidence if evidence is not None else evidence_ids(session, target),
         requirements=[r.value for r in channel.requirements],
         is_demo=target.prospect.is_demo,
     )
+    draft.warnings = warnings_for(target.prospect, draft)
     session.add(draft)
     session.flush()
     return draft
@@ -462,7 +463,7 @@ def update_draft(
             raise DraftError("The message cannot be empty.")
         draft.body = body.strip()[:MAX_BODY]
     prospect = session.get(Prospect, draft.prospect_id)
-    draft.warnings = warnings_for(prospect, draft.subject, draft.body)
+    draft.warnings = warnings_for(prospect, draft)
     # Any change needs a new review before it can be exported.
     draft.status = DraftStatus.DRAFT
     draft.approved_at = None

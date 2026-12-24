@@ -3,8 +3,9 @@
 * The template and its greeting. They state only what is stored: nobody claims that a job is
   advertised or that the user read something. Titles come from web pages, so they are cleaned and
   quoted, and a link is never copied.
-* Warnings about sentences that do claim it, whoever wrote them. The user may know better, so a
-  sentence is only marked and must be confirmed (services/drafts.py).
+* Warnings about sentences that do claim it, or that something is attached when no file goes out,
+  whoever wrote them. The user may know better, so a sentence is only marked and must be confirmed
+  (services/drafts.py).
 * The do-not-contact list, for every kind of prospect: the check for people who are on it by the
   time a text is used, and the removal of their names from what Claude gets to see.
 """
@@ -14,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from prospectai.db.enums import (
     ProspectKind,
@@ -25,6 +26,7 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import Contact, UserProfile
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
+from prospectai.services import attachment_phrases
 from prospectai.services.contact_order import is_professor
 from prospectai.services.cv_extraction import SKILLS
 from prospectai.services.direct import is_own_work
@@ -292,6 +294,10 @@ def direct_template(target: DraftTarget) -> tuple[str, str]:
 MAX_SENTENCE = 200
 ADVERTISED = "This sentence says that a job is advertised: “{}”. Keep it only if it is true."
 WAS_READ = "This sentence says that you read something: “{}”. Keep it only if it is true."
+ATTACHED = (
+    "This sentence says that something is attached: “{}”. This message goes out without a file. "
+    "Keep it only if you add one yourself."
+)
 
 # Patterns are written without accents, in lower case and with "'": the text is brought into that
 # form first. Every repetition has an upper limit, so that long texts stay fast. "¤" stands for a
@@ -527,13 +533,27 @@ def _any(*phrases: Iterable[str]) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w-])(?:{alternatives})(?![\w-])", re.IGNORECASE)
 
 
+class _Check(NamedTuple):
+    message: str
+    facts: re.Pattern[str]
+    # These count only when no word of `unless` stands in the same clause.
+    statements: re.Pattern[str] | None = None
+    unless: re.Pattern[str] = _CONDITION
+
+
 _CHECKS = (
-    (
+    _Check(
+        ADVERTISED,
         _any(_ENGLISH_AD, _FRENCH_AD, _GERMAN_AD),
         _any(_FRENCH_STATEMENT, _GERMAN_STATEMENT),
-        ADVERTISED,
     ),
-    (_any(_ENGLISH_READ, _FRENCH_READ, _GERMAN_READ), None, WAS_READ),
+    _Check(WAS_READ, _any(_ENGLISH_READ, _FRENCH_READ, _GERMAN_READ)),
+)
+_FILE_CHECK = _Check(
+    ATTACHED,
+    _any(attachment_phrases.CLAIMS),
+    _any(attachment_phrases.UNLESS_OFFERED),
+    _any(attachment_phrases.OFFERS),
 )
 _APOSTROPHES = "\u2019\u2018\u02bc`\u00b4\u2032\uff07"
 _SAME = str.maketrans(dict.fromkeys(_APOSTROPHES, "'") | dict.fromkeys("\u2010\u2011", "-"))
@@ -610,18 +630,16 @@ def _sentences(text: str) -> Iterator[tuple[str, str]]:
     yield text[start:], plain[start:]
 
 
-def _is_condition(plain: str, phrase: re.Match[str]) -> bool:
+def _is_condition(unless: re.Pattern[str], plain: str, phrase: re.Match[str]) -> bool:
     """Whether a word such as "falls" stands in the clause of the phrase, up to its end."""
     clause = max(plain.rfind(mark, 0, phrase.start()) for mark in ",;:") + 1
-    return bool(_CONDITION.search(plain, clause, phrase.end()))
+    return bool(unless.search(plain, clause, phrase.end()))
 
 
-def _find(
-    facts: re.Pattern[str], statements: re.Pattern[str] | None, plain: str
-) -> tuple[int, int] | None:
+def _find(check: _Check, plain: str) -> tuple[int, int] | None:
     """Where the phrase is, also when a quotation mark or bracket is in the middle.
 
-    `statements` count only without a condition: "sobald eine Stelle ausgeschrieben wird".
+    A statement counts only without a condition: "sobald eine Stelle ausgeschrieben wird".
     """
     kept: list[int] = []
     for index, char in enumerate(plain):
@@ -629,10 +647,10 @@ def _find(
         if char not in _SKIPPED and not doubled:
             kept.append(index)
     plain = "".join(plain[index] for index in kept)
-    phrase = facts.search(plain)
-    if phrase is None and statements is not None:
-        found = statements.finditer(plain)
-        phrase = next((match for match in found if not _is_condition(plain, match)), None)
+    phrase = check.facts.search(plain)
+    if phrase is None and check.statements is not None:
+        found = check.statements.finditer(plain)
+        phrase = next((m for m in found if not _is_condition(check.unless, plain, m)), None)
     return (kept[phrase.start()], kept[phrase.end() - 1] + 1) if phrase else None
 
 
@@ -645,14 +663,18 @@ def _shown(sentence: str, start: int, end: int) -> str:
     return f"{sentence[: MAX_SENTENCE - 1].rstrip()}…"
 
 
-def text_warnings(subject: str, body: str) -> list[str]:
-    """One text per risky sentence and kind of claim, in the order of the message."""
+def text_warnings(subject: str, body: str, *, has_file: bool = True) -> list[str]:
+    """One text per risky sentence and kind of claim, in the order of the message.
+
+    `has_file`: whether a résumé goes out with the message, so that it may say so.
+    """
+    checks = _CHECKS if has_file else (*_CHECKS, _FILE_CHECK)
     found = []
     for text in (subject, body):
         for sentence, plain in _sentences(text):
-            for facts, statements, message in _CHECKS:
-                if place := _find(facts, statements, plain):
-                    found.append(message.format(_shown(sentence, *place)))
+            for check in checks:
+                if place := _find(check, plain):
+                    found.append(check.message.format(_shown(sentence, *place)))
     return list(dict.fromkeys(found))
 
 

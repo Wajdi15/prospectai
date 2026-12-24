@@ -817,13 +817,175 @@ def test_long_sentence_is_cut_around_the_phrase() -> None:
         "»a ",
         "(a. A ",
         "zur 3. A ",
+        "my cv ",
+        "attached ",
+        "I attached a ",
+        "find the ",
+        "mon CV est ",
+        "ich habe meinen Lebenslauf ",
+        "im Anhang ",
+        "lebenslauf",
     ],
 )
 def test_long_text_stays_fast(unit: str) -> None:
     body = "I " + (unit * 8000)[:7990] + " x"
     started = time.perf_counter()
-    text_warnings("Hello", body)
+    text_warnings("Hello", body, has_file=False)
     assert time.perf_counter() - started < 2
+
+
+def attached(sentence: str) -> str:
+    return (
+        f"This sentence says that something is attached: “{sentence}”. This message goes out "
+        "without a file. Keep it only if you add one yourself."
+    )
+
+
+ATTACHED = [
+    "My résumé is attached.",
+    "My resume is attached to this email.",
+    "My CV, with two projects, is attached.",
+    "Please find my CV attached.",
+    "Please find attached my résumé.",
+    "Please find attached some information about me.",
+    "Please see attached.",
+    "You can find my résumé attached.",
+    "I have attached my résumé.",
+    "I've also attached a one-page PDF of my CV.",
+    "I attached it for you.",
+    "I attach my CV.",
+    "I am attaching my CV and my transcripts.",
+    "I am sending you my CV, which I have attached.",
+    "Attached is my résumé.",
+    "Attached you will find my CV.",
+    "Attached: my CV.",
+    "The attached résumé shows my projects.",
+    "My attached CV has the details.",
+    "As you can see in the attached file, I like databases.",
+    "Everything is in the attachment.",
+    "See the attachments for details.",
+    "I would like to send you my CV as an attachment.",
+    "I enclose my CV.",
+    "Enclosed is a copy of my diploma.",
+    "Please find enclosed my application documents.",
+    "If you want to know more, my résumé is attached.",
+    "Attachment: CV",
+    "I included my CV with this email.",
+    "My CV comes with this message.",
+    "My CV and my transcripts are both attached for your convenience.",
+    "I am sending my CV as a PDF attachment.",
+    "My CV (attached) has more.",
+    "CV attached",
+    "Mon CV est en pièce jointe.",
+    "Vous trouverez mon CV ci-joint.",
+    "Vous trouverez ci-joint mon CV.",
+    "Veuillez trouver ci-jointe ma lettre.",
+    "Les documents ci-joints donnent plus de détails.",
+    "Vous trouverez mon CV en annexe.",
+    "Vous trouverez mon CV dans la pièce jointe.",
+    "Mon CV est joint à ce message.",
+    "Mon CV est en PJ.",
+    "Je joins mon CV à ce message.",
+    "Je vous joins également mon dossier.",
+    "J'ai joint mon CV.",
+    "Je me permets de vous envoyer mon CV en pièce jointe.",
+    "Le CV joint présente mes projets.",
+    "Je vous envoie mon CV, que j'ai joint.",
+    "Si vous voulez en savoir plus, mon CV est ci-joint.",
+    "Je vous ai joint mon CV.",
+    "Mon CV est en pièce-jointe.",
+    "Pièce jointe : CV",
+    "Mein Lebenslauf ist im Anhang.",
+    "Im Anhang finden Sie meinen Lebenslauf.",
+    "Meinen Lebenslauf finden Sie im Anhang dieser E-Mail.",
+    "Anbei mein Lebenslauf.",
+    "Anbei sende ich Ihnen meine Unterlagen.",
+    "Ich habe meinen Lebenslauf angehängt.",
+    "Ich habe Ihnen meinen Lebenslauf und zwei Zeugnisse beigefügt.",
+    "Mein Lebenslauf ist beigefuegt.",
+    "Ich füge meinen Lebenslauf bei.",
+    "Meinen Lebenslauf hänge ich an.",
+    "Der angehängte Lebenslauf zeigt meine Projekte.",
+    "In der Anlage finden Sie meine Bewerbungsunterlagen.",
+    "Mehr steht in meinem beiliegenden Lebenslauf.",
+    "Weitere Details: siehe Anhang.",
+    "Ich sende Ihnen meinen Lebenslauf als Anhang.",
+    "Falls Sie mehr wissen möchten, ist mein Lebenslauf im Anhang.",
+    "Beigefügt finden Sie meinen Lebenslauf.",
+    "Mein Lebenslauf hängt an.",
+    "Anlage: Lebenslauf (PDF)",
+]
+NOT_ATTACHED = [
+    "I can attach my résumé if you like.",
+    "I can send you my résumé as an attachment.",
+    "I could also send my CV as an attachment to a later email.",
+    "Would you like me to attach my résumé?",
+    "Shall I attach my CV?",
+    "Would it help if I attached my CV?",
+    "I would be happy to attach my résumé.",
+    "I have not attached my résumé.",
+    "My CV is not attached.",
+    "No file is attached.",
+    "I did not attach a file, because many people do not like that.",
+    "I like the attached modules of your product.",
+    "The attached modules of your product are impressive.",
+    "I am attached to open source.",
+    "I attached a debugger to the running service.",
+    "I built a service that attaches volumes to containers.",
+    "I wrote the attachment upload of a mail client.",
+    "I wrote a parser for email attachments.",
+    "My résumé shows more projects.",
+    "I am happy to send you my CV.",
+    "I use Python with this message queue.",
+    "I have no CV attached because many people do not like that.",
+    "I like how your product handles attachments and attached documents.",
+    "Je peux joindre mon CV si vous le souhaitez.",
+    "Je peux vous envoyer mon CV en pièce jointe.",
+    "Je pourrais vous envoyer mon CV en pièce jointe.",
+    "Je n'ai pas joint mon CV.",
+    "Mon CV n'est pas joint.",
+    "Ce message est sans pièce jointe.",
+    "J'ai rejoint une équipe de trois personnes.",
+    "Je voudrais joindre votre équipe.",
+    "J'ai joint le responsable par téléphone.",
+    "J'ai développé la gestion des pièces jointes d'une messagerie.",
+    "Je suis attaché à la qualité du code.",
+    "Ich kann meinen Lebenslauf gern anhängen.",
+    "Ich kann Ihnen meinen Lebenslauf als Anhang schicken.",
+    "Gern könnte ich Ihnen meinen Lebenslauf im Anhang senden.",
+    "Auf Wunsch schicke ich Ihnen meinen Lebenslauf als Anhang.",
+    "Soll ich meinen Lebenslauf anhängen?",
+    "Ich habe keinen Lebenslauf angehängt.",
+    "Mein Lebenslauf ist nicht im Anhang.",
+    "Mein Lebenslauf ist noch nicht beigefügt.",
+    "Im Anhang Ihres Artikels steht eine Tabelle.",
+    "Ich habe die Steuerung der Anlage programmiert.",
+    "Ihre Anlagen laufen mit Rust.",
+    "Ich habe Speicher an Container angehängt.",
+    "Ich hänge an offener Software.",
+    "Es hängt von Ihnen ab.",
+    "Ich habe absichtlich nichts angehängt.",
+]
+
+
+@pytest.mark.parametrize("text", ATTACHED)
+def test_claim_of_an_attachment(text: str) -> None:
+    message = f"Dear Sam Sample,\n\nThank you.\n\n{text}"
+    assert text_warnings("Hello", message, has_file=False) == [attached(text)]
+    assert text_warnings(text, "Hello.", has_file=False) == [attached(text)]
+    # With a file it is true.
+    assert text_warnings("Hello", message, has_file=True) == []
+
+
+@pytest.mark.parametrize("text", NOT_ATTACHED)
+def test_no_claim_of_an_attachment(text: str) -> None:
+    assert text_warnings("Hello", text, has_file=False) == []
+
+
+def test_template_claims_no_attachment(onboarded: TestClient, session: Session) -> None:
+    for prospect in (make_startup(session), make_professor(session)):
+        subject, body = direct_template(look_up(session, prospect))
+        assert text_warnings(subject, body, has_file=False) == []
 
 
 # --- warnings of a stored draft -------------------------------------------------------------

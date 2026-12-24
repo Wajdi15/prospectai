@@ -302,6 +302,47 @@ def test_changing_the_resume_needs_a_new_review(
     assert not list(eml(client, url).iter_attachments())
 
 
+def test_text_that_promises_a_file_needs_one(
+    client: TestClient, session: Session, app_paths: AppPaths, startup: Prospect
+) -> None:
+    resume = add_resume(session, app_paths, startup)
+    url = f"/api/drafts/{new_draft(client, startup)['id']}"
+    body = "Hello,\n\nMy résumé is attached."
+    warning = (
+        "This sentence says that something is attached: “My résumé is attached.”. This message "
+        "goes out without a file. Keep it only if you add one yourself."
+    )
+    saved = edit_draft(client, url, body=body).json()
+    assert (saved["resume_id"], saved["warnings"]) == (resume.id, [])
+    assert approve_draft(client, url).status_code == 200
+
+    # Leaving the résumé out is enough. The line of ProspectAI itself goes with the file.
+    without = edit_draft(client, url, resume_id=None).json()
+    assert without["warnings"] == [warning] and "Attachment" not in without["closing"]
+    assert approve_draft(client, url).status_code == 409
+    assert approve_draft(client, url, confirm_warnings=True).status_code == 200
+    assert edit_draft(client, url, resume_id=resume.id).json()["warnings"] == []
+
+
+def test_application_page_text_that_promises_a_file(
+    client: TestClient, session: Session, app_paths: AppPaths, startup: Prospect
+) -> None:
+    add_resume(session, app_paths, startup)
+    draft = new_draft(client, startup, ChannelType.APPLICATION_URL.value)
+    saved = edit_draft(client, draft["id"], body="My CV is attached.").json()
+    assert len(saved["warnings"]) == 1 and "goes out without a file" in saved["warnings"][0]
+
+
+def test_emails_about_jobs_have_no_such_warning(
+    client: TestClient, session: Session, startup: Prospect
+) -> None:
+    """ProspectAI never attached anything to them: their users add the file themselves."""
+    url = "https://jobs.example.com/backend-engineer"
+    job = add_prospect(session, startup.organization, ProspectKind.JOB, "Engineer", url)
+    draft = new_draft(client, job)
+    assert edit_draft(client, draft["id"], body="My CV is attached.").json()["warnings"] == []
+
+
 def test_text_can_be_saved_while_the_attached_resume_is_being_changed(
     client: TestClient, session: Session, app_paths: AppPaths, startup: Prospect
 ) -> None:
