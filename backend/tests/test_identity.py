@@ -417,3 +417,10 @@ def test_addresses_that_only_one_of_them_has(
 def test_private_addresses(address: str, expected: bool) -> None:
     names = ["Prof. Dr. Sam Sample", "J\u00f6rg M\u00fcller", "Bo Li"]
     assert is_private_address(address, names) == expected
+
+
+@pytest.mark.parametrize("name", ["J\u00f6rg Muller", "Jorg Muller", "Joerg Mueller"])
+@pytest.mark.parametrize("local", ["jmueller", "jmuller", "mueller", "joerg"])
+def test_private_address_with_a_forgotten_umlaut(name: str, local: str) -> None:
+    assert is_private_address(f"{local}@uni.example.org", [name])
+    assert not is_private_address(f"{local}-office@uni.example.org", [name])

@@ -18,7 +18,12 @@ from prospectai.db.enums import SuppressionKind
 from prospectai.db.models import Contact, ContactChannel, Organization, SuppressionEntry
 from prospectai.services.contact_store import users_by_channel
 from prospectai.services.direct import group_leaders, own_domain
-from prospectai.services.identity import Names, can_be_address_of, compare_names
+from prospectai.services.identity import (
+    Names,
+    can_be_address_of,
+    compare_names,
+    name_in_address,
+)
 from prospectai.services.normalize import domain_of
 from prospectai.services.sources.websites import same_site
 from prospectai.services.suppression import SuppressionIndex
@@ -35,11 +40,15 @@ class ListedHere:
 
     entries: Mapping[int, SuppressionEntry] = field(default_factory=dict)  # by the contact's id
     people: Sequence[Contact] = ()
+    # Names that are only known from a listed address, because nobody is stored with it.
+    names: Sequence[tuple[str, SuppressionEntry]] = ()
 
     def reader_of(self, value: str) -> SuppressionEntry | None:
         """The entry on somebody whose address this can be. Nobody has said whose it is."""
-        readers = (p for p in self.people if can_be_address_of(value, p.full_name))
-        return next((self.entries[person.id] for person in readers), None)
+        known = [(person.full_name, self.entries[person.id]) for person in self.people]
+        return next(
+            (e for name, e in (*known, *self.names) if can_be_address_of(value, name)), None
+        )
 
 
 class ListedPeople:
@@ -154,7 +163,8 @@ class ListedPeople:
             ) or next((e for value, e in addresses if can_be_address_of(value, name)), None)
             if entry is not None:
                 entries[person.id] = entry
-        return ListedHere(entries, [person for person in people if person.id in entries])
+        names = [(name, entry) for value, entry in addresses if (name := name_in_address(value))]
+        return ListedHere(entries, [person for person in people if person.id in entries], names)
 
     def _addresses_at(self, place: int) -> list[tuple[str, SuppressionEntry]]:
         """Listed addresses of this place without a person: the name in it says whose it is."""

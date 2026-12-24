@@ -413,6 +413,50 @@ def test_address_without_an_owner_changes_nothing_for_the_others(
     assert (found[SAM_ACME]["rank_label"], found[SAM_ACME]["status"]) == (label, "eligible")
 
 
+@pytest.mark.parametrize("kind", [*COMPANY_KINDS, "research"])
+@pytest.mark.parametrize(
+    ("local", "is_blocked"),
+    [
+        ("samsample", True),
+        ("sample.sam", True),
+        ("samuel.sample", True),
+        ("ssample", True),
+        ("sam", True),
+        ("sara.sample", False),
+        ("robin", False),
+        ("jobs-berlin", False),
+    ],
+)
+def test_listed_address_of_somebody_who_is_not_stored(
+    onboarded: TestClient, session: Session, kind: str, local: str, is_blocked: bool
+) -> None:
+    """Nobody has said whose the other address is, but the listed one contains a name."""
+    allow_client_work(onboarded)
+    import_one(onboarded, kind, company_item(kind))
+    prospect = newest(session, kind)
+    value = f"{local}@acme.example.com"
+    add_channel(session, prospect.organization, ChannelType(SHARED), value)
+    assert statuses(onboarded, prospect)[value] == "eligible"
+    body = {"kind": "email", "value": SAM_ACME, "reason": "They asked"}
+    entry = onboarded.post("/api/outreach/suppression", json=body).json()
+    found = statuses(onboarded, prospect)
+    assert found[value] == ("ineligible" if is_blocked else "eligible")
+    assert found[JOBS] == "eligible"
+    onboarded.delete(f"/api/outreach/suppression/{entry['id']}")
+    assert statuses(onboarded, prospect)[value] == "eligible"
+
+
+def test_listed_office_is_nobody(onboarded: TestClient, session: Session) -> None:
+    """An entry on "human.resources@" or "info@" says nothing about a person."""
+    import_one(onboarded, "startup", company_item("startup"))
+    prospect = newest(session, "startup")
+    add_channel(session, prospect.organization, ChannelType(SHARED), "h.resources@acme.example.com")
+    for value in ("human.resources@acme.example.com", "info@acme.example.com"):
+        body = {"kind": "email", "value": value, "reason": "They asked"}
+        assert onboarded.post("/api/outreach/suppression", json=body).status_code == 201
+    assert set(statuses(onboarded, prospect).values()) == {"eligible"}
+
+
 # --- whose address it can be ----------------------------------------------------------------
 
 
@@ -463,6 +507,11 @@ def test_whose_address_it_can_be(local: str, expected: bool) -> None:
     [
         ("joerg.mueller", "J\u00f6rg M\u00fcller", True),
         ("jmuller", "J\u00f6rg M\u00fcller", True),
+        # The page forgot an umlaut in the name, or the address has none.
+        ("joerg.mueller", "J\u00f6rg Muller", True),
+        ("jmueller", "Jorg Muller", True),
+        ("joerg.muller", "Joerg Mueller", True),
+        ("baur", "Kim Bauer", False),
         ("bli", "Bo Li", True),
         ("ali", "Bo Li", False),
         ("hp.sample", "Hans-Peter Sample", True),

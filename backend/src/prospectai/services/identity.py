@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache
 
@@ -579,6 +579,32 @@ def _is_first_name(word: str, person: _Name) -> bool:
     )
 
 
+def _with_umlauts(word: _Word) -> _Word:
+    """ "muller" as "mueller" as well, and the other way round: a page can forget an umlaut."""
+    spelled = {_WRITTEN_UMLAUT_IN_LAST.sub(r"\1", form) for form in word.spelled} | word.spelled
+    spelled |= {
+        f"{form[: index + 1]}e{form[index + 1 :]}"
+        for form in word.spelled
+        for index, letter in enumerate(form)
+        if letter in "aou"
+    }
+    return replace(word, spelled=frozenset(spelled))
+
+
+@lru_cache(maxsize=4096)
+def _parse_for_address(name: str) -> _Name | None:
+    """A name whose address is looked for. In doubt it is that of this person."""
+    found = _parse(name)
+    if found is None:
+        return None
+    return replace(
+        found,
+        given=tuple(map(_with_umlauts, found.given)),
+        last=_with_umlauts(found.last),
+        last_words=tuple(map(_with_umlauts, found.last_words)),
+    )
+
+
 def is_private_address(value: str, names: Iterable[str]) -> bool:
     """Whether an email address looks like that of one person: by its form, or by these names."""
     if is_office_address(value):
@@ -587,7 +613,7 @@ def is_private_address(value: str, names: Iterable[str]) -> bool:
     is_subject = _SUBJECTS.issuperset(words)
     if not is_subject and _FIRST_AND_LAST.fullmatch(value.partition("@")[0].casefold()):
         return True
-    people = [parsed for name in names if (parsed := _parse(name))]
+    people = [parsed for name in names if (parsed := _parse_for_address(name))]
     return any(
         _has_last_name(value, person) or (len(words) == 1 and _is_first_name(words[0], person))
         for person in people
@@ -622,7 +648,7 @@ def can_be_address_of(value: str, name: str) -> bool:
     `is_private_address` only says that it is somebody's. Here "robin.sample@" is not that of Sam
     Sample, but "samuel.sample@" is, as in `compare_names`.
     """
-    person, words = _parse(name), _local_words(value)
+    person, words = _parse_for_address(name), _local_words(value)
     if person is None or not words or is_office_address(value):
         return False
     surnames = {
@@ -644,6 +670,11 @@ def can_be_address_of(value: str, name: str) -> bool:
         if any(_is_joined_name(word, surname, person.given) for word in words):
             return True
     return False
+
+
+def name_in_address(value: str) -> str | None:
+    """ "sam sample" for "sam.sample@", to compare it with other addresses. None for an office."""
+    return " ".join(_local_words(value)) if is_private_address(value, ()) else None
 
 
 def _can_be_first_name(word: str, person: _Name) -> bool:
