@@ -240,7 +240,7 @@ def import_pasted_result(
     run = _get_run(session, run_id)
     try:
         data = parse_result_text(body.content)
-        summary = import_run_result(session, run, data, load_preferences(paths).outreach)
+        summary = import_run_result(session, paths, run, data, load_preferences(paths).outreach)
     except AlreadyImportedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except ResultFileError as exc:

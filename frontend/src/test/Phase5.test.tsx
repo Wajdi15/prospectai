@@ -84,6 +84,8 @@ const draft: Draft = {
   closing: "Alex Example\n\nIf you would rather not hear from me again, just reply “no”.",
   resume_id: null,
   resume_choices: [],
+  resume_problem: null,
+  pdf_to_add: null,
   status: "draft",
   language: "en",
   evidence_ids: [1],

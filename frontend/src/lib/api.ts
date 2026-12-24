@@ -601,6 +601,13 @@ export interface Eligibility {
   open_message: OpenMessage | null;
 }
 
+export interface ResumeChoice {
+  id: number;
+  version: number;
+  language: ResumeLanguage;
+}
+
+/** Lists leave out what needs the facts and files: the choices, the problem and the PDF to add. */
 export interface Draft {
   id: number;
   prospect_id: number;
@@ -620,7 +627,11 @@ export interface Draft {
   closing: string;
   resume_id: number | null;
   /** Empty unless a résumé can be attached. A chosen one that was changed since is missing. */
-  resume_choices: { id: number; version: number; language: ResumeLanguage }[];
+  resume_choices: ResumeChoice[];
+  /** Why the chosen résumé cannot go out as it is. */
+  resume_problem: string | null;
+  /** The file to add by hand on the page of a startup or professor. */
+  pdf_to_add: ResumeChoice | null;
   status: DraftStatus;
   language: string;
   evidence_ids: number[];

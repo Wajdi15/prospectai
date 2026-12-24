@@ -12,6 +12,7 @@ from prospectai.db.enums import (
     ResumeStatus,
 )
 from prospectai.db.models import FactStatement, PostingSnapshot, ResearchRun
+from prospectai.paths import AppPaths
 from prospectai.schemas.resume import (
     REVIEW_RESULT_SCHEMA_FILE,
     REVIEW_TASK_SCHEMA_FILE,
@@ -235,10 +236,10 @@ def test_old_run_is_stale_and_edit_clears_stored_review(
     assert resume_ready.review is None
 
 
-def test_import_refusals_and_routing(reviewed, session: Session) -> None:
+def test_import_refusals_and_routing(reviewed, session: Session, app_paths: AppPaths) -> None:
     resume, run, task = reviewed
     with pytest.raises(ResultFileError):
-        import_run_result(session, run, {"format": "nope"})
+        import_run_result(session, app_paths, run, {"format": "nope"})
     run = session.get(ResearchRun, run.id)
     assert run.status == ResearchRunStatus.FAILED
     resume.reviewer_run_id = None  # failed run is not importable as current any more
@@ -247,9 +248,9 @@ def test_import_refusals_and_routing(reviewed, session: Session) -> None:
         import_review_result(session, run, verdicts(task, "supported"))
 
 
-def test_import_through_the_router(reviewed, session: Session) -> None:
+def test_import_through_the_router(reviewed, session: Session, app_paths: AppPaths) -> None:
     resume, run, task = reviewed
-    summary = import_run_result(session, run, verdicts(task, "supported"))
+    summary = import_run_result(session, app_paths, run, verdicts(task, "supported"))
     assert "Review saved" in summary.notes and resume.review is not None
 
 

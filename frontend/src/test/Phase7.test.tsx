@@ -204,6 +204,8 @@ const draft: Draft = {
   closing: "Alex Example",
   resume_id: null,
   resume_choices: [],
+  resume_problem: null,
+  pdf_to_add: null,
   status: "draft",
   language: "en",
   evidence_ids: [1],
@@ -801,6 +803,45 @@ describe("Résumé of a draft", () => {
     expect(screen.getByRole("button", { name: "Download résumé version 2 (PDF)" })).toBeInTheDocument();
   });
 
+  it("says why the chosen résumé cannot go out, and that a new review is needed", async () => {
+    const problem =
+      "Résumé version 2 was built again after you approved this email. Review the email again.";
+    const outdated: Draft = { ...withResume, status: "approved", resume_problem: problem };
+    const approve = vi
+      .spyOn(api, "approveDraft")
+      .mockResolvedValue({ ...withResume, status: "approved" });
+    const user = userEvent.setup();
+    showDraft(outdated);
+    expect(await screen.findByText(problem)).toBeInTheDocument();
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show the final text" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download email file (.eml)" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "I checked it: approve" }));
+    expect(approve).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText(problem)).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Show the final text" })).toBeEnabled();
+  });
+
+  it("asks for the marked sentences again when the résumé was built again", async () => {
+    showDraft({ ...withResume, status: "approved", warnings: [WARNING], resume_problem: "Built again." });
+    expect(await screen.findByRole("checkbox", { name: "These sentences are true" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeDisabled();
+  });
+
+  it("does not repeat the problem of a résumé that is about to be replaced", async () => {
+    const user = userEvent.setup();
+    showDraft({ ...withResume, resume_id: 10, resume_problem: "It no longer fits your facts." });
+    expect(await screen.findByText("It no longer fits your facts.")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Résumé"), "8");
+    expect(screen.queryByText("It no longer fits your facts.")).not.toBeInTheDocument();
+    expect(screen.getByText("The PDF is attached to the email file.")).toBeInTheDocument();
+  });
+
+  it("keeps an email that was downloaded before the new build ready to be marked as sent", async () => {
+    showDraft({ ...withResume, status: "exported", resume_problem: "Built again." });
+    expect(await screen.findByRole("button", { name: "I sent it" })).toBeEnabled();
+  });
+
   it("shows the refusal when the chosen résumé was changed since", async () => {
     const refusal =
       "Résumé version 3 changed after it was attached. Build it again, or choose another or none.";
@@ -813,14 +854,10 @@ describe("Résumé of a draft", () => {
     expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
   });
 
-  it("asks to build a résumé again only while the draft can be changed", async () => {
-    const changed = { ...withResume, resume_id: 10 };
-    const { unmount } = showDraft(changed);
-    expect(await screen.findByText(/Build this résumé again/)).toBeInTheDocument();
-    unmount();
-    showDraft({ ...changed, status: "exported", sent_at: "2026-12-24T12:00:00Z" });
+  it("says nothing about the attachment when the draft cannot be changed any more", async () => {
+    showDraft({ ...withResume, resume_id: 10, status: "exported", sent_at: "2026-12-24T12:00:00Z" });
     expect(await screen.findByLabelText("Résumé")).toBeDisabled();
-    expect(screen.queryByText(/Build this résumé again/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/attached to the email file/)).not.toBeInTheDocument();
   });
 
   it("describes a contact form and an application page alike", async () => {
@@ -840,12 +877,7 @@ describe("Résumé of a draft", () => {
     expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
   });
 
-  it("offers the newest built PDF next to the text for an application page", async () => {
-    vi.spyOn(api, "resumes").mockResolvedValue([
-      { ...resume, id: 9, version: 3, status: "approved", outputs: { tex: true, pdf: false } },
-      { ...resume, id: 7, version: 1 },
-      { ...resume, id: 8, version: 2 },
-    ]);
+  it("offers the PDF next to the text for an application page", async () => {
     vi.spyOn(api, "exportDraft").mockResolvedValue({
       recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
     });
@@ -856,7 +888,7 @@ describe("Résumé of a draft", () => {
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const user = userEvent.setup();
-    showDraft(pageDraft);
+    showDraft({ ...pageDraft, pdf_to_add: { id: 8, version: 2, language: "en" } });
     await user.click(await screen.findByRole("button", { name: "Show the final text" }));
     expect(await screen.findByText("Add this PDF yourself")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Download résumé version 2 (PDF)" }));
@@ -864,7 +896,6 @@ describe("Résumé of a draft", () => {
   });
 
   it("says in one sentence that there is no PDF for an application page", async () => {
-    vi.spyOn(api, "resumes").mockResolvedValue([{ ...resume, pdf_pages: null, outputs: { tex: true, pdf: false } }]);
     vi.spyOn(api, "exportDraft").mockResolvedValue({
       recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
     });
@@ -876,7 +907,6 @@ describe("Résumé of a draft", () => {
   });
 
   it("changes nothing for the application page of an advertised job", async () => {
-    vi.spyOn(api, "resumes").mockResolvedValue([resume]);
     vi.spyOn(api, "exportDraft").mockResolvedValue({
       recipient: PAGE, subject: draft.subject, text: "The text", is_email: false,
     });
@@ -884,7 +914,6 @@ describe("Résumé of a draft", () => {
     showDraft({ ...pageDraft, prospect_kind: "job" });
     await user.click(await screen.findByRole("button", { name: "Show the final text" }));
     expect(await screen.findByLabelText("Final text")).toBeInTheDocument();
-    expect(api.resumes).not.toHaveBeenCalled();
     expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
   });
 });

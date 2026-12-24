@@ -8,6 +8,7 @@ stale. Claude's result and the user's edits are untrusted until they pass the ch
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -66,7 +67,7 @@ from prospectai.services.resume.facts import (
     approved_skills,
     approved_statements,
 )
-from prospectai.services.resume.latex import fill_template, render_blocks
+from prospectai.services.resume.latex import entry_line, fill_template, render_blocks
 from prospectai.services.resume.organization_copy import organization_copy
 from prospectai.services.resume.postings import PostingError, confirm_open, recheck_posting
 from prospectai.services.resume.requirements import (
@@ -103,6 +104,7 @@ __all__ = [
     "get_resume",
     "import_writer_result",
     "needs_confirmation",
+    "outdated_facts",
     "start_resume",
     "update_resume",
 ]
@@ -388,6 +390,17 @@ def update_resume(
     return resume
 
 
+def _compared(
+    session: Session, content: ResumeContent, facts: _Facts, blocks: list[str]
+) -> ContentReview:
+    ids = [item.entry_id for item in content.entries]
+    names = {
+        entry.id: entry.title
+        for entry in session.scalars(sa.select(FactEntry).where(FactEntry.id.in_(ids)))
+    }
+    return review_content(content, facts.entries, facts.statements, names=names, blocks=blocks)
+
+
 def _review(
     session: Session,
     profile: UserProfile,
@@ -397,12 +410,7 @@ def _review(
     blocks: list[str],
 ) -> ContentReview:
     """Content checked against the current facts; flags include skills that are not known."""
-    ids = [item.entry_id for item in content.entries]
-    names = {
-        entry.id: entry.title
-        for entry in session.scalars(sa.select(FactEntry).where(FactEntry.id.in_(ids)))
-    }
-    review = review_content(content, facts.entries, facts.statements, names=names, blocks=blocks)
+    review = _compared(session, content, facts, blocks)
     known = approved_skills(session, profile, demo=resume.is_demo)
     review.flags += [
         {"kind": "skill", "value": skill}
@@ -692,6 +700,53 @@ def resume_outputs(paths: AppPaths, resume: Resume) -> dict[str, bool]:
         "tex": (folder / build.TEX_NAME).is_file(),
         "pdf": resume.status == ResumeStatus.PREPARED and (folder / build.PDF_NAME).is_file(),
     }
+
+
+def _changed_headings(
+    paths: AppPaths, resume: Resume, content: ResumeContent, facts: _Facts
+) -> list[str]:
+    """Entries that the built résumé shows with another title, organization, date or place.
+
+    They are not part of the content. A new build would take them from the facts, so this
+    concerns only a PDF that exists already.
+    """
+    try:
+        file = paths.resume_output_dir / str(int(resume.id)) / build.TEX_NAME
+        printed = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    entries = (facts.entries.get(item.entry_id) for item in content.entries)
+    return [
+        f"'{entry.title}': its title, organization, dates or place changed after the build."
+        for entry in entries
+        if entry is not None and entry_line(entry) not in printed
+    ]
+
+
+def outdated_facts(
+    session: Session, paths: AppPaths, resumes: Iterable[Resume]
+) -> dict[int, list[str]]:
+    """What each of these built résumés says that the facts do not say any more, by its id.
+
+    The same check as before an approval or a build. The template does not matter here: it may
+    have changed, but the PDF was made with the blocks it had then.
+    """
+    profile = ProfileService(session).get()
+    facts: dict[bool, _Facts] = {}
+    found: dict[int, list[str]] = {}
+    for resume in resumes:
+        if not resume.content:
+            continue
+        if resume.is_demo not in facts:
+            facts[resume.is_demo] = (
+                _facts(session, profile.id, demo=resume.is_demo) if profile else _Facts({}, {})
+            )
+        now, content = facts[resume.is_demo], ResumeContent.model_validate(resume.content)
+        problems = _compared(session, content, now, list(TEMPLATE_BLOCKS)).problems
+        problems += _changed_headings(paths, resume, content, now)
+        if problems:
+            found[resume.id] = problems
+    return found
 
 
 def discard_resume(session: Session, resume: Resume) -> Resume:

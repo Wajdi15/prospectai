@@ -278,8 +278,12 @@ class DraftOut(BaseModel):
     body: str
     closing: str
     resume_id: int | None
-    # Empty unless a résumé can be attached to this draft.
+    # Empty unless a résumé can be attached to this draft, and in lists.
     resume_choices: list[ResumeChoiceOut]
+    # Why the chosen résumé cannot go out as it is. Not in lists.
+    resume_problem: str | None
+    # For the page of a startup or professor the user adds this file by hand. Not in lists.
+    pdf_to_add: ResumeChoiceOut | None
     status: DraftStatus
     language: str
     evidence_ids: list[int]

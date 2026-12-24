@@ -1418,6 +1418,7 @@ class ResearchImporter:
 
 def import_run_result(
     session: Session,
+    paths: AppPaths,
     run: ResearchRun,
     data: dict[str, Any],
     outreach: OutreachPreferences | None = None,
@@ -1456,7 +1457,7 @@ def import_run_result(
 
     try:
         draft_id, message = import_draft_result(
-            session, outreach or OutreachPreferences(), run, data
+            session, paths, outreach or OutreachPreferences(), run, data
         )
     except (DraftTaskError, DraftError) as exc:
         session.rollback()
@@ -1531,7 +1532,7 @@ def _import_result_file(session: Session, paths: AppPaths, file: Path) -> Folder
         if len(raw) > MAX_RESULT_BYTES:
             raise ResultFileError("The result file is too large.")
         data = parse_result_text(raw.decode("utf-8", errors="replace"))
-        summary = import_run_result(session, run, data, load_preferences(paths).outreach)
+        summary = import_run_result(session, paths, run, data, load_preferences(paths).outreach)
     except AlreadyImportedError as exc:
         _archive(paths, file, "failed")
         return FolderImport(file.name, run.id, "failed", str(exc))

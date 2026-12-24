@@ -331,6 +331,7 @@ def get_draft(session: Session, draft_id: int) -> Draft:
 
 def new_draft(
     session: Session,
+    paths: AppPaths,
     target: DraftTarget,
     subject: str,
     body: str,
@@ -343,7 +344,7 @@ def new_draft(
     channel = target.channel
     choices = []
     if can_attach(target.prospect, channel.channel.value):
-        choices = resume_choices(session, target.prospect.id)
+        choices = resume_choices(session, paths, target.prospect.id)
     subject, body = one_line(subject, MAX_SUBJECT), body.strip()[:MAX_BODY]
     draft = Draft(
         prospect_id=target.prospect.id,
@@ -368,12 +369,16 @@ def new_draft(
 
 
 def create_template_draft(
-    session: Session, preferences: OutreachPreferences, prospect_id: int, channel_id: int
+    session: Session,
+    paths: AppPaths,
+    preferences: OutreachPreferences,
+    prospect_id: int,
+    channel_id: int,
 ) -> Draft:
     found = target(session, preferences, prospect_id, channel_id)
     ensure_no_open_draft(session, found.prospect, channel_id)
     subject, body = template_text(found)
-    draft = new_draft(session, found, subject, body, origin=DraftOrigin.TEMPLATE)
+    draft = new_draft(session, paths, found, subject, body, origin=DraftOrigin.TEMPLATE)
     session.commit()
     return draft
 
@@ -393,16 +398,17 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     return found
 
 
-def _check_resume(session: Session, draft: Draft, resume_id: int) -> None:
+def _check_choice(session: Session, paths: AppPaths, draft: Draft, resume_id: int) -> None:
     prospect = session.get(Prospect, draft.prospect_id)
     if prospect is None or not can_attach(prospect, draft.recipient):
         raise DraftError("Résumés can be attached only to emails to startups and professors.")
-    if resume_id not in {resume.id for resume in resume_choices(session, prospect.id)}:
+    if resume_id not in {resume.id for resume in resume_choices(session, paths, prospect.id)}:
         raise DraftError("Choose a built résumé of this prospect.")
 
 
 def update_draft(
     session: Session,
+    paths: AppPaths,
     draft: Draft,
     subject: str | None = None,
     body: str | None = None,
@@ -411,9 +417,9 @@ def update_draft(
     if draft.status == DraftStatus.DISCARDED or draft.sent_at is not None:
         raise DraftError("Sent and discarded drafts cannot be changed.")
     if resume_id is not UNSET:
-        # Saving the résumé that is already chosen is not a choice: export checks it.
+        # Saving the résumé that is already chosen is not a choice: the approval checks it.
         if resume_id is not None and resume_id != draft.resume_id:
-            _check_resume(session, draft, resume_id)
+            _check_choice(session, paths, draft, resume_id)
         draft.resume_id = resume_id
     if subject is not None:
         cleaned = one_line(subject, MAX_SUBJECT)
@@ -433,18 +439,30 @@ def update_draft(
     return draft
 
 
+def _attachment(session: Session, paths: AppPaths, draft: Draft) -> Attachment | None:
+    try:
+        return load_attachment(session, paths, draft)
+    except AttachmentError as exc:
+        raise DraftError(str(exc)) from exc
+
+
 def approve_draft(
     session: Session,
+    paths: AppPaths,
     preferences: OutreachPreferences,
     draft: Draft,
     confirm_warnings: bool = False,
 ) -> Draft:
-    """The confirmation is not stored: it is for this text, and an edit asks for it again."""
+    """Approve the text and the résumé as they are now, also when they were approved before.
+
+    The confirmation is not stored: it is for this text, and an edit asks for it again.
+    """
     _recheck(session, preferences, draft)
     if draft.warnings and not confirm_warnings:
         raise DraftError(CONFIRM_WARNINGS)
     draft.status = DraftStatus.APPROVED
     draft.approved_at = utcnow()
+    _attachment(session, paths, draft)
     session.commit()
     return draft
 
@@ -459,7 +477,7 @@ class ExportedDraft:
 
 
 def export_draft(
-    session: Session, preferences: OutreachPreferences, draft: Draft, paths: AppPaths
+    session: Session, paths: AppPaths, preferences: OutreachPreferences, draft: Draft
 ) -> ExportedDraft:
     """The final text for copying or an email file. Only for reviewed, eligible drafts."""
     if draft.status not in (DraftStatus.APPROVED, DraftStatus.EXPORTED):
@@ -467,10 +485,7 @@ def export_draft(
     found = _recheck(session, preferences, draft)
     channel = found.channel.channel
     # Before the status changes: a résumé that cannot be attached leaves the draft as it was.
-    try:
-        attachment = load_attachment(session, paths, draft)
-    except AttachmentError as exc:
-        raise DraftError(str(exc)) from exc
+    attachment = _attachment(session, paths, draft)
     text = full_text(draft, found.profile, channel.source_url)
     draft.status = DraftStatus.EXPORTED
     draft.exported_at = utcnow()

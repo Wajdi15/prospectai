@@ -112,7 +112,7 @@ def test_lifecycle(resume_ready, session: Session, app_paths, fake_web: FakeWeb,
     # a writer result in manual mode, for a template without an education block
     store_template(app_paths, [("cv.tex", TEMPLATE.encode())])
     run = create_writer_run(session, app_paths, started, ResearchMode.MANUAL)
-    summary = import_run_result(session, run, result_for(run))
+    summary = import_run_result(session, app_paths, run, result_for(run))
     assert "résumé" in summary.notes
     session.refresh(started)
     assert run.status == ResearchRunStatus.IMPORTED
@@ -232,7 +232,7 @@ def test_import_refuses_imported_and_cancelled(resume_ready, session, app_paths)
     with pytest.raises(ResumeError, match="already imported"):
         import_writer_result(session, run, result_for(run))
     with pytest.raises(ResultFileError, match="already imported"):
-        import_run_result(session, run, result_for(run))
+        import_run_result(session, app_paths, run, result_for(run))
     other = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
     other.status = ResearchRunStatus.CANCELLED
     with pytest.raises(ResumeError, match="cancelled"):
@@ -244,7 +244,7 @@ def test_import_dispatch_wraps_errors(resume_ready, session, app_paths) -> None:
     run = create_writer_run(session, app_paths, resume_ready, ResearchMode.MANUAL)
     assert run.agent == ResearchAgent.RESUME_WRITER
     with pytest.raises(ResultFileError, match="Haskell"):
-        import_run_result(session, run, result_for(run, skills=["Haskell"]))
+        import_run_result(session, app_paths, run, result_for(run, skills=["Haskell"]))
 
 
 def test_approve_needs_content_and_confirmation(resume_ready, session, app_paths) -> None:

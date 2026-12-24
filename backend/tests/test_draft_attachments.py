@@ -230,17 +230,17 @@ def test_edited_resume_stops_the_export(
 def test_missing_and_large_pdf_stop_the_export(
     client: TestClient, session: Session, app_paths: AppPaths, startup: Prospect
 ) -> None:
-    resume = add_resume(session, app_paths, startup, version=3, pdf=None)
+    resume = add_resume(session, app_paths, startup, version=3)
     url = approve(client, new_draft(client, startup))
     pdf = app_paths.resume_output_dir / str(resume.id) / "resume.pdf"
 
-    missing = client.post(f"{url}/export.eml")
-    assert missing.status_code == 409
-    assert missing.json()["detail"] == (
-        "The PDF of résumé version 3 is missing. Build it again, or choose another or none."
-    )
+    pdf.unlink()
+    reason = "The PDF of résumé version 3 is missing. Build it again, or choose another or none."
+    for step in ("export.eml", "approve"):
+        missing = client.post(f"{url}/{step}")
+        assert (missing.status_code, missing.json()["detail"]) == (409, reason)
+    assert client.get(url).json()["resume_problem"] == reason
 
-    pdf.parent.mkdir(parents=True)
     pdf.write_bytes(b"x" * (MAX_ATTACHMENT_BYTES + 1))
     large = client.post(f"{url}/export")
     assert large.status_code == 409
@@ -264,17 +264,20 @@ def test_damaged_or_outdated_pdf_stops_the_export(
     startup: Prospect,
     content: bytes,
 ) -> None:
-    add_resume(session, app_paths, startup, version=2, pdf=content)
+    resume = add_resume(session, app_paths, startup, version=2)
     url = approve(client, new_draft(client, startup))
+    (app_paths.resume_output_dir / str(resume.id) / "resume.pdf").write_bytes(content)
 
-    for path in ("export", "export.eml"):
+    reason = (
+        "The PDF of résumé version 2 is damaged or out of date. "
+        "Build it again, or choose another or none."
+    )
+    for path in ("export", "export.eml", "approve"):
         response = client.post(f"{url}/{path}")
         assert response.status_code == 409
-        assert response.json()["detail"] == (
-            "The PDF of résumé version 2 is damaged or out of date. "
-            "Build it again, or choose another or none."
-        )
+        assert response.json()["detail"] == reason
     assert status_of(client, url) == "approved"
+    assert client.get(url).json()["resume_problem"] == reason
 
 
 def test_changing_the_resume_needs_a_new_review(

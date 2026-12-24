@@ -640,7 +640,11 @@ def _draft_language(result: DraftResult, task: DraftTask) -> str:
 
 
 def import_draft_result(
-    session: Session, preferences: OutreachPreferences, run: ResearchRun, data: dict[str, Any]
+    session: Session,
+    paths: AppPaths,
+    preferences: OutreachPreferences,
+    run: ResearchRun,
+    data: dict[str, Any],
 ) -> tuple[int | None, str]:
     """Store Claude's draft. Returns (draft id or None, message). Commits."""
     if run.status == ResearchRunStatus.IMPORTED:
@@ -666,6 +670,7 @@ def import_draft_result(
         cited |= stored - {item.id for item in task.evidence}
     draft = new_draft(
         session,
+        paths,
         found,
         subject,
         body,

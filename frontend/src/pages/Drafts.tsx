@@ -225,7 +225,10 @@ function DraftEditor({ id }: { id: number }) {
   const editable = !sent && draft.status !== "discarded";
   const otherResume = resumeId !== draft.resume_id;
   const changed = subject !== draft.subject || body !== draft.body || otherResume;
-  const approved = draft.status === "approved" || draft.status === "exported";
+  // The approval was for the résumé too. When that cannot go out any more, a new one is needed.
+  const approved =
+    (draft.status === "approved" || draft.status === "exported") && !draft.resume_problem;
+  const shownStatus = draft.status === "approved" && !approved ? "draft" : draft.status;
   const isEmail = !isWebPage(draft.recipient);
   const unconfirmed = draft.warnings.length > 0 && !confirmed;
 
@@ -263,7 +266,7 @@ function DraftEditor({ id }: { id: number }) {
         </Link>
         <h1 className="text-2xl font-semibold">{draft.subject || "Draft"}</h1>
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          {sent ? <Badge>Sent {formatDate(draft.sent_at)}</Badge> : <Badge variant="outline">{DRAFT_STATUS_TEXT[draft.status]}</Badge>}
+          {sent ? <Badge>Sent {formatDate(draft.sent_at)}</Badge> : <Badge variant="outline">{DRAFT_STATUS_TEXT[shownStatus]}</Badge>}
           <Badge variant="outline">{draft.purpose === "application" ? "Application" : "Client message"}</Badge>
           {draft.origin === "claude" ? (
             <Badge variant="warning">Written by Claude: check every sentence</Badge>
@@ -400,6 +403,11 @@ function DraftEditor({ id }: { id: number }) {
                   >
                     {approved ? "Approved" : "I checked it: approve"}
                   </Button>
+                  {draft.resume_problem && (
+                    <p className="text-xs text-muted-foreground">
+                      There is a problem with the attached résumé. See the note below the text.
+                    </p>
+                  )}
                   {changed ? (
                     <p className="text-xs text-muted-foreground">Save your changes first.</p>
                   ) : (
