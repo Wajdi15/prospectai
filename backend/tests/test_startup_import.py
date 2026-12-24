@@ -33,7 +33,7 @@ from prospectai.db.models import (
 )
 from prospectai.paths import AppPaths
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
-from prospectai.schemas.research import ResultChannelType, ResultItem
+from prospectai.schemas.research import ResultChannelType, ResultItem, ResultOrganization
 from prospectai.services.demo import remove_demo
 from prospectai.services.direct_import import (
     CHANNEL_NAMES,
@@ -41,6 +41,7 @@ from prospectai.services.direct_import import (
     DirectItemError,
     check_startup,
     is_newer,
+    is_same_organization,
 )
 from prospectai.services.draft_tasks import build_draft_task
 from prospectai.services.drafts import target
@@ -870,7 +871,7 @@ def test_another_startup_on_the_same_host_is_refused(
         (HUB, f"{HUB}/en-gb/", ("Alpha Works", "Umbrella")),
         (f"{HUB}/de/index.html", HUB, ("Alpha Works", "Umbrella")),
         (f"{HUB}/?lang=de", HUB, ("Alpha Works", "Umbrella")),
-        # And so is another page of theirs, when the names share a word.
+        # And so is another page of theirs, when one name is part of the other.
         (f"{HUB}/startups/alpha", f"{HUB}/company", ("Alpha Works", "ALPHA GmbH")),
         (HUB, f"{HUB}/company", ("Alpha Wörks", "Älpha")),
         (HUB, f"{HUB}/company", ("Digital Labs", "Digital Labs GmbH")),
@@ -886,16 +887,91 @@ def test_the_same_startup_on_the_same_host(
     assert len(rows(session, Organization)) == len(rows(session, Opportunity)) == 1
 
 
+def import_pair(
+    client: TestClient, host: str, names: tuple[str, str], *, in_one_result: bool
+) -> list[dict[str, Any]]:
+    """Two pages on one host, in this order. The addresses are different ones on every host."""
+    items = []
+    for number, name in enumerate(names):
+        address = f"jobs{number}@{host.removeprefix('https://')}"
+        items.append(at(f"{host}/startups/{number}", name, channels=[email(address)]))
+    if in_one_result:
+        return import_startups(client, *items)
+    return [report for item in items for report in import_startups(client, item)]
+
+
+def hosts_for_every_way() -> list[tuple[str, bool, bool]]:
+    """A host of its own for one result or two, in the given order or the other one."""
+    ways = [(one, turned) for one in (True, False) for turned in (True, False)]
+    return [(f"https://hub{i}.example.org", *way) for i, way in enumerate(ways)]
+
+
 @pytest.mark.parametrize(
     "names",
-    [("Alpha Labs", "Beta Labs"), ("The Alpha AI", "The Beta AI"), ("Alpha & Co", "B & Co")],
-)
-def test_words_of_many_names_do_not_make_one_startup(
+    [
+        *(
+            (f"Alpha {ending}", f"Beta {ending}")
+            for ending in (
+                "UG (haftungsbeschränkt)", "SE", "GbR", "mbH", "gGmbH", "S.A.S.", "B.V.",
+                "S.r.l.", "L.L.C.", "G.m.b.H.", "e.V.", "Pte. Ltd.",
+                "Health", "Robotics", "Energy", "Berlin", "Ventures", "3D",
+                "Labs", "Health GmbH & Co. KG",
+            )
+        ),
+        ("The Alpha AI", "The Beta AI"),
+        ("Alpha & Co", "B & Co"),
+        ("Acme Health", "Acme Robotics"),
+        # Nothing is left of one name but its legal form, which the other one has too.
+        ("Digital SE", "Alpha SE"),
+        ("Data Labs UG (haftungsbeschränkt)", "Alpha UG (haftungsbeschränkt)"),
+        ("The Hub S.r.l.", "Alpha S.r.l."),
+        ("Data A/S", "Alpha A/S"),
+    ],
+    ids=" - ".join,
+)  # fmt: skip
+def test_two_names_on_one_host_are_two_startups(
     onboarded: TestClient, session: Session, names: tuple[str, str]
 ) -> None:
-    items = [at(f"{HUB}/startups/{i}", name) for i, name in enumerate(names)]
-    reports = import_startups(onboarded, *items)
-    assert [report["reason"] for report in reports] == [None, OTHER_OWNER]
+    for host, in_one_result, is_turned in hosts_for_every_way():
+        pair = (names[1], names[0]) if is_turned else names
+        reports = import_pair(onboarded, host, pair, in_one_result=in_one_result)
+        assert [report["reason"] for report in reports] == [None, OTHER_OWNER], (pair, host)
+        # The second one's CTO must not end up with the first one.
+        (organization,) = rows(session, Organization, Organization.website_url.startswith(host))
+        people = rows(session, Contact, Contact.organization_id == organization.id)
+        assert organization.name == pair[0]
+        assert [person.full_name for person in people] == [f"Kim {pair[0].split()[0]}"]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Acme", "Acme Example GmbH"),
+        ("ACME.io", "Acme"),
+        ("AcmeExample", "Acme Example"),
+        ("AcmeExample UG (haftungsbeschränkt)", "Acme-Example"),
+        ("Acme UG (haftungsbeschränkt)", "Acme SE"),
+        ("Acme Health S.A.S.", "ACME Health SAS"),
+        ("The Acme Group", "Acme e.V."),
+        ("Digital Labs", "Digital Labs GmbH"),
+        ("3D", "3 D GmbH"),
+    ],
+    ids=" - ".join,
+)
+def test_two_ways_to_write_a_name_are_one_startup(
+    onboarded: TestClient, session: Session, names: tuple[str, str]
+) -> None:
+    for host, in_one_result, is_turned in hosts_for_every_way():
+        pair = (names[1], names[0]) if is_turned else names
+        reports = import_pair(onboarded, host, pair, in_one_result=in_one_result)
+        assert [report["reason"] for report in reports] == [None, KNOWN], (pair, host)
+        assert reports[0]["prospect_id"] == reports[1]["prospect_id"]
+
+
+def test_names_without_letters_are_not_the_same() -> None:
+    found = ResultOrganization(name="***", website=f"{HUB}/startups/1")
+    stored = Organization(name="+++", domain="incubator.example.org", website_url=HUB)
+    assert not is_same_organization(found, stored)
 
 
 def test_refused_startup_is_not_listed_twice(onboarded: TestClient, session: Session) -> None:

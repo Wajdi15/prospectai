@@ -11,6 +11,7 @@ every kind listed in DIRECT_CHECKS.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
@@ -37,13 +38,22 @@ from prospectai.services.sources.websites import SHARED_HOSTS, is_denied_host, s
 MAX_SIGN_AGE_DAYS = 183
 NOT_IN_EVIDENCE = "The page of the growth sign is not in the evidence."
 OTHER_OWNER = "The website is already stored for another organization."
-# Words of many names. That two names share one of these says nothing.
-FILLER_WORDS = LEGAL_SUFFIXES | {
+# Legal forms on top of those that `normalize_name` leaves out. That list is not extended, because
+# it decides which stored organizations are the same.
+LEGAL_FORMS = LEGAL_SUFFIXES | {
+    "ug", "haftungsbeschrankt", "haftungsbeschraenkt", "mbh", "ggmbh", "gug", "gbr", "se", "ev",
+    "eg", "ek", "ohg", "kgaa", "partg", "sasu", "eurl", "snc", "sca", "rl", "srls", "llp", "lp",
+    "pbc", "pte", "pvt", "oyj", "ou", "sro", "doo", "sp", "z", "oo", "slu", "ltda",
+}  # fmt: skip
+# Words that do not tell which startup is meant.
+FILLER_WORDS = LEGAL_FORMS | {
     "a", "the", "and", "of", "for", "der", "die", "das", "und", "le", "la", "de", "et",
     "ai", "ki", "io", "app", "apps", "data", "digital", "software", "solutions", "systems",
     "tech", "technologies", "technology", "group", "gruppe", "hub", "lab", "labs", "startup",
-    "studio", "studios", "ug",
+    "studio", "studios",
 }  # fmt: skip
+# "S.A.S.", "e.V." or "A/S": single letters that are one word.
+_ABBREVIATION = re.compile(r"(?<!\w)\w(?:[./] ?\w)+(?!\w)")
 # Policies that stop the user from writing, so they must be proven.
 RESTRICTIONS = frozenset({ApplicationPolicy.PAGE_ONLY, ApplicationPolicy.NO_UNSOLICITED})
 PAGE_CHANNELS = frozenset({"application_url", "contact_form"})
@@ -207,18 +217,38 @@ def replaces_stored(checked: CheckedItem, opportunity: Opportunity, today: date)
     return not undated or stored.date is None or is_too_old(stored.date, today)
 
 
+def _words_of(name: str) -> list[str]:
+    """The words of a name without the legal form at its end."""
+    joined = _ABBREVIATION.sub(lambda match: re.sub(r"[./ ]", "", match[0]), name)
+    words = normalize_name(joined).split()
+    while len(words) > 1 and words[-1] in LEGAL_FORMS:
+        words.pop()
+    return words
+
+
+def is_same_name(name: str, other: str) -> bool:
+    """Whether two names mean the same startup, for two pages on one host.
+
+    One must say everything that the other one says: "Acme" and "Acme Example GmbH" are the same.
+    A shared word is not enough, because "Alpha Health" and "Beta Health" have one too. When in
+    doubt they are two: a refused startup is reported, but a wrong match greets the wrong person.
+    """
+    one, two = _words_of(name), _words_of(other)
+    if one and "".join(one) == "".join(two):  # "AcmeExample" and "Acme Example"
+        return True
+    telling, others = set(one) - FILLER_WORDS, set(two) - FILLER_WORDS
+    return bool(telling and others) and (telling <= others or others <= telling)
+
+
 def is_same_organization(found: ResultOrganization, stored: Organization) -> bool:
     """Whether the stored organization with the same host is the one that was found.
 
     A host can have a page for every startup, such as that of an incubator. So another page
-    there is only theirs when the names share a word.
+    there is only theirs when the name is the same too.
     """
     own_page = stored.website_url if domain_of(stored.website_url or "") == stored.domain else None
-    if is_same_page(found.website or "", own_page or f"https://{stored.domain}/"):
-        return True
-    one, other = (normalize_name(row.name, strip_legal_suffix=True) for row in (found, stored))
-    shared = set(one.split()) & set(other.split())
-    return one == other or bool(shared - FILLER_WORDS)
+    is_same = is_same_page(found.website or "", own_page or f"https://{stored.domain}/")
+    return is_same or is_same_name(found.name, stored.name)
 
 
 # --- startups -------------------------------------------------------------------------------
