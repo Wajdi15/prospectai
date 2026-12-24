@@ -270,7 +270,7 @@ Startups and professors to write to although no job is advertised.
 | 7.16 | Links in results | A link that a browser could read in another way than ProspectAI (backslash, spaces, invisible signs, user information, a host in disguise) is refused for every agent. Links stored before that break no page, list, draft, email file or export. | `tests/test_normalize.py`, `tests/test_stored_links.py` | [x] |
 | 7.17 | Docs | OUTREACH, RESUME, PRIVACY, CLAUDE_SETUP, DATABASE, SCORING, SOURCES, ARCHITECTURE, ROADMAP and README updated. | Files present; `python scripts/privacy_audit.py` | [x] |
 
-Backend: 3733 tests pass, ruff clean. Frontend: 154 tests pass, build succeeds.
+Backend: 4040 tests pass, ruff clean. Frontend: 190 tests pass, build succeeds.
 
 Check in the running app: open.
 
