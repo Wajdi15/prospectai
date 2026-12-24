@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { PdfToAdd, ResumeSelect } from "@/components/DraftResume";
 import { DraftWarnings } from "@/components/DraftWarnings";
@@ -202,7 +202,8 @@ function DraftEditor({ id }: { id: number }) {
   const typed: DraftFields = { subject, body, resume_id: resumeId };
   const latest = useRef({ draft, typed });
   const actions = useRef(0);
-  useEffect(() => {
+  // Together with the page, not a moment later: an answer can arrive in between.
+  useLayoutEffect(() => {
     latest.current = { draft, typed };
   });
 

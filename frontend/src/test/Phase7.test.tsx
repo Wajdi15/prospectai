@@ -278,6 +278,16 @@ function showDraft(data: Draft) {
   return renderAt("/drafts/5", "/drafts/:id", <DraftPage />);
 }
 
+/** The user comes back right after this is on the page, before React has done its other work. */
+function focusOnceShown(isShown: () => unknown) {
+  const observer = new MutationObserver(() => {
+    if (!isShown()) return;
+    observer.disconnect();
+    window.dispatchEvent(new Event("focus"));
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
 /** The people and addresses of the "Who to write to" card, best first. */
 async function contactEntries() {
   const list = await screen.findByRole("list", { name: "People and addresses, best first" });
@@ -670,14 +680,16 @@ describe("An open message to the same place", () => {
 
   it("notices a draft that was finished in another tab", async () => {
     showProspect(detail(), eligibility({ open_message: openDraft }));
-    expect(await screen.findByText(openDraft.reason)).toBeInTheDocument();
-    const check = vi.spyOn(api, "eligibility").mockResolvedValue(eligibility());
-    check.mockClear();
-    window.dispatchEvent(new Event("focus"));
+    const check = vi
+      .spyOn(api, "eligibility")
+      .mockResolvedValueOnce(eligibility({ open_message: openDraft }))
+      .mockResolvedValue(eligibility());
+    focusOnceShown(() => screen.queryByText(openDraft.reason));
     await waitFor(() => expect(writeButtons().length).toBeGreaterThan(0));
+    expect(check).toHaveBeenCalledTimes(2);
     // Nothing is waited for any more, so coming back again asks for nothing.
     window.dispatchEvent(new Event("focus"));
-    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -941,6 +953,13 @@ describe("Draft that was changed in another tab", () => {
     await focus();
     expect(text()).toHaveValue(other.body);
     expect(screen.getByText("This draft was changed somewhere else. This is the current version.")).toBeInTheDocument();
+  });
+
+  it("shows the current text when the user comes back at the moment the draft appears", async () => {
+    showDraft(draft);
+    vi.mocked(api.draft).mockResolvedValue(other);
+    focusOnceShown(() => screen.queryByLabelText("Text"));
+    expect(await screen.findByDisplayValue(other.body)).toBe(text());
   });
 
   it("does not touch typed text when the user comes back", async () => {

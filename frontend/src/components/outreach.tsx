@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ExternalLink, formatDate, formatDateTime } from "@/components/research";
 import { Button } from "@/components/ui/button";
@@ -148,9 +148,10 @@ export function useOutreach({
     load();
   }, [load]);
 
-  // The open message may be finished or discarded in another tab.
+  // The open message may be finished or discarded in another tab. The page listens from the moment
+  // the message is shown.
   const waiting = Boolean(result?.open_message);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!waiting) return;
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
