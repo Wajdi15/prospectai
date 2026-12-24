@@ -31,6 +31,7 @@ from prospectai.services.html_extract import (
     parse_page,
 )
 from prospectai.services.http_client import (
+    HTML_TYPES,
     REDIRECT_CODES,
     BlockedUrlError,
     FetchResult,
@@ -44,7 +45,6 @@ MAX_PAGES = 6
 MAX_PAGE_BYTES = 3_000_000
 MAX_HOPS = 5
 DEFAULT_DELAY = 1.0
-HTML_TYPES = ("text/html", "application/xhtml+xml")
 # Terms of service forbid automated access, or the content is about people, not
 # organizations. ProspectAI never fetches these, whatever robots.txt says.
 DENIED_DOMAINS = (

@@ -326,6 +326,56 @@ def test_only_safe_charsets_are_used_for_decoding() -> None:
     assert text.startswith("xxx")
 
 
+@pytest.mark.parametrize(
+    ("head", "charset"),
+    [
+        ('<meta charset="iso-8859-1">', "iso-8859-1"),
+        ("<META CharSet=windows-1252 />", "windows-1252"),
+        ("<html><head>\n<title>x</title><meta\ncharset='shift_jis'>", "shift_jis"),
+        (
+            '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">',
+            "iso-8859-1",
+        ),
+        ("<meta content='text/html;charset=iso-8859-1' http-equiv=content-type>", "iso-8859-1"),
+        ('<!-- <meta charset="shift_jis"> --><meta charset="iso-8859-1">', "iso-8859-1"),
+        ('<meta name="author" content="charset=shift_jis"><meta charset=latin1>', "latin1"),
+    ],
+)
+def test_charset_of_the_page_when_the_header_names_none(head: str, charset: str) -> None:
+    word = "日本" if charset == "shift_jis" else "café"
+    page = f"{head}<p>{word}</p>".encode(charset)
+    assert word in fetched(page, "text/html").text()
+    assert word in fetched(page, "application/xhtml+xml; profile=x").text()
+    # The header comes first, and a file that is no page has no such tag.
+    assert word not in fetched(page, "text/html; charset=utf-8").text()
+    assert word not in fetched(page, "text/plain").text()
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta charset="punycode">',
+        '<meta charset="utf-16">',
+        '<meta charset="no-such-charset">',
+        '<meta charset="">',
+        "<meta charset",
+        '<meta name="charset" content="iso-8859-1">',
+        '<meta http-equiv="refresh" content="0; charset=iso-8859-1">',
+        " " * 1024 + '<meta charset="iso-8859-1">',
+        '\ufeff<meta charset="iso-8859-1">',
+    ],
+)
+def test_other_pages_are_read_as_utf_8(head: str) -> None:
+    assert "café" in fetched(f"{head}<p>café</p>".encode(), "text/html").text()
+
+
+def test_looking_for_the_charset_is_fast() -> None:
+    start = time.perf_counter()
+    for text in ("<meta " * 200_000, "<!--" * 300_000, "<meta a=" + "'" * 900_000):
+        fetched(text.encode(), "text/html").text()
+    assert time.perf_counter() - start < 2
+
+
 class SlowBody(httpx.SyncByteStream):
     def __iter__(self) -> Iterator[bytes]:
         for _ in range(200):  # 10 seconds in all
