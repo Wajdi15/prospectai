@@ -289,6 +289,7 @@ class ProspectDetail(ProspectRow):
     fields: list[str] = []
     application_policy: ApplicationPolicy | None = None
     application_policy_quote: str | None = None
+    application_policy_url: str | None = None
 
 
 Notes = Annotated[str, StringConstraints(max_length=4000)]

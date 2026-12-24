@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ExternalLink, formatDate, formatDateTime } from "@/components/research";
 import { Button } from "@/components/ui/button";
-import { Alert, Badge, Input, Label, Select } from "@/components/ui/form";
+import { Alert, Badge, Input, Label, LiveText, Select } from "@/components/ui/form";
 import {
   api,
   type ActivityKind,
@@ -114,14 +114,23 @@ interface OutreachProps {
   organizationId: number | null;
   claudeMode: ClaudeMode;
   onChanged: () => void;
+  /** Before Claude's task is made, the pages of the organization may be read. */
+  readsPages?: boolean;
 }
 
 /** The contact check of one prospect, and what the user can do with each channel. */
-export function useOutreach({ prospectId, claudeMode, onChanged }: Omit<OutreachProps, "organizationId">) {
+export function useOutreach({
+  prospectId,
+  claudeMode,
+  onChanged,
+  readsPages = false,
+}: Omit<OutreachProps, "organizationId">) {
   const navigate = useNavigate();
   const [result, setResult] = useState<Eligibility | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The channel whose task for Claude is being made. */
+  const [asked, setAsked] = useState<number | null>(null);
 
   const load = useCallback(
     () =>
@@ -156,6 +165,7 @@ export function useOutreach({ prospectId, claudeMode, onChanged }: Omit<Outreach
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      setAsked(null);
     }
   };
 
@@ -163,6 +173,7 @@ export function useOutreach({ prospectId, claudeMode, onChanged }: Omit<Outreach
     result,
     error,
     busy,
+    readingFor: readsPages ? asked : null,
     load,
     write: (channelId: number) =>
       act(async () => {
@@ -171,6 +182,7 @@ export function useOutreach({ prospectId, claudeMode, onChanged }: Omit<Outreach
       }),
     askClaude: (channelId: number) =>
       act(async () => {
+        setAsked(channelId);
         const { run_id } = await api.createClaudeDraft(prospectId, channelId, claudeMode);
         navigate(`/research/${run_id}`);
       }),
@@ -262,6 +274,12 @@ export function ChannelDetails({
           </Button>
         )}
       </div>
+      {writable && (
+        <LiveText>
+          {outreach.readingFor === c.channel_id &&
+            "Preparing the task. Their pages are read first if needed. This can take a minute."}
+        </LiveText>
+      )}
     </>
   );
 }

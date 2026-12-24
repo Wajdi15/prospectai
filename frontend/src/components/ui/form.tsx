@@ -38,6 +38,26 @@ export function Badge({
   );
 }
 
+/**
+ * A short text that comes and goes and is read out when it comes. The region has to be on the page
+ * before its text: a screen reader announces only a change inside of it.
+ */
+export function LiveText({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLParagraphElement>) {
+  return (
+    <p
+      role="status"
+      className={children ? cn("text-xs text-muted-foreground", className) : "sr-only"}
+      {...props}
+    >
+      {children}
+    </p>
+  );
+}
+
 export function Alert({
   className,
   variant = "info",

@@ -51,6 +51,7 @@ describe("Prospect detail", () => {
         verification_status: "not_checked", verification_detail: null, is_demo: true, evidence: [],
       }],
       signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
+    application_policy_url: null,
     };
     vi.spyOn(api, "prospect").mockResolvedValue(detail);
     render(
@@ -97,6 +98,7 @@ function realDetail(): ProspectDetail {
       is_demo: false, evidence: [],
     }],
     signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
+    application_policy_url: null,
   };
 }
 

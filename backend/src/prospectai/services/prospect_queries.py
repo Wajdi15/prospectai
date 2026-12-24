@@ -329,6 +329,20 @@ def _organization_out(session: Session, organization: Organization) -> Organizat
     )
 
 
+def _policy_page(session: Session, opportunity: Opportunity) -> str | None:
+    """The page where the sentence about applications was read. It is stored as evidence."""
+    if not opportunity.application_policy_quote:
+        return None
+    return session.scalars(
+        sa.select(Evidence.source_url)
+        .where(
+            Evidence.opportunity_id == opportunity.id,
+            Evidence.excerpt == opportunity.application_policy_quote,
+        )
+        .order_by(Evidence.retrieved_at.desc(), Evidence.id.desc())
+    ).first()
+
+
 def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None:
     prospect = session.get(Prospect, prospect_id)
     if prospect is None:
@@ -398,6 +412,7 @@ def prospect_detail(session: Session, prospect_id: int) -> ProspectDetail | None
         fields=request.fields if request else [],
         application_policy=opportunity.application_policy if opportunity else None,
         application_policy_quote=opportunity.application_policy_quote if opportunity else None,
+        application_policy_url=_policy_page(session, opportunity) if opportunity else None,
     )
 
 

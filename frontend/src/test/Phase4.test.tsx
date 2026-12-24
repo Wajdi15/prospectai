@@ -160,6 +160,7 @@ describe("Prospect detail", () => {
     ],
     organization: null, evidence: [], contacts: [], channels: [],
     signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
+    application_policy_url: null,
   };
 
   it("explains every point and records status changes and notes", async () => {

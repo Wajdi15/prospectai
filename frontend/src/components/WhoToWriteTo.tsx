@@ -5,7 +5,7 @@ import {
   OutreachFooter,
   useOutreach,
 } from "@/components/outreach";
-import { ExternalLink, formatDateTime, isWebPage } from "@/components/research";
+import { ExternalLink, formatDateTime, isDirect, isWebPage } from "@/components/research";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge } from "@/components/ui/form";
 import type {
@@ -23,8 +23,8 @@ const INTRO: Partial<Record<string, string>> = {
   professor: "No position is advertised here. Write to one person only.",
 };
 
-/** Policies that leave only the application page. */
-const POLICY_TEXT: Partial<Record<ApplicationPolicy, string>> = {
+const POLICY_TEXT: Record<ApplicationPolicy, string> = {
+  email_ok: "They welcome applications by email",
   page_only: "They ask for applications through their page only",
   no_unsolicited: "They do not accept unsolicited messages",
 };
@@ -198,14 +198,22 @@ export function WhoToWriteTo({
   claudeMode: ClaudeMode;
   onChanged: () => void;
 }) {
-  const outreach = useOutreach({ prospectId: detail.id, claudeMode, onChanged });
+  const outreach = useOutreach({
+    prospectId: detail.id,
+    claudeMode,
+    onChanged,
+    readsPages: isDirect(detail.kind) && !detail.is_demo,
+  });
   const { result, error } = outreach;
 
   if (error && !result) return <Alert variant="error">{error}</Alert>;
   if (!result) return <p className="text-sm text-muted-foreground">Checking…</p>;
 
-  const policy = detail.application_policy && POLICY_TEXT[detail.application_policy];
   const quote = detail.application_policy_quote?.trim();
+  const isRestricted = detail.application_policy !== null && detail.application_policy !== "email_ok";
+  // An invitation is only worth showing in their own words.
+  const policy =
+    detail.application_policy && (isRestricted || quote) && POLICY_TEXT[detail.application_policy];
   // A page that is blocked too, for example by the do-not-contact list, is no way out.
   const page = result.channels.find(
     (c) => c.channel_type === "application_url" && c.status !== "ineligible" && isWebPage(c.value),
@@ -220,9 +228,14 @@ export function WhoToWriteTo({
       </p>
       {error && <Alert variant="error">{error}</Alert>}
       {policy && (
-        <Alert variant="warning" className="space-y-3">
+        <Alert variant={isRestricted ? "warning" : "info"} className="space-y-3">
           <p>{quote ? `${policy}: “${quote}”` : `${policy}.`}</p>
-          {page && (
+          {quote && detail.application_policy_url && (
+            <p className="text-xs">
+              Source: <ExternalLink href={detail.application_policy_url} />
+            </p>
+          )}
+          {isRestricted && page && (
             <Button asChild>
               <a href={page.value} target="_blank" rel="noopener noreferrer">
                 Open application page
@@ -248,7 +261,7 @@ export function WhoToWriteTo({
               entry={entry}
               result={result}
               outreach={outreach}
-              pageFirst={Boolean(policy && page)}
+              pageFirst={Boolean(isRestricted && page)}
             />
           ))}
         </ol>

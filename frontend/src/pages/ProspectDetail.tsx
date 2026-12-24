@@ -17,7 +17,7 @@ import { activityText, EligibilityBadge, OutreachPanel, TrackingForm } from "@/c
 import { WhoToWriteTo } from "@/components/WhoToWriteTo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Alert, Badge, Label, Select } from "@/components/ui/form";
+import { Alert, Badge, Label, LiveText, Select } from "@/components/ui/form";
 import {
   api,
   type Channel,
@@ -219,7 +219,15 @@ function Workflow({
   );
 }
 
-function TailorResumeCard({ prospectId, direct }: { prospectId: number; direct: boolean }) {
+function TailorResumeCard({
+  prospectId,
+  direct,
+  demo,
+}: {
+  prospectId: number;
+  direct: boolean;
+  demo: boolean;
+}) {
   const navigate = useNavigate();
   const [items, setItems] = useState<Resume[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -271,6 +279,14 @@ function TailorResumeCard({ prospectId, direct }: { prospectId: number; direct: 
         <Button disabled={busy} onClick={start}>
           Tailor résumé
         </Button>
+        {/* Nothing is fetched for demo data. */}
+        <LiveText>
+          {busy &&
+            !demo &&
+            (direct
+              ? "Reading their pages. This can take a minute."
+              : "Reading the page of the posting. This can take a moment.")}
+        </LiveText>
       </CardContent>
     </Card>
   );
@@ -399,7 +415,12 @@ export function ProspectDetailPage({ profile }: { profile?: Profile }) {
       )}
 
       {(direct || detail.kind === "job" || detail.kind === "research") && (
-        <TailorResumeCard key={detail.id} prospectId={detail.id} direct={direct} />
+        <TailorResumeCard
+          key={detail.id}
+          prospectId={detail.id}
+          direct={direct}
+          demo={detail.is_demo}
+        />
       )}
 
       <Card>

@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Badge, Input, Label } from "@/components/ui/form";
+import { Badge, Input, Label, LiveText } from "@/components/ui/form";
 
 interface TagInputProps {
   label: string;
@@ -75,10 +75,7 @@ export function TagInput({
         </Button>
       </div>
       {max !== undefined && (
-        // Always there: a screen reader announces only a change inside of it.
-        <p id={`${id}-max`} role="status" className={full ? "text-xs text-muted-foreground" : "sr-only"}>
-          {full && `At most ${max}.`}
-        </p>
+        <LiveText id={`${id}-max`}>{full && `At most ${max}.`}</LiveText>
       )}
       {values.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label={`${label} list`}>

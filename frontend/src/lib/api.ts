@@ -424,6 +424,8 @@ export interface ProspectDetail extends ProspectRow {
   fields: string[];
   application_policy: ApplicationPolicy | null;
   application_policy_quote: string | null;
+  /** The page with that sentence. */
+  application_policy_url: string | null;
 }
 
 export interface ProspectQuery {

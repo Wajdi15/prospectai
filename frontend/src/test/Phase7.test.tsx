@@ -166,6 +166,7 @@ function detail(extra: Partial<ProspectDetail> = {}): ProspectDetail {
     fields: [],
     application_policy: null,
     application_policy_quote: null,
+    application_policy_url: null,
     ...extra,
   };
 }
@@ -396,6 +397,38 @@ describe("Who to write to", () => {
     expect(requests).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["email_ok", "They welcome applications by email"],
+    ["page_only", "They ask for applications through their page only"],
+    ["no_unsolicited", "They do not accept unsolicited messages"],
+  ] as const)("shows what they say about applications with its page (%s)", async (policy, text) => {
+    const url = "https://cs.example.edu/data-systems-group/join";
+    showProspect(
+      { ...professor, application_policy: policy, application_policy_quote: QUOTE, application_policy_url: url },
+      eligibility({ channels: [cto] }),
+    );
+    const said = (await screen.findByText(`${text}: “${QUOTE}”`)).parentElement!;
+    expect(within(said).getByRole("link")).toHaveAttribute("href", url);
+    expect(said).toHaveTextContent(`Source: ${url}`);
+  });
+
+  it("keeps the draft as the main action where an email is welcome", async () => {
+    showProspect(
+      detail({ application_policy: "email_ok", application_policy_quote: QUOTE }),
+      eligibility({ channels: [cto, page] }),
+    );
+    expect(await screen.findByText(`They welcome applications by email: “${QUOTE}”`)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open application page/ })).not.toBeInTheDocument();
+    const write = screen.getAllByRole("button", { name: "Write a draft" })[0];
+    expect(write.className).toContain("bg-primary");
+  });
+
+  it("says nothing about emails being welcome without the sentence", async () => {
+    showProspect(detail({ application_policy: "email_ok", application_policy_quote: null }));
+    await contactEntries();
+    expect(screen.queryByText(/They welcome/)).not.toBeInTheDocument();
+  });
+
   it("does not send the user to a blocked application page", async () => {
     showProspect(
       detail({ application_policy: "no_unsolicited", application_policy_quote: null }),
@@ -503,6 +536,66 @@ describe("One entry per person", () => {
     expect(last.getByText("+49 30 5550100")).toBeInTheDocument();
     expect(last.getByText(PHONE_REASON)).toBeInTheDocument();
     expect(last.queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("While pages are read", () => {
+  const announced = () =>
+    screen.getAllByRole("status").map((region) => region.textContent).filter(Boolean);
+
+  it.each([
+    ["startup", "Reading their pages. This can take a minute."],
+    ["professor", "Reading their pages. This can take a minute."],
+    ["job", "Reading the page of the posting. This can take a moment."],
+  ] as const)("says so for a résumé (%s)", async (kind, text) => {
+    let fail = (_: Error) => {};
+    vi.spyOn(api, "startResume").mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const user = userEvent.setup();
+    showProspect(detail({ kind }));
+    const start = await screen.findByRole("button", { name: "Tailor résumé" });
+    const regions = screen.getAllByRole("status");
+    expect(announced()).not.toContain(text);
+    await user.click(start);
+    expect(announced()).toContain(text);
+    // The region was there before its text: only then is the change read out.
+    expect(regions).toContain(screen.getByText(text));
+    fail(new Error("Too little is published."));
+    expect(await screen.findByText("Too little is published.")).toBeInTheDocument();
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+  });
+
+  const TASK = "Preparing the task. Their pages are read first if needed. This can take a minute.";
+
+  it("says so for an email, beside the button that was pressed", async () => {
+    let fail = (_: Error) => {};
+    vi.spyOn(api, "createClaudeDraft").mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const user = userEvent.setup();
+    showProspect(detail());
+    const [first] = await contactEntries();
+    await user.click(within(first).getByRole("button", { name: "Ask Claude to write it" }));
+    expect(announced()).toEqual([TASK]);
+    expect(within(first).getByText(TASK)).toBeInTheDocument();
+    fail(new Error("Finish onboarding first."));
+    expect(await screen.findByText("Finish onboarding first.")).toBeInTheDocument();
+    expect(announced()).toEqual([]);
+  });
+
+  it.each([
+    ["a client", detail({ kind: "client", signal: null, position: null })],
+    ["a job", detail({ kind: "job", signal: null, position: null })],
+    ["demo data", detail({ is_demo: true })],
+  ])("says nothing where no page is read (%s)", async (_, data) => {
+    vi.spyOn(api, "createClaudeDraft").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(api, "startResume").mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    showProspect(data);
+    const [ask] = await screen.findAllByRole("button", { name: "Ask Claude to write it" });
+    await user.click(ask);
+    expect(screen.queryByText(TASK)).not.toBeInTheDocument();
+    if (data.is_demo) {
+      await user.click(screen.getByRole("button", { name: "Tailor résumé" }));
+      expect(screen.queryByText(/^Reading/)).not.toBeInTheDocument();
+    }
   });
 });
 
@@ -1230,7 +1323,7 @@ describe("Organization of a prospect", () => {
     expect(search).toHaveBeenCalledWith(4, "openalex", "");
     await user.click(await screen.findByRole("button", { name: "This is the one" }));
     expect(link).toHaveBeenCalledWith(4, "openalex", "I100");
-    expect(await screen.findByRole("status")).toHaveTextContent("Education, Germany");
+    expect((await screen.findByText("Education, Germany")).closest("[role=status]")).toBeInTheDocument();
   });
 
   it("shows the record a group has from its university and a refusal", async () => {

@@ -1148,6 +1148,26 @@ def says(policy: str, quote: str) -> dict[str, str]:
     }
 
 
+def test_detail_links_the_page_with_the_sentence_about_applications(
+    onboarded: TestClient, session: Session
+) -> None:
+    def shown() -> tuple[str | None, str | None]:
+        found = onboarded.get(f"/api/prospects/{report['prospect_id']}").json()
+        return found["application_policy_quote"], found["application_policy_url"]
+
+    (report,) = import_professors(onboarded, professor())
+    assert shown() == (None, None)
+    import_professors(onboarded, professor(**says("email_ok", "Write to us at any time.")))
+    assert shown() == ("Write to us at any time.", GROUP)
+    join = {"application_policy_url": f"{GROUP}/join"}
+    import_professors(onboarded, colleague(**says("page_only", "Use the form.") | join))
+    assert shown() == ("Use the form.", f"{GROUP}/join")
+    # A sentence without its page is shown without a link. No page is made up for it.
+    prospects(session)[0].opportunity.application_policy_quote = "Another sentence."
+    session.commit()
+    assert shown() == ("Another sentence.", None)
+
+
 @pytest.mark.parametrize("main_quote", ["Use the form.", "Please do not write."])
 @pytest.mark.parametrize("main_first", [False, True])
 def test_restriction_of_a_colleague_survives_one_of_the_professor(

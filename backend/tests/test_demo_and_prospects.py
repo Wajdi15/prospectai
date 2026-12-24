@@ -259,6 +259,9 @@ def test_demo_has_a_startup_and_a_professor(onboarded: TestClient) -> None:
     assert professor["application_policy"] == "email_ok"
     quote = professor["application_policy_quote"]
     assert quote and quote in {row["excerpt"] for row in professor["evidence"]}
+    assert professor["application_policy_url"] in {
+        row["source_url"] for row in professor["evidence"] if row["excerpt"] == quote
+    }
     contacts = eligibility(onboarded, professor["id"])
     listed = [(c["contact_role"] or c["value"], c["rank"]) for c in contacts["channels"]]
     assert listed == [
