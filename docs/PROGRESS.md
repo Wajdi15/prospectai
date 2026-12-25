@@ -272,7 +272,13 @@ Startups and professors to write to although no job is advertised.
 
 Backend: 5407 tests pass, ruff clean. Frontend: 195 tests pass, build succeeds.
 
-Check in the running app: open.
+Check in the running app (2026-12-24 and 2026-12-25): done by hand in a browser, on a test copy
+with fictional data and prepared results instead of Claude. Seen to work: the search forms with
+position and research fields, the order in "Who to write to", a draft from a template, the task for
+Claude without the user's name or any address, a résumé built with pdflatex and attached to the
+email file, the stop after a fact was corrected or the résumé was built again, the warning about a
+missing attachment, the text for an application page, the waiting period after "I sent it", the
+do-not-contact list with other spellings of a listed name, and the pages at phone width.
 
 ### Not verified in Phase 7
 
@@ -283,7 +289,7 @@ Check in the running app: open.
   email parser only.
 * Reading pages of startups and groups, for the website scan and for the copy a résumé is
   tailored to, was tested with a fake web only.
-* The pages were not checked in a browser, unless "Check in the running app" above says so.
+* Only what "Check in the running app" above names was looked at in a browser.
 * That a startup is at most 10 years old and has fewer than 250 employees is asked of Claude. The
   import does not check it.
 * The patterns that mark doubtful sentences were tested with example sentences. They can miss a
