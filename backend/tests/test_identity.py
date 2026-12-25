@@ -411,7 +411,7 @@ def test_addresses_that_only_one_of_them_has(
         # Subjects that are written like a name.
         ("human.resources@uni.example.org", False),
         ("computer.science@uni.example.org", False),
-        ("sam.press@uni.example.org", True),
+        ("sam.press@uni.example.org", False),
     ],
 )
 def test_private_addresses(address: str, expected: bool) -> None:

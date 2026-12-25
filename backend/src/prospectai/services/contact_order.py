@@ -712,8 +712,11 @@ def is_application_address(value: str) -> bool:
 
 
 def is_office_address(value: str) -> bool:
-    """Whether an address says that an office or a whole group reads it."""
-    words = re.split(r"[._+\d-]+", value.partition("@")[0].casefold())
+    """Whether an address says that an office or a whole group reads it.
+
+    "sam+team@" is Sam's: what follows a "+" only sorts the mail.
+    """
+    words = re.split(r"[._\d-]+", value.partition("@")[0].partition("+")[0].casefold())
     is_general = words[0] in GENERAL_LOCAL_PARTS or words[0] in APPLICATION_LOCAL_PARTS
     return (
         is_general

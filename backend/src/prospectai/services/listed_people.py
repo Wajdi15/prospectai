@@ -1,7 +1,10 @@
 """Whom the do-not-contact list means, however a page writes their name or address.
 
 An entry on a person, on an address of theirs, or on the research group they lead is an entry on
-that person. At one company or university it counts for everybody there who can be the same person
+that person. An address means whoever it is stored with and also whoever it names, because a result
+can give it to the wrong person. One of an office ("jobs@") is only about that address.
+
+At one company or university an entry counts for everybody there who can be the same person
 (services/identity.py): a later result may call Sam Sample "Dr. Sam Sample" or "S. Sample, CFA".
 When in doubt somebody counts as listed, because a message to the wrong person cannot be undone.
 So a relative or a namesake there can be blocked as well, until the entry is removed.
@@ -23,11 +26,12 @@ from prospectai.db.models import (
     Prospect,
     SuppressionEntry,
 )
+from prospectai.services.contact_order import EMAIL_TYPES, is_office_address
 from prospectai.services.contact_store import users_by_channel
 from prospectai.services.direct import group_leaders, own_domain, with_university
 from prospectai.services.direct_text import ListedNames
 from prospectai.services.identity import can_be_address_of, can_be_listed_as, name_in_address
-from prospectai.services.normalize import domain_of, normalize_name
+from prospectai.services.normalize import domain_of, is_free_mail_domain, normalize_name
 from prospectai.services.sources.websites import same_site
 from prospectai.services.suppression import SuppressionIndex
 
@@ -43,15 +47,23 @@ class ListedHere:
 
     entries: Mapping[int, SuppressionEntry] = field(default_factory=dict)  # by the contact's id
     people: Sequence[Contact] = ()
-    # Names that are only known from a listed address, because nobody is stored with it.
-    names: Sequence[tuple[str, SuppressionEntry]] = ()
+    # Listed addresses that name somebody, whoever they are stored with: "sam.sample@".
+    addresses: Sequence[tuple[str, SuppressionEntry]] = ()
+
+    @property
+    def names(self) -> list[tuple[str, SuppressionEntry]]:
+        """The names in the listed addresses: "sam sample"."""
+        named = ((name_in_address(value), entry) for value, entry in self.addresses)
+        return [(name, entry) for name, entry in named if name]
 
     def reader_of(self, value: str) -> SuppressionEntry | None:
         """The entry on somebody whose address this can be. Nobody has said whose it is."""
         known = [(person.full_name, self.entries[person.id]) for person in self.people]
-        return next(
-            (e for name, e in (*known, *self.names) if can_be_address_of(value, name)), None
-        )
+        for name, entry in (*known, *self.names):
+            if can_be_address_of(value, name):
+                return entry
+        name = name_in_address(value) if self.addresses else None  # "sam@" of a listed "ssample@"
+        return next((e for v, e in self.addresses if name and can_be_address_of(v, name)), None)
 
 
 class ListedPeople:
@@ -59,8 +71,8 @@ class ListedPeople:
 
     def __init__(self, session: Session, suppression: SuppressionIndex) -> None:
         self._session = session
-        # Listed addresses that nobody is stored with, and where they were found, if they were.
-        self._addresses: list[tuple[str, int | None, SuppressionEntry]] = []
+        # Listed addresses that can name somebody, and the places where they are stored.
+        self._addresses: list[tuple[str, set[int], SuppressionEntry]] = []
         listed = self._on_the_list(suppression)
         self._sites = self._sites_by_place() if self._addresses else {}
         people = session.scalars(
@@ -92,12 +104,15 @@ class ListedPeople:
             users = users_by_channel(self._session, channels.values())
             for value, entry in addresses.items():
                 channel = channels.get(value)
+                if is_office_address(value):
+                    continue  # it says nothing about the people who read it
                 readers = users.get(channel.id, []) if channel else []
                 for person in readers:
                     found.setdefault(person.id, entry)
-                if not readers:
-                    place = channel.organization if channel else None
-                    self._addresses.append((value, _place_of(place) if place else None, entry))
+                stored_at = [person.organization for person in readers]
+                if channel is not None and channel.organization is not None:
+                    stored_at.append(channel.organization)
+                self._addresses.append((value, {_place_of(row) for row in stored_at}, entry))
         if SuppressionKind.ORGANIZATION in by_kind or SuppressionKind.DOMAIN in by_kind:
             for person, entry in self._leaders_of_listed_groups(suppression):
                 found.setdefault(person.id, entry)
@@ -125,10 +140,27 @@ class ListedPeople:
                     yield from ((leader, entries[group_id]) for leader in leaders)
 
     def _sites_by_place(self) -> dict[int, set[str]]:
+        """The hosts of each place: of its websites, and of every address that is stored there.
+
+        A company can write from another host than that of its website. A public mail provider is
+        nobody's place.
+        """
         sites: dict[int, set[str]] = {}
+        places: dict[int, int] = {}
         for row in self._session.scalars(sa.select(Organization)):
+            places[row.id] = _place_of(row)
             hosts = (row.domain, domain_of(row.website_url or ""))
-            sites.setdefault(_place_of(row), set()).update(filter(None, hosts))
+            sites.setdefault(places[row.id], set()).update(filter(None, hosts))
+        owner = sa.func.coalesce(Contact.organization_id, ContactChannel.organization_id)
+        stored = self._session.execute(
+            sa.select(owner, ContactChannel.value_normalized)
+            .outerjoin(Contact, ContactChannel.contact_id == Contact.id)
+            .where(ContactChannel.channel_type.in_(EMAIL_TYPES))
+        )
+        for organization_id, value in stored:
+            host = value.rpartition("@")[2]
+            if organization_id in places and host and not is_free_mail_domain(host):
+                sites[places[organization_id]].add(host)
         return sites
 
     def everybody(self) -> list[Contact]:
@@ -158,25 +190,31 @@ class ListedPeople:
             .order_by(Contact.id)
         ).all()
         for person in people:
-            if person.id in entries:
-                continue
-            name = person.full_name
             entry = next(
-                (e for p, e in listed if can_be_listed_as(p.full_name, name)), None
-            ) or next((e for value, e in addresses if can_be_address_of(value, name)), None)
+                (e for value, e in addresses if can_be_address_of(value, person.full_name)), None
+            )
             if entry is not None:
-                entries[person.id] = entry
-        names = [(name, entry) for value, entry in addresses if (name := name_in_address(value))]
-        return ListedHere(entries, [person for person in people if person.id in entries], names)
+                entries.setdefault(person.id, entry)
+        # Whoever is meant by an address counts under every spelling of their name, too.
+        meant = [
+            (person.full_name, entries[person.id]) for person in people if person.id in entries
+        ]
+        for person in people:
+            name = person.full_name
+            entry = next((e for listed, e in meant if can_be_listed_as(listed, name)), None)
+            if entry is not None:
+                entries.setdefault(person.id, entry)
+        found = [person for person in people if person.id in entries]
+        return ListedHere(entries, found, addresses)
 
     def _addresses_at(self, place: int) -> list[tuple[str, SuppressionEntry]]:
-        """Listed addresses of this place without a person: the name in it says whose it is."""
+        """The listed addresses of this place. The name in one says whose it is."""
         sites = self._sites.get(place, set())
         found = []
         for value, found_at, entry in self._addresses:
             host = value.rpartition("@")[2]
             is_here = any(same_site(host, site) or same_site(site, host) for site in sites)
-            if found_at == place or is_here:
+            if place in found_at or is_here:
                 found.append((value, entry))
         return found
 

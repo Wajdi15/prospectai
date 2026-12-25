@@ -28,7 +28,13 @@ from enum import IntEnum, StrEnum
 from functools import lru_cache
 from itertools import pairwise
 
-from prospectai.services.contact_order import OFFICE_WORDS, is_office_address
+from prospectai.services.contact_order import (
+    APPLICATION_LOCAL_PARTS,
+    GENERAL_LOCAL_PARTS,
+    OFFICE_WORDS,
+    is_office_address,
+)
+from prospectai.services.mailbox_words import NAMES_TOO, SUBJECTS
 
 # Titles in front of a name. Of "Jun.-Prof." and "Dipl.-Ing." each word is looked up.
 TITLES = frozenset(
@@ -120,22 +126,9 @@ _WRITTEN_UMLAUT = re.compile(r"(o|(?<![aeq])u)e")
 _WRITTEN_UMLAUT_IN_LAST = re.compile(r"(a|o|(?<![aeq])u)e")  # "Michael" is not "Michal"
 _LONG_ENOUGH = 4  # shorter names are part of other words: "Li" of "library"
 _SHORT_FORM = 3  # letters: "Sam" is short for "Samuel", but "Jo" can be too many names
-# What a mailbox is about. "human.resources@" and "robotics@" are neither written after somebody
-# nor after Rob.
-_SUBJECTS = frozenset(
-    {
-        "accounting", "accounts", "affairs", "billing", "business", "care", "client", "clients",
-        "communication", "communications", "community", "compliance", "computer", "computing",
-        "customer", "customers", "data", "desk", "developer", "developers", "development",
-        "engineering", "events", "finance", "front", "human", "innovation", "investor",
-        "investors", "legal", "marketing", "media", "network", "new", "news", "open",
-        "operations", "orders", "partner", "partners", "partnerships", "people", "press",
-        "privacy", "procurement", "product", "products", "protection", "public", "relations",
-        "research", "resources", "robotics", "robotik", "sales", "science", "sciences",
-        "security", "software", "source", "startup", "startups", "student", "students",
-        "systems", "technology", "ventures", "web",
-    }
-)  # fmt: skip
+# "machine.learning@" is written like a name, and "math@" like the beginning of Mathias.
+_MAILBOX_WORDS = SUBJECTS | OFFICE_WORDS | GENERAL_LOCAL_PARTS | APPLICATION_LOCAL_PARTS
+_MAILBOX_OR_NAME = NAMES_TOO | {"post"}  # "phil@" is a subject, "phil.example@" can be a person
 
 
 class Names(StrEnum):
@@ -886,16 +879,6 @@ def _local_words(value: str) -> list[str]:
     return [word for word in re.split(r"[\W\d_]+", value.partition("@")[0].casefold()) if word]
 
 
-def _is_first_name(word: str, person: _Name) -> bool:
-    """Whether "sam@" is that of Sam Sample or of Samuel Sample."""
-    if any(not own.short and word in own.spelled for own in person.given):
-        return True
-    is_long_enough = len(word) >= _SHORT_FORM and word not in _SUBJECTS
-    return is_long_enough and any(
-        long.startswith(word) for own in person.given[:1] for long in own.spelled
-    )
-
-
 def _with_umlauts(word: _Word) -> _Word:
     """ "muller" as "mueller" as well, and the other way round: a page can forget an umlaut."""
     spelled = {_WRITTEN_UMLAUT_IN_LAST.sub(r"\1", form) for form in word.spelled} | word.spelled
@@ -908,33 +891,72 @@ def _with_umlauts(word: _Word) -> _Word:
     return replace(word, spelled=frozenset(spelled))
 
 
+# --- whose mailbox it is --------------------------------------------------------------------
+
+
+class Mailbox(StrEnum):
+    """What the part of an address before the "@" says about who reads it."""
+
+    KNOWN_PERSON = "known_person"  # somebody known at the place has this name
+    OFFICE = "office"  # an office word, or what a team works on
+    PERSON = "person"  # written like a first and a last name, and nobody knows whose
+    UNCLEAR = "unclear"
+
+
+# "drsample@" is that of Dr. Sample. The rest must be a name, so "drost@" stays what it is.
+_JOINED_TITLES = ("prof", "dr", "mrs", "mr", "ms", "herr", "frau")
+_TITLES_IN_AN_ADDRESS = _NEVER_A_FIRST_NAME | {"ms", "mx", "mag", "ing", "phd", "msc", "univ"}
+
+
+@dataclass(frozen=True)
+class _Owner:
+    """One way to read the name of a person whose address is looked for."""
+
+    last: frozenset[str]  # "sample", and also "vansample" of "van Sample"
+    given: tuple[_Word, ...]  # everything else that can be a name
+    certain: tuple[_Word, ...]  # of these the words that do not look like a title or remark
+
+
+def _words_before_at(value: str) -> list[list[str]]:
+    """The words of an address without "+tag", and once more without titles."""
+    local = value.partition("@")[0].partition("+")[0].casefold()
+    words = [word for word in re.split(r"[\W\d_]+", local) if word]
+    without = [word for word in words if word not in _TITLES_IN_AN_ADDRESS]
+    if len(words) == 1:
+        rests = (words[0].removeprefix(title) for title in _JOINED_TITLES)
+        found = [[rest] for rest in rests if rest != words[0] and len(rest) >= _SHORT_FORM]
+        return [words, *found]
+    return [words, without] if without and without != words else [words]
+
+
 @lru_cache(maxsize=4096)
-def _parse_for_address(name: str) -> _Name | None:
-    """A name whose address is looked for. In doubt it is that of this person."""
-    found = _parse(name)
-    if found is None:
-        return None
-    return replace(
-        found,
-        given=tuple(map(_with_umlauts, found.given)),
-        last=_with_umlauts(found.last),
-        last_words=tuple(map(_with_umlauts, found.last_words)),
-    )
+def _owners(name: str) -> tuple[_Owner, ...]:
+    """In doubt an address is that of this person, so umlauts count in every spelling."""
+    found: dict[_Owner, None] = {}
+    for words in _readings(name):
+        for place, word in enumerate(words):
+            if not word.can_be_last or word.word.short:
+                continue
+            last = _with_umlauts(word.word).spelled
+            token = [other for other in words if other.token == word.token]
+            forms = set(last) | (_joined(token).spelled if len(token) > 1 else set())
+            start = place
+            while start and not _PARTICLES.isdisjoint(words[start - 1].word.spelled):
+                start -= 1
+                before = _joined(words[start:place]).spelled
+                forms |= {particles + form for particles in before for form in last}
+            rest = _without(words, range(place, place + 1))
+            given = tuple(_with_umlauts(other.word) for other in rest)
+            certain = tuple(_with_umlauts(o.word) for o in rest if o.says == _Says.A_NAME)
+            found[_Owner(frozenset(forms), given, certain)] = None
+    return tuple(found)
 
 
-def is_private_address(value: str, names: Iterable[str]) -> bool:
-    """Whether an email address looks like that of one person: by its form, or by these names."""
-    if is_office_address(value):
-        return False
-    words = _local_words(value)
-    is_subject = _SUBJECTS.issuperset(words)
-    if not is_subject and _FIRST_AND_LAST.fullmatch(value.partition("@")[0].casefold()):
-        return True
-    people = [parsed for name in names if (parsed := _parse_for_address(name))]
-    return any(
-        _has_last_name(value, person) or (len(words) == 1 and _is_first_name(words[0], person))
-        for person in people
-    )
+def _is_first(word: str, given: Sequence[_Word]) -> bool:
+    """Whether a word is one of these names. One for a mailbox only when it is the first name:
+    "dev@" is that of Dev Patel, but "data@" is not that of "Sam Sample - Head of Data"."""
+    names = given[:1] if word in _MAILBOX_WORDS else given
+    return any(not own.short and word in own.spelled for own in names)
 
 
 def _is_made_of(text: str, names: Sequence[_Word]) -> bool:
@@ -951,61 +973,195 @@ def _is_made_of(text: str, names: Sequence[_Word]) -> bool:
 
 def _stands_for_given(text: str, given: Sequence[_Word]) -> bool:
     """Whether a part of an address can stand for the first names: "s", "samuel" or "robin"."""
-    if not given:
-        return True  # "Prof. Sample" can have any
-    if any(word.fits(_Word(frozenset({text}), short=len(text) == 1)) for word in given):
+    if text in _MAILBOX_WORDS:
+        return _is_first(text, given)
+    word = _Word(frozenset({text}), short=len(text) == 1)
+    if any(own.fits(word) or _is_short_form(word, own) for own in given):
         return True
     # The first few are enough, and more would take long for a name of a hundred letters.
-    return _is_made_of(text, given[:3]) or _is_short_form(_Word(frozenset({text})), given[0])
+    return _is_made_of(text, given[:3])
+
+
+def _around(word: str, last: Iterable[str]) -> set[str]:
+    """ "s" for "ssample" and "samples"."""
+    rests = {rest for own in last for rest in (word.removesuffix(own), word.removeprefix(own))}
+    return rests - {word, ""}
+
+
+def _can_be_read_by(words: Sequence[str], owner: _Owner) -> bool:
+    given, last = owner.given, owner.last
+    if len(words) == 1:
+        (word,) = words
+        rests = _around(word, last) & _MAILBOX_WORDS
+        if any(not _is_first(rest, given) for rest in rests):
+            return False  # "samplelab@", which begins like Sam as well
+        if word in last or _is_first(word, given):
+            return True
+        longer = _Word(frozenset({word}))
+        if word not in _MAILBOX_WORDS and any(
+            not own.short and _is_short_form(longer, own) for own in given
+        ):
+            return True
+    # In "mgarcia@" of Maria Garcia Lopez the middle word is the last name.
+    middle = {form for own in given[1:] if not own.short for form in own.spelled}
+    if given and any(
+        _stands_for_given(rest, given)
+        for word in words
+        for rest in _around(word, last | (middle - _MAILBOX_WORDS))
+    ):
+        return True
+    initials = {own[0] for own in last}
+    for place, word in enumerate(words):
+        others = [w for i, w in enumerate(words) if i != place and w not in _PARTICLES]
+        is_plain = word not in _MAILBOX_WORDS
+        is_first = _is_first(word, given)
+        if is_plain and (word in last or is_first) and _MAILBOX_WORDS.issuperset(others):
+            return True  # "sam.jobs@"
+        if word in last and (not given or any(_stands_for_given(o, given) for o in others)):
+            return True
+        is_like_first = is_plain and any(
+            not own.short and _is_short_form(_Word(frozenset({word})), own) for own in given
+        )
+        if (is_first or is_like_first) and all(
+            # "sam.s@", and "anna.maria@" for Anna Maria Weber, but not "anna.maria.huber@"
+            other in last or other in initials or _stands_for_given(other, given)
+            for other in others
+        ):
+            return True
+    return False
 
 
 def can_be_address_of(value: str, name: str) -> bool:
     """Whether an address can be that of this person: "sam@", "s.sample@" or "ssample2@".
 
-    `is_private_address` only says that it is somebody's. Here "robin.sample@" is not that of Sam
-    Sample, but "samuel.sample@" is, as in `compare_names`.
+    This is the broad question of the do-not-contact list. "robin.sample@" is not that of Sam
+    Sample, but "samuel.sample@" is, as in `can_be_listed_as`.
     """
-    person, words = _parse_for_address(name), _local_words(value)
-    if person is None or not words or is_office_address(value):
+    if is_office_address(value):
         return False
-    surnames = {
-        spelled
-        for word in (*person.given[1:], *person.last_words, person.last)
-        if not word.short and _PARTICLES.isdisjoint(word.spelled)
-        for spelled in word.spelled
-    }
-    if len(words) == 1 and any(words[0].removeprefix(own) in OFFICE_WORDS for own in surnames):
-        return False  # "samplelab@"
-    if len(words) == 1 and _can_be_first_name(words[0], person):
+    return any(
+        _can_be_read_by(words, owner)
+        for words in _words_before_at(value)
+        if words
+        for owner in _owners(name)
+    )
+
+
+def _is_written_for(words: Sequence[str], owner: _Owner) -> bool:
+    """Whether an address is made of this name and of nothing else that could be somebody."""
+    given, last = owner.certain, owner.last
+    initials = {own[0] for word in given for own in word.spelled}
+
+    def is_given(word: str) -> bool:
+        return word in initials or _is_first(word, given)
+
+    if len(words) == 1:
+        (word,) = words
+        first_and_initial = {
+            f"{own}{letter}"
+            for name in given
+            if not name.short
+            for own in name.spelled
+            for letter in {form[0] for form in last}
+        }
+        in_a_row = _joined_initials(given)
+        return (
+            word in last
+            or _is_first(word, given)
+            or word in first_and_initial
+            or any(is_given(rest) or rest in in_a_row for rest in _around(word, last))
+        )
+    has_last = any(word in last for word in words)
+    others = [word for word in words if word not in last and word not in _PARTICLES]
+    if has_last and all(map(is_given, others)):
         return True
-    for surname in surnames:
-        if surname in words:
-            others = list(words)
-            others.remove(surname)
-            if not others or any(_stands_for_given(other, person.given) for other in others):
-                return True
-        if any(_is_joined_name(word, surname, person.given) for word in words):
-            return True
-    return False
+    if has_last and any(map(is_given, others)):
+        return _MAILBOX_WORDS.isdisjoint(others)  # "sam.sample.extern@"
+    return any(_is_first(word, given) for word in words) and all(
+        is_given(word) or word in {own[0] for own in last} for word in words
+    )
+
+
+def _joined_initials(given: Sequence[_Word]) -> set[str]:
+    """ "hp" for Hans-Peter."""
+    found = {""}
+    for word in given[:3]:
+        found = {start + letter for start in found for letter in {own[0] for own in word.spelled}}
+    return found
+
+
+def _is_a_mailbox(name: str) -> bool:
+    """A result can call a team a person: "Recruiting Team"."""
+    words = [form for word in _PIECES.findall(name) for form in _spellings(word)]
+    return bool(words) and all(word in _MAILBOX_WORDS for word in words)
+
+
+def mailbox_of(value: str, names: Iterable[str]) -> Mailbox:
+    """Who reads an address, by these names of everybody who is known at the place.
+
+    The beginning of a first name is not enough: "math@" is not that of Mathias. The list has a
+    broader question, `can_be_address_of`.
+    """
+    readings = [words for words in _words_before_at(value) if words]
+    is_only_office = is_office_address(value) and len(readings[0]) == 1 if readings else True
+    if not is_only_office and any(
+        _is_written_for(words, owner)
+        for name in names
+        if not _is_a_mailbox(name)
+        for owner in _owners(name)
+        for words in readings
+    ):
+        return Mailbox.KNOWN_PERSON
+    if is_office_address(value):
+        return Mailbox.OFFICE
+    words = readings[-1] if len(readings[0]) > 1 else readings[0]
+    about = [word for word in words if word in _MAILBOX_WORDS]
+    if about and (len(about) == len(words) or not _MAILBOX_OR_NAME.issuperset(about)):
+        return Mailbox.OFFICE
+    local = value.partition("@")[0].partition("+")[0].casefold()
+    return Mailbox.PERSON if _FIRST_AND_LAST.fullmatch(local) else Mailbox.UNCLEAR
+
+
+def is_private_address(value: str, names: Iterable[str]) -> bool:
+    """Whether an email address looks like that of one person: by its form, or by these names."""
+    return mailbox_of(value, names) in (Mailbox.KNOWN_PERSON, Mailbox.PERSON)
+
+
+def _have_one_last_name(name: str, other: str) -> bool:
+    """Whatever the first names are. "Sam Sample Jr." is not his father."""
+    parsed = [found.generation for text in (name, other) if (found := _parse(text))]
+    return len(set(parsed)) < 2 and any(
+        mine.can_be_last and theirs.can_be_last and mine.word.equals(theirs.word)
+        for one in _readings(name)
+        for two in _readings(other)
+        for mine in one
+        for theirs in two
+    )
+
+
+def share_an_own_address(
+    name: str, addresses: Iterable[Address], other: str, others: Iterable[Address]
+) -> bool:
+    """Whether two people of one last name have the same address: "Michael" and "Mike" Example.
+
+    It must be an address of each of them, not one of an office or a subject.
+    """
+    mine, theirs = (
+        {a.value for a in given if a.is_personal or can_be_address_of(a.value, own)}
+        for own, given in ((name, addresses), (other, others))
+    )
+    common = {v for v in mine & theirs if mailbox_of(v, (name, other)) != Mailbox.OFFICE}
+    return bool(common) and _have_one_last_name(name, other)
 
 
 def name_in_address(value: str) -> str | None:
-    """ "sam sample" for "sam.sample@", to compare it with other addresses. None for an office."""
-    return " ".join(_local_words(value)) if is_private_address(value, ()) else None
-
-
-def _can_be_first_name(word: str, person: _Name) -> bool:
-    """ "samuel@" for Sam Sample, too. So "samberg@" counts: nobody has said whose it is."""
-    is_longer = any(
-        not own.short and _is_short_form(_Word(frozenset({word})), own) for own in person.given[:1]
-    )
-    return _is_first_name(word, person) or (is_longer and word not in _SUBJECTS)
-
-
-def _is_joined_name(word: str, surname: str, given: Sequence[_Word]) -> bool:
-    """ "ssample", "samuelsample" and "samples" for Sam Sample."""
-    rests = {word.removesuffix(surname), word.removeprefix(surname)} - {word, ""}
-    return bool(given) and any(_stands_for_given(rest, given) for rest in rests)
+    """ "sam sample" for "sam.sample@", to compare it with other addresses. None for an office,
+    and for one that only says what it is about."""
+    words = next(reversed([words for words in _words_before_at(value) if words]), [])
+    about = [word for word in words if word in _MAILBOX_WORDS]
+    if is_office_address(value) or len(about) == len(words):
+        return None
+    return " ".join(words) if _MAILBOX_OR_NAME.issuperset(about) else None
 
 
 def words_beyond_name(text: str, name: str) -> set[str]:

@@ -112,6 +112,7 @@ from prospectai.services.identity import (
     compare_addresses,
     compare_names,
     identify,
+    share_an_own_address,
 )
 from prospectai.services.normalize import (
     fingerprint,
@@ -505,16 +506,26 @@ class ResearchImporter:
         return outcome
 
     def _under_stored_name(
-        self, data: ResultContact, team: Sequence[ResultContact], organization: Organization
+        self,
+        data: ResultContact,
+        team: Sequence[ResultContact],
+        organization: Organization,
+        before: Collection[int],
     ) -> ResultContact:
         """A person of a startup with the name they are stored with, so that "Dr. Sam Sample" is
         not a second person. Anybody who is not found again is new, which never refuses the item.
+
+        `before` are the ids of the people who were stored before this result.
         """
-        person = self._stored_team_member(data, team, self._people_of(organization))
+        person = self._stored_team_member(data, team, self._people_of(organization), before)
         return data.model_copy(update={"full_name": person.full_name}) if person else data
 
     def _stored_team_member(
-        self, data: ResultContact, team: Sequence[ResultContact], stored: Sequence[Contact]
+        self,
+        data: ResultContact,
+        team: Sequence[ResultContact],
+        stored: Sequence[Contact],
+        before: Collection[int],
     ) -> Contact | None:
         written_so = normalize_name(data.full_name)
         for person in stored:
@@ -524,16 +535,23 @@ class ResearchImporter:
         for person in stored:
             if fits[person.id] == Names.EQUAL:
                 return person
+        given = _addresses(data.channels)
+        used = channels_by_user(self.session, list(fits)) if given else {}
+        for person in stored:
+            # "Mike" with the address of a stored "Michael". So an entry on the list holds.
+            theirs = _addresses(used.get(person.id, []))
+            if person.id in before and share_an_own_address(
+                data.full_name, given, person.full_name, theirs
+            ):
+                return person
         possible = [person for person in stored if fits[person.id] == Names.POSSIBLE]
         if not possible:
             return None
-        used = channels_by_user(self.session, [person.id for person in possible])
         page = self._own_page(data, team, stored)
         found = []
         for person in possible:
             clues = compare_addresses(
-                data.full_name, _addresses(data.channels),
-                person.full_name, _addresses(used.get(person.id, [])),
+                data.full_name, given, person.full_name, _addresses(used.get(person.id, []))
             )  # fmt: skip
             is_same_page = page is not None and page == normalize_url(person.profile_url or "")
             if is_same_page or (clues.address and clues.named):
@@ -1101,9 +1119,10 @@ class ResearchImporter:
 
         retrieved_at = max(e.retrieved_at for e in item.evidence)
         contacts = []
+        before = {person.id for person in self._people_of(organization)} if is_startup else set()
         for data in item.contacts:
             if is_startup:
-                data = self._under_stored_name(data, item.contacts, organization)
+                data = self._under_stored_name(data, item.contacts, organization, before)
             contacts.append(
                 self._contact(
                     data, organization, run, retrieved_at, outcome,

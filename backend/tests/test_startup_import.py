@@ -1359,18 +1359,34 @@ def own_email(value: str) -> dict[str, Any]:
         ({"channels": [own_email(SAM_ACME)]}, {"name": "Samuel Sample"}, 2),
         ({"profile_url": TEAM}, {"name": "S. Sample", "profile_url": TEAM}, 2),
         ({"profile_url": SAM_PAGE}, {"name": "Samuel Sample"}, 2),
-        # A mailbox that is named after neither can be that of anybody.
-        ({"channels": [own_email("x7@acme.example.com")]},
-         {"name": "Samuel Sample", "channels": [own_email("x7@acme.example.com")]}, 2),
-        # Somebody else, also with the address of the first one.
         ({}, {"name": "Robin Sample"}, 2),
-        ({"channels": [own_email(SAM_ACME)]},
-         {"name": "Robin Sample", "channels": [own_email(SAM_ACME)]}, 2),
         ({"name": "S. Sample"}, {"name": "S. Sample"}, 1),
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("in_one_result", [True, False])
 def test_person_of_a_startup_is_found_again(
+    onboarded: TestClient, session: Session, first: dict[str, Any], second: dict[str, Any],
+    people: int, in_one_result: bool,
+) -> None:  # fmt: skip
+    check_people_of_a_startup(onboarded, session, first, second, people, in_one_result)
+
+
+@pytest.mark.parametrize(("in_one_result", "people"), [(True, 2), (False, 1)])
+@pytest.mark.parametrize("name", ["Samuel Sample", "Robin Sample", "Dr. Robin Sample"])
+@pytest.mark.parametrize("address", ["x7@acme.example.com", SAM_ACME])
+def test_later_person_with_the_address_and_last_name_of_a_stored_one(
+    onboarded: TestClient, session: Session, address: str, name: str, in_one_result: bool,
+    people: int,
+) -> None:  # fmt: skip
+    """That is the stored person under another first name, unless one result names both."""
+    if in_one_result and address == SAM_ACME and name == "Samuel Sample":
+        people = 1  # a short form with the address in the name is proof enough
+    first = {"channels": [own_email(address)]}
+    second = {"name": name, "channels": [own_email(address)]}
+    check_people_of_a_startup(onboarded, session, first, second, people, in_one_result)
+
+
+def check_people_of_a_startup(
     onboarded: TestClient, session: Session, first: dict[str, Any], second: dict[str, Any],
     people: int, in_one_result: bool,
 ) -> None:  # fmt: skip
@@ -1403,20 +1419,21 @@ def test_page_of_their_own_finds_a_person_again(
     assert len(rows(session, Contact)) == people
 
 
-def test_short_name_that_fits_two_people_is_nobody_known(
-    onboarded: TestClient, session: Session
+@pytest.mark.parametrize("has_address", [True, False])
+def test_short_name_that_fits_two_people_is_known_by_the_address_only(
+    onboarded: TestClient, session: Session, has_address: bool
 ) -> None:
     pages = [f"https://acme.example.com/team/{name}" for name in ("sam", "sara")]
     team = [person("Sam Sample", "CTO", channels=[own_email("s.sample@acme.example.com")]),
             person("Sara Sample", "CEO", profile_url=pages[1])]  # fmt: skip
     import_startups(onboarded, startup(contacts=team))
-    short = person(
-        "S. Sample", "CTO", profile_url=pages[1], channels=[own_email("s.sample@acme.example.com")]
-    )
+    both = {"profile_url": pages[1], "channels": [own_email("s.sample@acme.example.com")]}
+    alone = {"profile_url": TEAM}
+    short = person("S. Sample", "CTO", **(both if has_address else alone))
     (report,) = import_startups(onboarded, startup(contacts=[short]))
     assert report["outcome"] != "rejected"
     names = [contact.full_name for contact in rows(session, Contact)]
-    assert names == ["Sam Sample", "Sara Sample", "S. Sample"]
+    assert names == ["Sam Sample", "Sara Sample", *([] if has_address else ["S. Sample"])]
 
 
 def test_older_contacts_with_one_name_stay_two(onboarded: TestClient, session: Session) -> None:
