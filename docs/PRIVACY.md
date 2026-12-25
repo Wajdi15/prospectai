@@ -24,7 +24,7 @@
 | CORDIS file and index | `<data root>/imports/`, `<data root>/cache/` | A public dataset you downloaded |
 | Fact bank, posting copies, résumés | SQLite in the data root | Only facts you approved are used. Imports are suggestions until you approve them |
 | Copies of organization pages | SQLite in the data root | For a startup or professor: the text of up to 4 of their public pages, made when you tailor a résumé or ask Claude to write an email. Deleted with your profile |
-| Résumé template and builds | `<data root>/resume/template/`, `<data root>/resume/output/` | Your LaTeX files, and the `.tex`, `.pdf` and build log of each résumé. Temporary build folders are in `<data root>/cache/` and are deleted after each build |
+| Résumé template and builds | `<data root>/resume/template/`, `<data root>/resume/output/` | Your LaTeX files, and the `.tex`, `.pdf` and build log of each résumé, with a hash of each fact it uses. Temporary build folders are in `<data root>/cache/` and are deleted after each build |
 | Engine, page limit, section titles | `<data root>/config/preferences.json` | No personal data |
 
 ## What Claude sees
@@ -73,19 +73,17 @@ that these pages show can be in it.
 
 **Email tasks.** An Email Writer task contains the opportunity, the organization, evidence
 excerpts, the name and role of the person it greets, and from your profile the headline, skills,
-qualifications, services and target roles. It never contains an email address, your name, your
-contact details, your country, your work authorization or your CV
-(`tests/test_claude_drafts.py`). Phone numbers are taken out of the title, the description, the
-requirements and the description of the organization. The evidence excerpts of a job, client or
-research prospect can still contain a phone number, or an address that is written out, such as
-"name (at) example (dot) com". The names of people on your do-not-contact list are taken out of
-all texts (`tests/test_listed_people.py`). For a startup or professor
+qualifications, services and target roles. It never contains an email address, a phone number, your
+name, your contact details, your country, your work authorization or your CV
+(`tests/test_claude_drafts.py`). Addresses and phone numbers are taken out of every text, also an
+address that is written out, such as "name (at) example (dot) com". Dates and reference numbers stay
+(`tests/test_dates_and_references.py`). The names of people on your do-not-contact list are taken
+out of all texts (`tests/test_listed_people.py`). For a startup or professor
 (`tests/test_direct_email_task.py`):
 
 * it adds the position, your research fields, the growth sign or research work, the language and
   the greeting;
 * it contains only evidence about this startup or group, no advertised job and no other group;
-* phone numbers and addresses that are written out are removed from the evidence excerpts too;
 * links that contain an address, a phone number or the name of a listed person are left out;
 * your target roles are left out for a professor.
 
@@ -131,7 +129,9 @@ stored. French companies that object to commercial prospecting
   an *unverified email*, never as published. A mailbox check by Hunter or Verifalia is the
   only way an address becomes *independently verified*.
 * The do-not-contact list and country rules block drafts when contacting someone is
-  inappropriate, or when eligibility is unknown. See [OUTREACH.md](OUTREACH.md).
+  inappropriate, or when eligibility is unknown. An entry on a person holds for everybody at the
+  same place who can be that person, so a relative or namesake there can be blocked too. See
+  [OUTREACH.md](OUTREACH.md#people-on-the-do-not-contact-list).
 * ProspectAI never sends messages. Drafts, the timeline, reminders and the do-not-contact
   list stay in the local database.
 * Your signature and postal address are added to a draft locally. Claude never sees them (see

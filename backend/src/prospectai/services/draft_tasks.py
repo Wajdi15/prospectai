@@ -10,8 +10,9 @@ name, first name and last name in the task, in both spellings of an umlaut. A ni
 common beginning ("Bill" for William) stays, and so does another first name next to a last name that
 was taken out. A result that names or greets one of them is refused (services/named_in_text.py).
 
-No task contains an address or a phone number in any form. A mark such as "(number removed)" stands
-in its place, and a text that repeats one is refused. Dates and reference numbers stay.
+Addresses, also with a written out "(at)", and phone numbers are taken out of every text. A mark such
+as "(number removed)" stands in their place, and a message that repeats one is refused. Dates and
+reference numbers stay.
 
 Messages to startups and professors answer no advertised job. Their tasks say so, name the
 position, the growth sign or research work and the language, and are cleaned more strictly: also

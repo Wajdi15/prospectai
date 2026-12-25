@@ -90,7 +90,7 @@ backend/src/prospectai/
   cv/                     Uploaded CVs, stored under random names
   campaigns/  drafts/  reports/  backups/  logs/  config/
   resume/template/        Your LaTeX template files
-  resume/output/<id>/     resume.tex, resume.pdf and build.log of each résumé
+  resume/output/<id>/     resume.tex, resume.pdf, build.log and facts.json of each résumé
   imports/                Files you download in a browser for ProspectAI to read (CORDIS)
   cache/                  Rebuildable indexes (CORDIS search index) and temporary résumé build folders
 <exchange root>/
@@ -309,24 +309,37 @@ users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers
 * **Same person or not** (`identity.py`). Professors of one university share its website and
   often a surname. Names, addresses and pages are compared by fixed rules with three answers:
   same, different or unclear. Unclear results are refused with a reason. A university is the
-  stored one when it has the same name and both websites are below one domain of its own.
+  stored one when it has the same name and both websites are below one domain of its own. The
+  do-not-contact list has a rule of its own there, see below.
+* **Titles** (`contact_titles.py`): the best title of one result counts. A later result replaces
+  it at a startup, and at a university only with another title of a professor or group leader, or
+  when the person has left.
 * **Order of contacts** (`contact_order.py`). A pure function from the published title and the
   kind of channel to a rank, for startups, professors and clients. `eligibility.py` still
-  decides who may be contacted, and the first allowed entry with a rank is suggested.
+  decides who may be contacted, and the first allowed entry with a rank is suggested. Whether an
+  address belongs to a person, an office or somebody unknown is read from its words
+  (`identity.py`, with the words for teams and subjects in `mailbox_words.py`).
 * **Limits** (`direct.py`): one open message, the waiting period, the stated application policy
   and the do-not-contact list for groups. They are part of the contact check, so they run again at
   approval, export and import.
 * **People on the do-not-contact list** (`listed_people.py`), for every kind of prospect. The
-  names and addresses at one company or university are compared with the listed people there by the
-  rules of `identity.py`. When in doubt a person counts as listed.
+  names and addresses at one company or university are compared with the listed people there by a
+  broad rule in `identity.py`: the same last name, and a first name that can be the same. An unknown
+  word never tells two people apart, so the rule needs no complete list of titles. When in doubt a
+  person counts as listed.
+* **Listed people in a text** (`named_in_text.py`), for every kind of prospect and whoever wrote the
+  text: the full name, or any name of theirs in the greeting, refuses it, and the last name alone
+  is a sentence to confirm. It runs when a result is imported, on approval and on export.
 * **Text** (`direct_text.py`, `attachment_phrases.py`): template sentences, subjects and greetings,
   and the patterns that mark sentences about an advertised job, about something read or about a
   file that is not there. How many words may stand between two parts of a pattern is limited, so
   long texts stay fast.
 * **Attachment** (`draft_attachments.py`): the PDF and the facts of the résumé are checked again at
-  every download, with the same check of the facts that approving and building a résumé use. A
-  résumé that changed, no longer fits the facts or was built after the approval of the email stops
-  the export, and so does a PDF that is missing, damaged or too large.
+  every download, with the same check of the facts that approving and building a résumé use. That
+  check compares numbers and technologies, so the text of each cited fact is compared too, with the
+  hashes that the build stored in `facts.json`. A résumé that changed, no longer fits the facts or
+  was built after the approval of the email stops the export, and so does a PDF that is missing,
+  damaged or too large.
 * **Versions of a draft** (`drafts.py`), for every kind of prospect: saving and approving name the
   version that the page showed (`updated_at`). When the draft changed since, the answer is 409 and
   nothing is stored.

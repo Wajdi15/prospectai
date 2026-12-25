@@ -23,8 +23,8 @@ is a reminder for you, shown in the Tracker.
 3. Edit the draft. Any edit sends it back to review. When the draft was changed in another tab
    meanwhile, nothing is overwritten: the page shows the current text, and beside it what you
    typed.
-4. **Approve** it after reading it as the recipient would. For a startup or professor,
-   confirm the marked sentences first (see [Warnings](#warnings)).
+4. **Approve** it after reading it as the recipient would. When sentences are marked, confirm
+   them first (see [Warnings](#warnings)).
 5. **Show the final text** to copy it, or **Download email file (.eml)**. The file opens as an
    unsent message in your mail program. An email to a startup or professor can carry your
    résumé (see [The attachment](#the-attachment)).
@@ -75,14 +75,25 @@ Each published channel gets one of three results:
 ### People on the do-not-contact list
 
 An entry on one address of a person is an entry on the person, in every kind of prospect. An entry
-on a research group is one on everybody who leads it.
+on a research group is one on everybody who leads it. An address counts for the person it is stored
+with, and also for the person it names: `sam.sample@` means Sam Sample. An entry on an office
+address such as `info@` is only about that address.
 
-* Their other addresses are blocked. No message greets them, and a draft that names them cannot be
-  approved or exported.
-* At the same company or university they are recognized by name, also with a title, an initial, a
-  middle name more or less, or a short form such as Sam and Samuel. When two people can have the
-  name, both count as listed. A person with the same name somewhere else is not blocked.
-* An address that is stored without a name is blocked when it looks like theirs.
+The rule is broad on purpose, because a message to the wrong person cannot be taken back:
+
+* At the same company or university, everybody counts as listed who has the same last name and a
+  first name that can be the same: with a title or a degree, an initial, a middle name more or less,
+  in another order, or a short form such as Sam and Samuel. Robin Sample is somebody else than
+  Sam Sample, but "Dr. Sample" is not.
+* So **a relative or a namesake at the same place can be blocked too**, until you remove the entry.
+  A person with the same name somewhere else is not blocked.
+* All their addresses are blocked, and so is an address without a name that looks like theirs, for
+  example `s.sample@` or `sam+jobs@`.
+* No message greets or names them. A text with their full name, or with one of their names in the
+  greeting, is refused when a result of Claude is imported, on approval and on export. Their last
+  name alone further down is marked, and you confirm that somebody else is meant.
+* A nickname that does not begin like the name, such as Bill for William, is recognized only when
+  the address is the same. Add an entry for such a person's other address yourself.
 
 Remove the entry in Settings to write to them again.
 
@@ -168,16 +179,20 @@ as "Other", and are never suggested:
 
 * people with any other role, such as an engineer, a doctoral student or a recruiter of another
   company, with a former role, or with no published title;
-* an address that belongs to a person whose name is not known;
+* an address that looks like a person's (`kim.other@`) without a name stored with it;
 * for a professor, a general address of the whole university, such as `info@` on its main
   domain.
 
 The application page of a startup is the one that the search for this startup found, or the
 careers page that the website scan found on its own site. Pages of advertised jobs, for example
-from a job board, are not listed. When a later search finds another title for a person at a
-startup or group, the newer one counts.
+from a job board, are not listed.
 
-For clients only the order is the same. The country rules still decide, and application pages
+When one result names a person several times, the best title counts. When a later search finds
+another title for a person at a startup, the newer one counts. A professor stays a professor until a
+later result says professor or group leader in other words, or that they have left: being the dean or
+the contact for applications ends nothing.
+
+For clients the order and these exceptions are the same. The country rules still decide, and application pages
 and contact forms are never used to offer services. Job and research prospects keep their list
 of channels without an order.
 
@@ -185,7 +200,7 @@ of channels without an order.
 application page or a contact form of a startup greets the best person of group 1 or 2, and one
 of a professor's group greets the professor. The full name is used as published, and no gender
 is assumed. "Professor" is added only when the published title says so. When an address looks like
-that of a person whose name is not known, the message greets nobody by name.
+a person's but no name is stored with it, the message greets nobody by name.
 
 ## Startups and professors
 
@@ -229,8 +244,11 @@ wrote them, in English, French and German:
 * "This sentence says that something is attached", for example "my résumé is attached", when the
   message goes out without a file.
 
-They are word patterns, so they can miss a sentence or mark a harmless one. You must confirm
-that the marked sentences are true before you approve. Every edit asks again.
+In every message, also to a client or about a job, it marks a sentence with the last name of
+somebody at that place who is on your do-not-contact list.
+
+These are word patterns, so they can miss a sentence or mark a harmless one. You must confirm
+that the marked sentences are right before you approve. Every edit asks again.
 
 ### The attachment
 
@@ -239,7 +257,8 @@ An email to a startup or professor can carry one résumé of the same prospect
 
 * The newest résumé with a built PDF that still fits your facts is selected. Choose another
   version or **No résumé** in the draft. A version that uses a fact you rejected, deleted or
-  changed since is not offered. When the draft has it already, the page says so.
+  reworded since is not offered. When the draft has it already, the page says so. Check the résumé
+  and build it again to use it.
 * The email file contains the PDF, named after your display name, for example
   `resume-Alex-Example.pdf`. ProspectAI adds one line below your signature: "Attachment: résumé
   (PDF)", "Pièce jointe : CV (PDF)" or "Anlage: Lebenslauf (PDF)".
@@ -280,18 +299,17 @@ your profile used for research: headline, skills, qualifications (not experience
 services and target roles. It also contains the recipient's name and role when the channel
 belongs to a person.
 
-It never contains an email address, your name, your contact details, your country, your work
-authorization or your CV. Email addresses are removed from every text in it, and phone numbers
-from the title, the description, the requirements and the description of the organization. The
-evidence excerpts of a job, client or research prospect can still contain a phone number, or an
-address that is written out, such as "name (at) example (dot) com". The names of people on your
-do-not-contact list are taken out of all texts.
+It never contains an email address, a phone number, your name, your contact details, your country,
+your work authorization or your CV. Addresses and phone numbers are taken out of every text,
+also an address that is written out, such as "name (at) example (dot) com". Dates and reference
+numbers ("Job ID 100234567") stay. The names of people on your do-not-contact list are taken out
+of all texts, in every spelling in which they are recognized.
 
 For a startup or professor it also contains the position you look for, your research fields,
 the growth sign or research work, the language and the greeting. Only evidence about this
-startup or group is included, so no advertised job and no other group. Phone numbers and written
-out addresses are removed from the excerpts too, and links that contain an address, a phone number
-or the name of a listed person are left out. A task for a professor leaves out your target roles.
+startup or group is included, so no advertised job and no other group. Links that contain an
+address, a phone number or the name of a listed person are left out. A task for a professor leaves
+out your target roles.
 
 The language is that of the organization's own pages when it is English, French or German, and
 otherwise English. Starting the run reads these pages once if there is no copy yet (see
@@ -305,7 +323,8 @@ are too thin. The result is rejected when:
 * it contains a placeholder or markup such as `[Your name]` or `{{name}}`;
 * it links to a page that is not in the task's evidence;
 * it cites evidence that was not in the task;
-* it names a person on your do-not-contact list.
+* it repeats a mark such as "(number removed)", which stands where something was taken out;
+* it names or greets a person on your do-not-contact list.
 
 ProspectAI adds the recipient, your signature and the required notices itself. The draft is
 labelled "Written by Claude: check every sentence" and starts at review, like every draft.

@@ -198,9 +198,11 @@ The page count is read with pypdf. The **page limit** is 1 by default and can be
 A résumé over the limit, a template problem, a timeout or a failed compile leaves it
 `approved`, with the reason shown on the résumé page and the end of the engine's log under
 **Build log** (redacted like other logs). Outputs are written to
-`<data root>/resume/output/<résumé id>/` as `resume.tex`, `resume.pdf` and `build.log`. The
-`.tex` and a ZIP of the sources can be downloaded whenever a `.tex` was written, also after a
-failed build, so you can fix and compile it yourself. The PDF is offered only while the
+`<data root>/resume/output/<résumé id>/` as `resume.tex`, `resume.pdf` and `build.log`, with
+`facts.json`: a hash of each fact as it was, so that an email never carries a PDF with a fact you
+reworded since. For a PDF from before this file existed, any later change of a cited fact counts.
+The `.tex` and a ZIP of the sources can be downloaded whenever a `.tex` was written, also after
+a failed build, so you can fix and compile it yourself. The PDF is offered only while the
 résumé is `prepared` (the download answers 409 otherwise). Downloads need the request header
 and are not cached. Characters the engine cannot typeset (for example some symbols with
 `pdflatex`) make the build fail; the log shows where.
@@ -257,8 +259,8 @@ copy** instead: the text of a few public pages, stored like a posting copy.
 * When a startup's website is one page on a site shared with others, such as an incubator,
   only that page is read. The address of the group page decides which pages are its own: those
   below it. When the address cannot tell them apart from those of others, for example
-  `/people?id=12`, only the group page and the profile are read. When it is the address of a list
-  of people, such as `/team`, only the profile is read.
+  `/index.php?id=12`, only the group page and the profile are read. When it is the address of a
+  list of people, such as `/team` or `/people?id=12`, only the profile is read.
 * The same reader is used as for the website source: robots.txt, crawl delay, HTML only, and
   never social networks. It runs only when you click **Tailor résumé**, or **Ask Claude to
   write it** when there is no copy yet. The switch for the source **Official websites** does
