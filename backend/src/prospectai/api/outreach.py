@@ -62,6 +62,8 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
     ranks = {
         p.id: person_rank(prospect.kind, p.role_title, p.organization.name) for p in result.people
     }
+    listed = result.do_not_contact
+    can_be = {contact_id: listing.can_be for contact_id, listing in listed.items()}
     channels = []
     for item in result.channels:
         draft = open_draft(session, prospect.id, item.channel.id)
@@ -71,7 +73,8 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 contact_id=item.contact.id if item.contact else None,
                 contact_name=item.contact.full_name if item.contact else None,
                 contact_role=item.contact.role_title if item.contact else None,
-                do_not_contact=bool(item.contact and item.contact.id in result.do_not_contact),
+                do_not_contact=bool(item.contact and item.contact.id in listed),
+                do_not_contact_reason=can_be.get(item.contact.id) if item.contact else None,
                 channel_type=item.channel.channel_type,
                 value=item.channel.value,
                 source_url=item.channel.source_url,
@@ -102,7 +105,8 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 source_url=direct.person_source(session, prospect.kind, person),
                 rank=ranks[person.id],
                 rank_label=rank_label(prospect.kind, ranks[person.id]),
-                do_not_contact=person.id in result.do_not_contact,
+                do_not_contact=person.id in listed,
+                do_not_contact_reason=can_be.get(person.id),
             )
             for person in result.people
         ],

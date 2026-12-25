@@ -167,8 +167,10 @@ class ChannelEligibilityOut(BaseModel):
     contact_id: int | None
     contact_name: str | None
     contact_role: str | None
-    # This person is on the do-not-contact list. The reasons say so only where a draft is possible.
+    # This person counts as on the do-not-contact list. The reasons say so only where a draft is
+    # possible. The second is set when the entry is on somebody they can be.
     do_not_contact: bool
+    do_not_contact_reason: str | None
     channel_type: ChannelType
     value: str
     source_url: str
@@ -192,8 +194,9 @@ class PersonOut(BaseModel):
     # The same scale as for channels, so that both can be shown in one list.
     rank: int
     rank_label: str
-    # On the do-not-contact list: still shown, but never greeted.
+    # On the do-not-contact list, as above: still shown, but never greeted.
     do_not_contact: bool
+    do_not_contact_reason: str | None
 
 
 class OpenMessageOut(BaseModel):

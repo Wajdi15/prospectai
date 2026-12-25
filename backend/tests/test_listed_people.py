@@ -27,6 +27,7 @@ from tests.research_data import approve_draft, edit_draft, make_item
 from tests.source_data import enable
 from tests.test_direct_email_task import shown
 from tests.test_direct_limits import (
+    CAN_BE,
     LISTED,
     do_not_contact,
     start_run,
@@ -69,6 +70,7 @@ NOT_AN_OFFICE = (
 PERSONAL = "published_professional_email"
 SHARED = "published_organizational_email"
 COMPANY_KINDS = ["startup", "client", "job"]
+CAN_BE_SAM = CAN_BE.format("Sam Sample")
 
 
 def company_item(kind: str, *contacts: Any, number: int = 1, **changes: Any) -> dict[str, Any]:
@@ -100,7 +102,7 @@ def email_file(client: TestClient, prospect: Prospect, value: str) -> Any:
     """Write, approve and export as the user does. The message, or None when it is refused."""
     created = write_to(client, prospect, value)
     if created.status_code != 201:
-        assert LISTED in created.json()["detail"]
+        assert "on your do-not-contact list" in created.json()["detail"].lower()
         return None
     url = f"/api/drafts/{created.json()['id']}"
     assert approve_draft(client, url, confirm_warnings=True).status_code == 200
@@ -154,7 +156,9 @@ def test_listed_person_under_another_name(
     found = eligibility(onboarded, prospect.id)
     assert email_file(onboarded, prospect, address) is None
     channels = by_value(found)
-    assert channels[address]["reasons"][0] == LISTED and channels[address]["do_not_contact"]
+    # "Dr. Sam Sample" is stored as Sam Sample.
+    assert channels[address]["reasons"][0] in (LISTED, CAN_BE_SAM)
+    assert channels[address]["do_not_contact"]
     assert "Sample" not in (found["greets"] or "")
     assert all(p["do_not_contact"] for p in found["people"] if "Sample" in p["name"])
     assert "Sample" not in first_line(email_file(onboarded, prospect, JOBS))
@@ -164,6 +168,72 @@ def test_listed_person_under_another_name(
     assert onboarded.delete(f"/api/outreach/suppression/{entry['id']}").status_code == 204
     assert set(statuses(onboarded, prospect).values()) == {"eligible"}
     assert email_file(onboarded, prospect, address)["To"] == address
+
+
+@pytest.mark.parametrize("kind", [*COMPANY_KINDS, "research"])
+@pytest.mark.parametrize("by_address", [True, False])
+def test_reason_names_the_person_who_is_meant(
+    onboarded: TestClient, session: Session, kind: str, by_address: bool
+) -> None:
+    """Somebody with another name must not look as if they were on the list themselves."""
+    allow_client_work(onboarded)
+    unknown = "s.sample@acme.example.com"
+    people = [cto("Sam Sample", SAM_ACME), cto("Samuel Sample", SAMUEL_ACME)]
+    import_one(onboarded, kind, company_item(kind, *people))
+    prospect = newest(session, kind)
+    organization = prospect.organization
+    add_channel(session, organization, ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL, unknown)
+    add_person(session, organization, "Sammy Sample", "CTO", TEAM)
+    caller = add_person(session, organization, "Sample, S.", "CTO", TEAM)
+    add_channel(session, caller, ChannelType.BUSINESS_PHONE, "+49 30 5550102")
+    session.commit()
+    do_not_contact(onboarded, session, "Sam Sample", SAM_ACME if by_address else None)
+    found = eligibility(onboarded, prospect.id)
+    channels = by_value(found)
+    assert channels[SAM_ACME]["reasons"] == [LISTED]
+    assert channels[SAM_ACME]["do_not_contact_reason"] is None
+    assert channels[SAMUEL_ACME]["reasons"] == channels[unknown]["reasons"] == [CAN_BE_SAM]
+    refused = write_to(onboarded, prospect, SAMUEL_ACME)
+    assert refused.status_code == 409 and CAN_BE_SAM in refused.json()["detail"]
+    # Without a way to write to them the card shows the reason itself.
+    (number,) = (c for c in found["channels"] if c["channel_type"] == "business_phone")
+    assert number["do_not_contact"] and number["do_not_contact_reason"] == CAN_BE_SAM
+    for without in found["people"]:
+        assert without["do_not_contact"] and without["do_not_contact_reason"] == CAN_BE_SAM
+    assert len(found["people"]) == (1 if kind in ("startup", "client") else 0)
+
+
+@pytest.mark.parametrize("kind", [*COMPANY_KINDS, "research"])
+def test_reason_names_the_address_that_is_meant(
+    onboarded: TestClient, session: Session, kind: str
+) -> None:
+    """The user added the address by hand, and it is stored with nobody."""
+    allow_client_work(onboarded)
+    address, unknown = "mailbox@acme.example.com", "ssample@acme.example.com"
+    import_one(onboarded, kind, company_item(kind, cto("Samuel Sample", address)))
+    prospect = newest(session, kind)
+    shared = ChannelType.PUBLISHED_ORGANIZATIONAL_EMAIL
+    add_channel(session, prospect.organization, shared, unknown)
+    session.commit()
+    do_not_contact(onboarded, session, "", SAM_ACME)
+    channels = by_value(eligibility(onboarded, prospect.id))
+    reason = (
+        f"This can be the person with the address {SAM_ACME}, which is on your do-not-contact list."
+    )
+    assert channels[address]["reasons"] == channels[unknown]["reasons"] == [reason]
+    assert channels[JOBS]["status"] == "eligible"
+
+
+def test_reason_for_the_group_of_somebody_who_can_be_listed(
+    onboarded: TestClient, session: Session
+) -> None:
+    import_professors(onboarded, professor(contacts=[sam()], channels=[email(OFFICE, GROUP)]))
+    prospect = newest(session, "professor")
+    add_person(session, prospect.organization, "S. Sample", "Assistant", GROUP)
+    session.commit()
+    do_not_contact(onboarded, session, "S. Sample")
+    reason = CAN_BE.format("S. Sample")
+    assert by_value(eligibility(onboarded, prospect.id))[OFFICE]["reasons"] == [reason]
 
 
 # Each has an address that says nothing about a name.

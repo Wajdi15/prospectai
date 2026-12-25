@@ -41,11 +41,40 @@ def _place_of(organization: Organization) -> int:
     return organization.parent_id or organization.id
 
 
+CAN_BE = "This can be {}, who is on your do-not-contact list."
+CAN_HAVE = "This can be the person with the address {}, which is on your do-not-contact list."
+
+
+@dataclass(frozen=True)
+class Listing:
+    """The entry by which somebody counts as listed.
+
+    `can_be` is the reason for those who are not on the list themselves: they, or an address, can
+    be somebody who is.
+    """
+
+    entry: SuppressionEntry
+    can_be: str | None = None
+
+    @property
+    def reason(self) -> str:
+        why = f" ({self.entry.reason})" if self.entry.reason else ""
+        return self.can_be or f"On your do-not-contact list{why}."
+
+    def of(self, name: str) -> Listing:
+        """For somebody who can be the person of this name, who counts as listed."""
+        return self if self.can_be else Listing(self.entry, CAN_BE.format(name))
+
+
+def _by_address(value: str, entry: SuppressionEntry) -> Listing:
+    return Listing(entry, CAN_HAVE.format(value))
+
+
 @dataclass(frozen=True)
 class ListedHere:
     """Everybody at one company or university who counts as listed, with the entry that says so."""
 
-    entries: Mapping[int, SuppressionEntry] = field(default_factory=dict)  # by the contact's id
+    entries: Mapping[int, Listing] = field(default_factory=dict)  # by the contact's id
     people: Sequence[Contact] = ()
     # The names of everybody else there, when somebody is listed.
     others: Sequence[str] = ()
@@ -53,10 +82,10 @@ class ListedHere:
     addresses: Sequence[tuple[str, SuppressionEntry]] = ()
 
     @property
-    def names(self) -> list[tuple[str, SuppressionEntry]]:
+    def names(self) -> list[tuple[str, Listing]]:
         """The names in the listed addresses: "sam sample"."""
-        named = ((name_in_address(value), entry) for value, entry in self.addresses)
-        return [(name, entry) for name, entry in named if name]
+        named = ((name_in_address(v), _by_address(v, entry)) for v, entry in self.addresses)
+        return [(name, listing) for name, listing in named if name]
 
     @property
     def full_names(self) -> list[str]:
@@ -65,14 +94,18 @@ class ListedHere:
         named = [name.title() for name, _ in self.names if " " in name]
         return list(dict.fromkeys((*stored, *named)))
 
-    def reader_of(self, value: str) -> SuppressionEntry | None:
+    def reader_of(self, value: str) -> Listing | None:
         """The entry on somebody whose address this can be. Nobody has said whose it is."""
-        known = [(person.full_name, self.entries[person.id]) for person in self.people]
-        for name, entry in (*known, *self.names):
+        people = [(person.full_name, self.entries[person.id]) for person in self.people]
+        people.sort(key=lambda known: known[1].can_be is not None)
+        for name, listing in (*people, *self.names):
             if can_be_address_of(value, name):
-                return entry
+                return listing.of(name)
         name = name_in_address(value) if self.addresses else None  # "sam@" of a listed "ssample@"
-        return next((e for v, e in self.addresses if name and can_be_address_of(v, name)), None)
+        return next(
+            (_by_address(v, e) for v, e in self.addresses if name and can_be_address_of(v, name)),
+            None,
+        )
 
 
 class ListedPeople:
@@ -189,7 +222,7 @@ class ListedPeople:
         addresses = self._addresses_at(place)
         if not listed and not addresses:
             return ListedHere()
-        entries = {person.id: entry for person, entry in listed}
+        entries = {person.id: Listing(entry) for person, entry in listed}
         here = sa.or_(Organization.id == place, Organization.parent_id == place)
         people = self._session.scalars(
             sa.select(Contact)
@@ -198,21 +231,25 @@ class ListedPeople:
             .where(here)
             .order_by(Contact.id)
         ).all()
-        for person in people:
-            entry = next(
-                (e for value, e in addresses if can_be_address_of(value, person.full_name)), None
-            )
-            if entry is not None:
-                entries.setdefault(person.id, entry)
+        named = {
+            person.id: _by_address(value, entry)
+            for value, entry in reversed(addresses)
+            for person in people
+            if person.id not in entries and can_be_address_of(value, person.full_name)
+        }
         # Whoever is meant by an address counts under every spelling of their name, too.
         meant = [
-            (person.full_name, entries[person.id]) for person in people if person.id in entries
+            (person.full_name, known[person.id].of(person.full_name))
+            for known in (entries, named)
+            for person in people
+            if person.id in known
         ]
+        can_be = {}
         for person in people:
-            name = person.full_name
-            entry = next((e for listed, e in meant if can_be_listed_as(listed, name)), None)
-            if entry is not None:
-                entries.setdefault(person.id, entry)
+            spelled = (e for listed, e in meant if can_be_listed_as(listed, person.full_name))
+            if (other := next(spelled, None)) is not None:
+                can_be[person.id] = other
+        entries = named | can_be | entries
         found = [person for person in people if person.id in entries]
         others = [person.full_name for person in people if person.id not in entries]
         return ListedHere(entries, found, others, addresses)

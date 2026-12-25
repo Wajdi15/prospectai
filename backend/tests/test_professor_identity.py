@@ -24,6 +24,7 @@ from tests.direct_data import record_sent
 from tests.research_data import approve_draft, new_run
 from tests.test_direct_email_task import shown
 from tests.test_direct_limits import (
+    CAN_BE,
     LISTED,
     WAIT,
     do_not_contact,
@@ -526,10 +527,11 @@ def test_close_name_without_proof_is_another_person_but_listed(
     )
     assert [report["outcome"] for report in reports] == ["imported", "imported"]
     do_not_contact(onboarded, session, first)
-    for prospect, address in zip(prospects(session), (f"m.g@{HOST}", ROBIN), strict=True):
+    addresses, reasons = (f"m.g@{HOST}", ROBIN), (LISTED, CAN_BE.format(first))
+    for prospect, address, reason in zip(prospects(session), addresses, reasons, strict=True):
         for value in (address, OFFICE):
             refused = write_to(onboarded, prospect, value)
-            assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+            assert refused.status_code == 409 and reason in refused.json()["detail"]
 
 
 def test_colleague_with_a_close_name_and_the_same_address(
@@ -669,7 +671,9 @@ def test_the_list_counts_for_every_group(
     ids = [*(p.id for p in prospects(session)), job["prospect_id"]]
     for prospect_id, address in zip(ids, (one, two, three), strict=True):
         found = by_value(eligibility(onboarded, prospect_id))
-        assert found[address]["reasons"] == [LISTED]
+        is_listed = address == (two if reverse else one)
+        reason = LISTED if is_listed else CAN_BE.format(listed.full_name)
+        assert found[address]["reasons"] == [reason]
         others = {c["status"] for v, c in found.items() if v != address}
         assert others <= {"eligible"}
 
@@ -738,10 +742,11 @@ def test_leader_of_a_blocked_group(
     block_group(onboarded, robins)
     found = eligibility(onboarded, sams.id)
     assert statuses(onboarded, sams) == {SAM: OPEN, address: CLOSED, OFFICE: OPEN}
-    assert by_value(found)[address]["reasons"] == [LISTED]
+    reason = LISTED if address == ROBIN else CAN_BE.format("Robin Sample")
+    assert by_value(found)[address]["reasons"] == [reason]
     assert (suggested(found), found["greets"]) == (SAM, "Sam Sample")
     refused = write_to(onboarded, sams, address)
-    assert refused.status_code == 409 and LISTED in refused.json()["detail"]
+    assert refused.status_code == 409 and reason in refused.json()["detail"]
     assert statuses(onboarded, robins) == {ROBIN: CLOSED, OFFICE: CLOSED}
     advertised = session.get(Prospect, job["prospect_id"])
     assert statuses(onboarded, advertised) == {ROBIN: CLOSED}

@@ -45,6 +45,7 @@ function channel(id: number, rank: number, extra: Partial<ChannelEligibility> = 
     contact_name: null,
     contact_role: null,
     do_not_contact: false,
+    do_not_contact_reason: null,
     channel_type: "published_organizational_email",
     value: "jobs@acme.example.com",
     source_url: `${SITE}/contact`,
@@ -96,6 +97,7 @@ const ceo: PersonWithoutAddress = {
   rank: 2,
   rank_label: "Company head",
   do_not_contact: false,
+  do_not_contact_reason: null,
 };
 
 function eligibility(extra: Partial<Eligibility> = {}): Eligibility {
@@ -530,6 +532,22 @@ describe("One entry per person", () => {
     });
     showProspect(detail(), eligibility({ channels: [cto, robin], people: [] }));
     expect((await entry(1)).getByText("On your do-not-contact list.")).toBeInTheDocument();
+  });
+
+  it("names the listed person whom somebody can be", async () => {
+    const reason = "This can be Sam Sample, who is on your do-not-contact list.";
+    const listed = { do_not_contact: true, do_not_contact_reason: reason };
+    const robin = phone(20, 2, "+49 30 5550101", {
+      contact_id: 8, contact_name: "S. Sample", contact_role: "CEO", rank_label: "Company head", ...listed,
+    });
+    const without = { ...ceo, name: "Samuel Sample", ...listed };
+    showProspect(detail(), eligibility({ channels: [cto, robin], people: [without] }));
+    const entries = await contactEntries();
+    expect(entries).toHaveLength(3);
+    for (const found of entries.slice(1)) {
+      expect(within(found).getByText(reason)).toBeInTheDocument();
+      expect(within(found).queryByText("On your do-not-contact list.")).not.toBeInTheDocument();
+    }
   });
 
   it("keeps two people with the same name apart", async () => {

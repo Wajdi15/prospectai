@@ -420,7 +420,7 @@ def test_changed_text_does_not_lead_to_a_letter_to_them(
     edit_draft(onboarded, draft["url"], body="Hello,\n\nI like your work.\n\nKind regards,")
     do_not_contact(onboarded, session, "Sam Sample")
     code, detail = approve(onboarded, draft)
-    assert code == 409 and detail.startswith("No draft for this channel: On your do-not-contact")
+    assert (code, detail) == (409, f"No draft for this channel: This can be Sam Sample, {LIST}.")
 
 
 # --- what Claude gets to see ----------------------------------------------------------------

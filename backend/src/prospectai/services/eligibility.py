@@ -31,7 +31,7 @@ message there greets nobody, because it can reach anybody.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
@@ -55,7 +55,6 @@ from prospectai.db.models import (
     Opportunity,
     Organization,
     Prospect,
-    SuppressionEntry,
     UserProfile,
 )
 from prospectai.services import direct
@@ -73,7 +72,7 @@ from prospectai.services.identity import (
     has_only_a_salutation,
     mailbox_of,
 )
-from prospectai.services.listed_people import ListedHere, ListedPeople
+from prospectai.services.listed_people import ListedHere, ListedPeople, Listing
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -147,10 +146,10 @@ class ProspectEligibility:
     channels: list[ChannelEligibility]
     # People without any channel, best first.
     people: list[Contact] = field(default_factory=list)
-    # Ids and names of everybody at the organization who counts as on the do-not-contact list. A
-    # listed address can name somebody who is not stored. When the list is about anybody there,
-    # `other_names` are those of everybody else.
-    do_not_contact: frozenset[int] = frozenset()
+    # Everybody at the organization who counts as on the do-not-contact list, by their id, and all
+    # their names. A listed address can name somebody who is not stored. When the list is about
+    # anybody there, `other_names` are those of everybody else.
+    do_not_contact: Mapping[int, Listing] = field(default_factory=dict)
     listed_names: tuple[str, ...] = ()
     other_names: tuple[str, ...] = ()
 
@@ -373,7 +372,7 @@ class EligibilityChecker:
             results.append(result)
         summary = self._summary(purpose, results)
         summary.people = people
-        summary.do_not_contact = frozenset(listed)
+        summary.do_not_contact = listed
         summary.listed_names = tuple(here.full_names)
         summary.other_names = tuple(here.others)
         return summary
@@ -381,14 +380,14 @@ class EligibilityChecker:
     @staticmethod
     def _entry_on_reader(
         channel: ContactChannel, readers: Sequence[Contact], here: ListedHere
-    ) -> SuppressionEntry | None:
+    ) -> Listing | None:
         """The entry on somebody who reads this channel, or whose address it can be.
 
         A page can give an address without a person, or a result with the wrong one.
         """
-        for person in readers:
-            if person.id in here.entries:
-                return here.entries[person.id]
+        found = [here.entries[person.id] for person in readers if person.id in here.entries]
+        if found:
+            return min(found, key=lambda listing: listing.can_be is not None)
         is_email = channel.channel_type in EMAIL_TYPES
         if not is_email or any(can_be_address_of(channel.value, p.full_name) for p in readers):
             return None
@@ -433,7 +432,7 @@ class EligibilityChecker:
         self,
         result: ChannelEligibility,
         organization: Organization | None,
-        inherited: SuppressionEntry | None,
+        inherited: Listing | None,
     ) -> None:
         """`inherited` is the entry of the person or group behind the channel, if any."""
         channel = result.channel
@@ -447,10 +446,9 @@ class EligibilityChecker:
             organization_ids=tuple(row.id for row in organizations),
             contact_id=result.contact.id if result.contact else None,
         )
-        entry = entry or inherited
-        if entry is not None:
-            why = f" ({entry.reason})" if entry.reason else ""
-            result.block(EligibilityStatus.INELIGIBLE, f"On your do-not-contact list{why}.")
+        listing = Listing(entry) if entry is not None else inherited
+        if listing is not None:
+            result.block(EligibilityStatus.INELIGIBLE, listing.reason)
 
     def _country_checks(
         self, organization: Organization | None, opportunity: Opportunity | None

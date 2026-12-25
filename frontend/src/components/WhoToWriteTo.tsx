@@ -33,6 +33,7 @@ interface Person {
   name: string;
   role: string | null;
   doNotContact: boolean;
+  doNotContactReason: string | null;
 }
 
 /** A person with everything published for them, or a channel that belongs to nobody. */
@@ -71,7 +72,12 @@ function toEntries({ channels, people }: Eligibility): Entry[] {
         rank: c.rank,
         rankLabel: c.rank_label,
         person: c.contact_name
-          ? { name: c.contact_name, role: c.contact_role, doNotContact: c.do_not_contact }
+          ? {
+              name: c.contact_name,
+              role: c.contact_role,
+              doNotContact: c.do_not_contact,
+              doNotContactReason: c.do_not_contact_reason,
+            }
           : null,
         channels: [],
         phones: [],
@@ -87,7 +93,12 @@ function toEntries({ channels, people }: Eligibility): Entry[] {
       key: `person-${index}`,
       rank: person.rank,
       rankLabel: person.rank_label,
-      person: { name: person.name, role: person.role, doNotContact: person.do_not_contact },
+      person: {
+        name: person.name,
+        role: person.role,
+        doNotContact: person.do_not_contact,
+        doNotContactReason: person.do_not_contact_reason,
+      },
       channels: [],
       phones: [],
       sourceUrl: person.source_url,
@@ -157,7 +168,9 @@ function EntryItem({
       })}
       {!reachable && <p className="text-muted-foreground">No published address</p>}
       {!reachable && person?.doNotContact && (
-        <p className="text-muted-foreground">On your do-not-contact list.</p>
+        <p className="text-muted-foreground">
+          {person.doNotContactReason ?? "On your do-not-contact list."}
+        </p>
       )}
       {phones.map((c) => (
         <div key={c.channel_id} className="space-y-1">

@@ -557,8 +557,10 @@ export interface ChannelEligibility {
   contact_id: number | null;
   contact_name: string | null;
   contact_role: string | null;
-  /** This person is on the do-not-contact list. */
+  /** This person counts as on the do-not-contact list. */
   do_not_contact: boolean;
+  /** Set when the entry is on somebody they can be, and not on them. */
+  do_not_contact_reason: string | null;
   channel_type: ChannelType;
   value: string;
   source_url: string;
@@ -581,6 +583,7 @@ export interface PersonWithoutAddress {
   rank: number;
   rank_label: string;
   do_not_contact: boolean;
+  do_not_contact_reason: string | null;
 }
 
 /** The draft or waiting run to finish before another message can be written there. */

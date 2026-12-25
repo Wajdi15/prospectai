@@ -46,6 +46,8 @@ INFO = "info@acme.example.com"
 PAGE = "https://acme.example.com/careers"
 OFFICE = f"office@{UNIVERSITY_DOMAIN}"
 LISTED = "On your do-not-contact list (They asked)."
+# For somebody who is not on the list, but can be the person who is.
+CAN_BE = "This can be {}, who is on your do-not-contact list."
 WAIT = "New direct messages wait {days} days (Settings → Outreach)."
 
 
@@ -138,9 +140,10 @@ def test_people_without_address_are_listed(onboarded: TestClient, session: Sessi
     session.commit()
     robin = {"name": "Robin Sample", "role": "CEO", "source_url": team}
     kim = {"name": "Kim Example", "role": "Accountant", "source_url": team}
+    unlisted = {"do_not_contact": False, "do_not_contact_reason": None}
     assert eligibility(onboarded, prospect.id)["people"] == [
-        {**robin, "rank": 2, "rank_label": "Company head", "do_not_contact": False},
-        {**kim, "rank": OTHER, "rank_label": "Other", "do_not_contact": False},
+        {**robin, "rank": 2, "rank_label": "Company head", **unlisted},
+        {**kim, "rank": OTHER, "rank_label": "Other", **unlisted},
     ]
     # A shared address greets the best person known, also when that person cannot be written to.
     channel = session.scalars(sa.select(ContactChannel).where(ContactChannel.value == CTO)).one()

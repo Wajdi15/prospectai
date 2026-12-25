@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TypeVar
 
 import sqlalchemy as sa
 from pydantic import ValidationError
@@ -37,7 +38,6 @@ from prospectai.db.models import (
     Organization,
     Prospect,
     ResearchRun,
-    SuppressionEntry,
 )
 from prospectai.schemas.drafts import DraftTask
 from prospectai.services.contact_order import (
@@ -448,9 +448,12 @@ def group_leaders(session: Session, university_id: int) -> dict[int, list[Contac
     return found
 
 
+_Entry = TypeVar("_Entry")
+
+
 def group_entry(
-    kind: ProspectKind, people: Iterable[Contact], listed: Mapping[int, SuppressionEntry]
-) -> SuppressionEntry | None:
+    kind: ProspectKind, people: Iterable[Contact], listed: Mapping[int, _Entry]
+) -> _Entry | None:
     """The do-not-contact entry that covers a professor's whole group.
 
     A group is the person who leads it: writing to its office would still be writing to them.
