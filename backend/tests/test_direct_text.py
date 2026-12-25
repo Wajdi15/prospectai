@@ -827,6 +827,9 @@ def test_long_sentence_is_cut_around_the_phrase() -> None:
         "my cv ",
         "attached ",
         "I attached a ",
+        "With this email I send ",
+        "Mit dieser E-Mail sende ich ",
+        "I will be happy to attach my thesis as ",
         "find the ",
         "mon CV est ",
         "ich habe meinen Lebenslauf ",
@@ -921,6 +924,27 @@ ATTACHED = [
     "Beigefügt finden Sie meinen Lebenslauf.",
     "Mein Lebenslauf hängt an.",
     "Anlage: Lebenslauf (PDF)",
+    # other files, and other ways to say it
+    "My thesis is attached.",
+    "I have attached my grades and my transcript.",
+    "My certificates are attached.",
+    "Please find attached my research proposal.",
+    "A short research proposal is attached.",
+    "Resume attached",
+    "Resume attached for your reference.",
+    "I am sending you my CV with this email.",
+    "With this email I am sending you my CV.",
+    "Meine Masterarbeit habe ich angehängt.",
+    "Meine Bachelorarbeit ist angehängt.",
+    "Mein Exposé ist beigefügt.",
+    "Meine Zeugnisse sind angehängt.",
+    "Der Notenspiegel liegt bei.",
+    "Mit dieser E-Mail sende ich Ihnen meinen Lebenslauf.",
+    "Mit dieser Nachricht erhalten Sie meine Unterlagen.",
+    "Mon mémoire est joint.",
+    "Mon relevé de notes est joint.",
+    "Je joins également mon relevé de notes.",
+    "Bei Interesse finden Sie meinen Lebenslauf im Anhang.",
 ]
 NOT_ATTACHED = [
     "I can attach my résumé if you like.",
@@ -972,6 +996,20 @@ NOT_ATTACHED = [
     "Ich hänge an offener Software.",
     "Es hängt von Ihnen ab.",
     "Ich habe absichtlich nichts angehängt.",
+    # an offer for later
+    "Bei Interesse sende ich Ihnen gern meinen Lebenslauf als Anhang.",
+    "Gern schicke ich Ihnen bei Interesse meine Zeugnisse als Anhang.",
+    "Happy to send my CV as an attachment.",
+    "I will gladly send my thesis as an attachment.",
+    "Je vous enverrai volontiers mon CV en pièce jointe.",
+    "Je serais heureux de vous envoyer mon mémoire en pièce jointe.",
+    # something else than a file
+    "I attach great value to clear documents.",
+    "I attach importance to details.",
+    "J'ai attaché une grande importance aux documents clairs.",
+    "My thesis was about sensors attached to drones.",
+    "Ich lege großen Wert auf meine Masterarbeit.",
+    "Mon mémoire porte sur les bases de données.",
 ]
 
 

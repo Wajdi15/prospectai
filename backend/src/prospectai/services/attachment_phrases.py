@@ -15,6 +15,7 @@ _END = r"(?=[^\w\s]|$)"
 
 _EN_FILE = (
     r"(?:resumes?|cvs?|curriculum(?: vitae)?|letters?|transcripts?|certificates?|portfolio|"
+    r"thes[ei]s|grades?|proposals?|"
     r"documents?|files?|pdfs?|diplomas?|references?|cop(?:y|ies)|samples?|information|details|"
     r"overview|summary|application)"
 )
@@ -22,6 +23,8 @@ _EN_WORD = rf"(?!(?:not|no|never|without|of) ){_W}"
 _EN_ALSO = r"(?:also|already|just|now|therefore|hereby|both|all)"
 _EN_MAIL = r"this (?:e-?mail|mail|message|letter)(?! (?:queue|broker|bus|format))"
 _EN_ATTACHED = r"(?:attached|enclosed)"
+# "I attach great value to clear documents."
+_EN_VALUE = rf"(?! (?:{_EN_WORD} ){{0,2}}(?:value|importance|weight|significance) )"
 # "Attached to open source" and "attached to a container" are about something else.
 _EN_ELSEWHERE = r"(?! to (?!this |my |the (?:e-?mail|mail|message)))"
 # "Shall I attach", "if I attached"
@@ -30,7 +33,7 @@ _EN_ASKED = "".join(
 )
 _EN_I = rf"{_EN_ASKED}i(?:'ve|'m| have| am)?(?: {_EN_ALSO}){{0,2}}"
 _ENGLISH = (
-    rf"{_EN_I} (?:attach|enclos)(?:e|ed|ing)?(?: {_EN_WORD}){{0,5}} {_EN_FILE}",
+    rf"{_EN_I} (?:attach|enclos)(?:e|ed|ing)?{_EN_VALUE}(?: {_EN_WORD}){{0,5}} {_EN_FILE}",
     rf"{_EN_I} {_EN_ATTACHED} (?:it|them|this|these|one|both|everything)",
     rf"(?:which|that) i(?:'ve| have)?(?: {_EN_ALSO})? {_EN_ATTACHED}{_EN_ELSEWHERE}",
     rf"(?<!no )(?<!any )(?:{_EN_FILE}|it|they|both|all|everything|which)(?:,? {_EN_WORD}){{0,8}},? "
@@ -42,8 +45,8 @@ _ENGLISH = (
     rf"(?:the|my|our|this|these|an?|both|two|in|see|with) (?:{_EN_WORD} ){{0,2}}{_EN_ATTACHED} "
     rf"(?:{_EN_WORD} ){{0,2}}{_EN_FILE}",
     # "CV attached", and "my CV (attached) has more", where the brackets are left out.
-    rf"(?<!no )(?<!any )(?:{_EN_FILE} {_EN_ATTACHED}{_END}|my (?:{_EN_WORD} ){{0,2}}{_EN_FILE} "
-    rf"{_EN_ATTACHED}{_EN_ELSEWHERE})",
+    rf"(?<!no )(?<!any )(?:{_EN_FILE} {_EN_ATTACHED}(?:{_END}| for)|"
+    rf"my (?:{_EN_WORD} ){{0,2}}{_EN_FILE} {_EN_ATTACHED}{_EN_ELSEWHERE})",
     r"(?:attachments?|enclosures?):",
 )
 _ENGLISH_UNLESS_OFFERED = (
@@ -51,6 +54,8 @@ _ENGLISH_UNLESS_OFFERED = (
     r"(?:attachments?|enclosures?)(?! (?:of|feature|upload|service|handling|size|type|format))",
     rf"(?:includ|send|sent|add|put|shar|submit|provid)\w{{0,4}} (?:{_EN_WORD} ){{0,4}}{_EN_FILE} "
     rf"(?:{_EN_WORD} ){{0,3}}(?:with|to|in) {_EN_MAIL}",
+    rf"with {_EN_MAIL},? {_EN_I} (?:{_EN_WORD} ){{0,3}}(?:send|submit|shar|provid)\w{{0,4}} "
+    rf"(?:{_EN_WORD} ){{0,4}}{_EN_FILE}",
     rf"{_EN_FILE} (?:{_EN_WORD} ){{0,3}}(?:comes?|goes|is|are) (?:{_EN_WORD} ){{0,2}}(?:with|in) "
     rf"{_EN_MAIL}",
 )
@@ -59,6 +64,8 @@ _ENGLISH_OFFER = (
     r"(?:can|could|shall|should|may) (?:i|we)",
     r"(?:want|need|like|for) me to",
     r"(?:i|we)(?:'d| would) (?:gladly|happily|be (?:happy|glad|pleased|able) to)",
+    r"(?:i|we)(?:'ll| will) (?:gladly|happily|be (?:happy|glad|pleased|able) to)",
+    r"(?<!am )(?<!are )(?<!'m )(?<!'re )(?:happy|glad) to",
     r"(?:up)?on request",
 )
 
@@ -82,6 +89,7 @@ _FRENCH = (
     rf"(?:je (?:vous )?joins|permets de (?:vous )?joindre)(?: {_FR_WORD}){{0,5}} "
     rf"(?:{_FR_FILE}|a {_FR_MAIL})",
     rf"(?:j'|je (?:vous|te) )ai (?:{_FR_WORD} ){{0,2}}(?:joint|attache|annexe)"
+    rf"(?! (?:{_FR_WORD} ){{0,3}}(?:importance|valeur) )"
     rf"(?: {_FR_WORD}){{0,4}} {_FR_FILE}",
     rf"que j'ai (?:{_FR_WORD} ){{0,2}}{_FR_ATTACHED}",
 )
@@ -94,6 +102,8 @@ _FRENCH_UNLESS_OFFERED = (
 _FRENCH_OFFER = (
     r"je (?:vous )?(?:peux|pourrais|pourrai|puis)",
     r"(?:puis|pourrais)-je",
+    r"je (?:vous )?(?:enverrai|transmettrai|joindrai)s?",
+    r"je sera(?:i|is) (?:ravie?|heureu(?:x|se)) de",
     r"(?:voulez|souhaitez)-vous que",
     r"sur demande",
 )
@@ -101,8 +111,9 @@ _FRENCH_OFFER = (
 # --- German ---------------------------------------------------------------------------------
 
 _DE_FILE = (
-    r"(?:[\w-]{0,20}(?:lebenslauf|unterlagen|zeugnis|dokument|datei|mappe|zertifikat|arbeitsprobe)"
-    r"\w{0,4}|cv|pdf|anschreiben|kopien?|portfolio|bewerbung|notenspiegel|profil)"
+    r"(?:[\w-]{0,20}(?:lebenslauf|unterlagen|zeugnis|dokument|datei|mappe|zertifikat|arbeitsprobe|"
+    r"(?:master|bachelor|diplom|abschluss)-?arbeit)\w{0,4}|"
+    r"cv|pdf|anschreiben|kopien?|portfolio|bewerbung|notenspiegel|profil|exposes?)"
 )
 _DE_WORD = rf"(?!(?:nicht|nie|kein\w{{0,2}}|ohne) ){_W}"
 _DE_ATTACHED = r"(?:angehae?ngt|angefue?gt|beigefue?gt|beigelegt|mitgeschickt)"
@@ -129,12 +140,16 @@ _GERMAN = (
 _GERMAN_UNLESS_OFFERED = (
     rf"(?<!nicht )(?:im|als|siehe) (?:pdf-?)?anhang{_DE_OF_A_TEXT}",
     rf"(?<!nicht )(?:(?:als|siehe) anlagen?|in der anlage){_DE_OF_A_TEXT}",
+    rf"mit dieser (?:e-?mail|mail|nachricht) (?:(?:u(?:e|)ber)?(?:sende|schicke|reiche) ich|"
+    rf"(?:erhalten|bekommen|finden) sie)(?: {_DE_WORD}){{0,4}} {_DE_FILE}",
 )
 _DE_COULD = r"(?:kann|ko(?:e|)nnten?|ko(?:e|)nnen|darf|du(?:e|)rften?|sollt?e?n?|wu(?:e|)rden?)"
 _GERMAN_OFFER = (
     rf"{_DE_COULD} (?:ich|wir)",
     rf"(?:ich|wir) {_DE_COULD}",
     r"auf (?:wunsch|anfrage|nachfrage)",
+    # "Bei Interesse finden Sie meinen Lebenslauf im Anhang" is none.
+    r"bei (?:interesse|bedarf)(?! (?:finden|ist|sind|liegt|liegen) )",
 )
 
 CLAIMS = (*_ENGLISH, *_FRENCH, *_GERMAN)
