@@ -84,16 +84,21 @@ The rule is broad on purpose, because a message to the wrong person cannot be ta
 * At the same company or university, everybody counts as listed who has the same last name and a
   first name that can be the same: with a title or a degree, an initial, a middle name more or less,
   in another order, or a short form such as Sam and Samuel. Robin Sample is somebody else than
-  Sam Sample, but "Dr. Sample" is not.
+  Sam Sample, but "Dr. Sample" and "M. Sample" are not: a title or a salutation tells nobody apart.
 * So **a relative or a namesake at the same place can be blocked too**, until you remove the entry.
   A person with the same name somewhere else is not blocked.
 * All their addresses are blocked, and so is an address without a name that looks like theirs, for
   example `s.sample@` or `sam+jobs@`.
+* The reason says who is meant. For the person on the list it is "On your do-not-contact list", with
+  the reason you entered. For somebody who only can be that person it is "This can be Sam Sample, who
+  is on your do-not-contact list." When only an address is known, it names the address.
 * No message greets or names them. A text with their full name, or with one of their names in the
   greeting, is refused when a result of Claude is imported, on approval and on export. Their last
   name alone further down is marked, and you confirm that somebody else is meant.
-* A nickname that does not begin like the name, such as Bill for William, is recognized only when
-  the address is the same. Add an entry for such a person's other address yourself.
+* Some names of one person are recognized only when the address is the same: a nickname that does not
+  begin like the name (Bill for William), another spelling of a first name (Stefan and Stephan, Marc
+  and Mark), and a name in another script, such as Cyrillic or Chinese. Add an entry for such a
+  person's other address yourself.
 
 Remove the entry in Settings to write to them again.
 
@@ -200,7 +205,8 @@ of channels without an order.
 application page or a contact form of a startup greets the best person of group 1 or 2, and one
 of a professor's group greets the professor. The full name is used as published, and no gender
 is assumed. "Professor" is added only when the published title says so. When an address looks like
-a person's but no name is stored with it, the message greets nobody by name.
+a person's but no name is stored with it, the message greets nobody by name. The same holds for a
+name with only a short salutation, such as "M. Dupont", because it does not say who that is.
 
 ## Startups and professors
 
