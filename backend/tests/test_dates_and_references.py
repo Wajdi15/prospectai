@@ -90,6 +90,7 @@ def test_phone_numbers_never_stay(text: str) -> None:
     [
         "415-555-2019", "415.555.1987", "415 555 2019", "(212) 555-2020",  # privacy-audit: allow
         "(212)555-2020", "1-415-555-2019", "1 (415) 555-2019",  # privacy-audit: allow
+        "(415)-555-2019", "(415).555.2019", "1 (415)-555-2019",  # privacy-audit: allow
         "Mobile 212 555 1999", "Office 415/555-2019",  # privacy-audit: allow
         "Page 3, 415-555-2019", "Jobs 2026: 415-555-2019",  # privacy-audit: allow
         "01.10.2026, 415-555-2019",  # privacy-audit: allow
@@ -108,7 +109,8 @@ def test_american_number_that_ends_like_a_year(text: str) -> None:
         "Ref. 415-555-2019", "Job ID 415-555-2019",  # privacy-audit: allow
         "Page 100, 2019", "3 500 2024", "WS 2024/2025 and SS 2025", "Room 12 2026",
         "in 2019 and 2020", "Grant 234567 2019", "Rooms 215, 555 (2019)",
-        "Building 212 01.10.2026", "Grant 212, 10/2026",
+        "Building 212 01.10.2026", "Grant 212, 10/2026", "WS (200) 300 people 2026",
+        "Room (212) - 10/2026", "(212)-01.10.2026",
     ],
 )  # fmt: skip
 def test_year_behind_other_numbers_stays(text: str) -> None:

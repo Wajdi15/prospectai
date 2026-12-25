@@ -104,7 +104,7 @@ _DATES = re.compile(
 # three digits of an American number, whose last four can look like a year.
 _PHONE_BEFORE = re.compile(
     r"(?:\+ ?\(?\d|(?<![\d.,/-])\(?0\d)[\d ()./-]{0,20}[ ()./-]$"
-    r"|(?<!\d)(?:\([2-9]\d\d\) ?|[2-9]\d\d[ ./-]{1,2})[2-9]\d\d[ .-]$"
+    r"|(?<!\d)(?:\([2-9]\d\d\)[ .-]?|[2-9]\d\d[ ./-]{1,2})[2-9]\d\d[ .-]$"
 )
 
 _REFERENCE_WORDS = (
