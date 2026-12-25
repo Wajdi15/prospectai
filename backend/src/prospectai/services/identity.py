@@ -483,6 +483,7 @@ _SALUTATIONS = frozenset(
 _SALUTATIONS_OR_NAMES = frozenset(
     {"m", "d", "mm", "me", "pr", "fr", "sr", "don", "dona", "dom", "heer", "lord", "lady", "dame"}
 )
+_KNOWN_SALUTATIONS = _SALUTATIONS | _SALUTATIONS_OR_NAMES
 # "Hr.", "Exma.", "Sig.ra" and "Sr.a", in any language. Of the single letters only "M." and "D.",
 # which are "Monsieur" and "Don": every other one is an initial.
 _SHORT_WITH_DOT = re.compile(
@@ -822,17 +823,32 @@ def can_be_listed_as(listed: str, name: str) -> bool:
 def has_only_a_salutation(name: str) -> bool:
     """ "M. Dupont" and "Herrn M\u00fcller". "Dear M. Dupont," reads as if M. were a first name.
 
-    Not "Dr. Sample", which a greeting can have, and not "Don Sample" or "Chr. Sample": those can
-    be first names.
+    Not "Dr. Sample", which a greeting can have, and not "Don Sample" or "Th. Sample": those can
+    be first names. An unknown short word counts as a salutation only for the list.
     """
-    words = next(iter(_readings(name)), ())
-    others = [word for word in words if word.salutes or not word.can_be_last]
-    if not others or not others[0].salutes:
+    others = _beside_the_last_name(name)
+    known = {
+        word.token
+        for word in others
+        if word.salutes and not _KNOWN_SALUTATIONS.isdisjoint(word.word.spelled)
+    }
+    if not others or others[0].token not in known:
         return False
     return all(
-        word.says != _Says.A_NAME or (word.salutes and max(map(len, word.word.spelled)) <= 2)
+        word.says != _Says.A_NAME or (word.token in known and max(map(len, word.word.spelled)) <= 2)
         for word in others
     )
+
+
+def has_only_initials(name: str) -> bool:
+    """ "M. Huber", who can be a Martin behind "Professor", but not "Hr. Huber"."""
+    others = _beside_the_last_name(name)
+    return bool(others) and all(max(map(len, word.word.spelled)) == 1 for word in others)
+
+
+def _beside_the_last_name(name: str) -> list[_Listed]:
+    words = next(iter(_readings(name)), ())
+    return [word for word in words if word.salutes or not word.can_be_last]
 
 
 # --- people ---------------------------------------------------------------------------------

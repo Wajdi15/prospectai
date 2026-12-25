@@ -62,6 +62,7 @@ from prospectai.services.contact_order import (
     EMAIL_TYPES,
     ORDERED_KINDS,
     OTHER,
+    is_called_professor,
     person_to_greet,
     rank_label,
 )
@@ -70,6 +71,7 @@ from prospectai.services.identity import (
     Mailbox,
     can_be_address_of,
     has_only_a_salutation,
+    has_only_initials,
     mailbox_of,
 )
 from prospectai.services.listed_people import ListedHere, ListedPeople, Listing
@@ -121,6 +123,7 @@ class ChannelEligibility:
     greets: Contact | None = None
     # It looks like the address of a person, and nobody knows whose it is.
     is_anybodys: bool = False
+    adds_title: bool = False  # a startup or group: a professor is greeted as "Professor"
 
     def block(self, status: EligibilityStatus, reason: str) -> None:
         if _SEVERITY[status] > _SEVERITY[self.status]:
@@ -129,9 +132,17 @@ class ChannelEligibility:
 
     @property
     def greeted_name(self) -> str | None:
-        """Not that of "M. Dupont", which would read as if M. were a first name."""
-        name = self.greets.full_name if self.greets else None
-        return None if name is None or has_only_a_salutation(name) else name
+        """Not that of "M. Dupont", which would read as if M. were a first name.
+
+        In "Dear Professor M. Huber," it is one.
+        """
+        if self.greets is None:
+            return None
+        name, role = self.greets.full_name, self.greets.role_title
+        if not has_only_a_salutation(name):
+            return name
+        is_right = self.adds_title and is_called_professor(role, name) and has_only_initials(name)
+        return name if is_right else None
 
     @property
     def named(self) -> bool:
@@ -335,7 +346,7 @@ class EligibilityChecker:
             rank = ranks[channel.id]
             result = ChannelEligibility(
                 channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank),
-                is_anybodys=channel.id in anybodys,
+                is_anybodys=channel.id in anybodys, adds_title=is_direct,
             )  # fmt: skip
             person_entry = self._entry_on_reader(channel, readers[channel.id], here)
             if person_entry is None:

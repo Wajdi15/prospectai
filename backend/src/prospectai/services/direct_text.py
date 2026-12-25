@@ -27,7 +27,7 @@ from prospectai.db.enums import (
 from prospectai.db.models import Contact, UserProfile
 from prospectai.schemas.direct import DirectSignal, read_request, read_signal
 from prospectai.services import attachment_phrases
-from prospectai.services.contact_order import is_professor
+from prospectai.services.contact_order import is_called_professor
 from prospectai.services.cv_extraction import SKILLS
 from prospectai.services.direct import is_own_work
 from prospectai.services.identity import is_known_by_an_initial, written_names
@@ -125,7 +125,6 @@ _EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]|<\s*>")
 # Soft hyphens, zero-width characters and direction marks: not visible, but in the way.
 INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 _HOST = re.compile(r"[\w-]+(?:\.[\w-]+)+")
-_PROF = re.compile(r"\bprof(?:\b|ess)", re.IGNORECASE)
 
 
 def _published_title(title: str) -> str:
@@ -233,9 +232,7 @@ def greeting_line(
     """The full name as published: no guessed gender, and the title only for a professor."""
     person, title, group, nobody = _GREETINGS[language]
     if name:
-        # The name may already carry the title.
-        titled = _PROF.search(role or "") and is_professor(role) and not _PROF.search(name)
-        return person.format(f"{title} {name}" if titled else name)
+        return person.format(f"{title} {name}" if is_called_professor(role, name) else name)
     return group.format(team) if team else nobody
 
 

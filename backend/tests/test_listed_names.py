@@ -377,6 +377,8 @@ def test_an_unknown_abbreviation_and_the_last_name_alone() -> None:
         ("Sra. Garcia", True),
         ("Sig.ra Rossi", True),
         ("Sr. Garcia", True),
+        ("Pr. Dupont", True),
+        ("Fr. M\u00fcller", True),
         # Here is a first name or an initial, or a title that a greeting can have.
         ("Dr. Sample", False),
         ("Prof. Sample", False),
@@ -391,6 +393,15 @@ def test_an_unknown_abbreviation_and_the_last_name_alone() -> None:
         ("Hr. Sam Sample", False),
         ("Don Sample", False),
         ("Chr. Sample", False),
+        # Short first names. Only for the list these can be anything.
+        ("Th. Huber", False),
+        ("Jo. Example", False),
+        ("Ph. Lenoir", False),
+        ("Ed. Young", False),
+        ("Wm. Shaw", False),
+        ("Huber, Th.", False),
+        ("Th. M. Huber", False),
+        ("Dr. Th. Huber", False),
         ("", False),
     ],
 )

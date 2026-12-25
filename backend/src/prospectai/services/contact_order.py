@@ -513,6 +513,7 @@ _RANK_WORDS = _words(RANK_WORDS)
 _RANK_ENDINGS = _words(RANK_ENDINGS)
 _SUBJECT = _words(SUBJECT_WORDS)
 _GROUP = _any_of(GROUP_TITLES, HEAD_OF_GROUP)
+_PROF = re.compile(r"\bprof(?:\b|ess)", re.IGNORECASE)
 _FUNCTION = _any_of(FUNCTION_WORDS)
 _DEPARTMENT = _any_of(DEPARTMENTS + FUNCTION_WORDS)
 _JOB = _any_of(JOBS_AT_A_UNIT)
@@ -750,6 +751,12 @@ def is_professor(role_title: str | None) -> bool:
         return False
     parts = _parts(_normalized(role_title))
     return any(_names_professor(part, first=not i) for i, part in enumerate(parts))
+
+
+def is_called_professor(role_title: str | None, name: str) -> bool:
+    """Whether a greeting adds "Professor": the published title has the word, the name has not."""
+    is_titled = _PROF.search(role_title or "") and is_professor(role_title)
+    return bool(is_titled) and not _PROF.search(name)
 
 
 def is_application_address(value: str) -> bool:

@@ -206,7 +206,8 @@ application page or a contact form of a startup greets the best person of group 
 of a professor's group greets the professor. The full name is used as published, and no gender
 is assumed. "Professor" is added only when the published title says so. When an address looks like
 a person's but no name is stored with it, the message greets nobody by name. The same holds for a
-name with only a short salutation, such as "M. Dupont", because it does not say who that is.
+name with only a short salutation, such as "M. Dupont", because it does not say who that is. In
+"Dear Professor M. Huber," the letter can only be an initial, so a professor is greeted like this.
 
 ## Startups and professors
 
