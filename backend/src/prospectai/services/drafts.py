@@ -102,6 +102,16 @@ _NAMED = "This message names {}, who is on your do-not-contact list. {}"
 _GREETED = "The greeting can mean {}, who is on your do-not-contact list. {}"
 _CHANGE_NAME = "Take the name out, save the text and approve it again."
 _CHANGE_GREETING = "Greet somebody else or nobody by name, save the text and approve it again."
+# What services/resume/contact.py and services/direct_text.py put in place of a detail.
+_REMOVED = re.compile(r"\(\s*(?:address|number|name)\s+removed\s*\)", re.IGNORECASE)
+_MARK_IN_TEXT = (
+    "This text contains “{}”, which stands for something ProspectAI took out. "
+    "Take it out, save the text and approve it again."
+)
+_MARK_IN_RESULT = (
+    "The draft repeats “{}”, which stands for something ProspectAI took out. "
+    "Start a new run, or take it out of the result and import it again."
+)
 _NEW_RESULT = "Start a new run, or take the name out of the result and import it again."
 _LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u2028\u2029]+")
 
@@ -356,6 +366,14 @@ def ensure_nobody_listed_is_named(
         raise DraftError(_GREETED.format(name, _NEW_RESULT if is_result else _CHANGE_GREETING))
 
 
+def ensure_nothing_removed(subject: str, body: str, *, is_result: bool = False) -> None:
+    """No message goes out with "(number removed)", which only stands in the tasks for Claude."""
+    mark = _REMOVED.search(f"{subject}\n{body}")
+    if mark is not None:
+        text = _MARK_IN_RESULT if is_result else _MARK_IN_TEXT
+        raise DraftError(text.format(" ".join(mark[0].split())))
+
+
 def _check_warnings(session: Session, target: DraftTarget, draft: Draft) -> None:
     """Refuse a text with a warning that the user cannot have seen, and show it from now on.
 
@@ -469,6 +487,7 @@ def _recheck(session: Session, preferences: OutreachPreferences, draft: Draft) -
     if message is not None:
         raise DraftError(message.reason)
     ensure_nobody_listed_is_named(found, draft.subject, draft.body)
+    ensure_nothing_removed(draft.subject, draft.body)
     # Rules or the profile may have changed since the draft was written.
     draft.requirements = [r.value for r in found.channel.requirements]
     return found

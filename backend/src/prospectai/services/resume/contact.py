@@ -79,6 +79,60 @@ _PHONE_ON_PAGE = re.compile(
     re.IGNORECASE,
 )
 
+# --- dates and reference numbers, which only look like phone numbers ------------------------
+
+_ANY_YEAR = r"(?:19|20)\d\d"
+_BETWEEN_DATES = r"(?: ?[-/\u2010-\u2014] ?| {1,3}(?:to|until|till|bis|au|et|and|und) {1,3})"
+_DATE_FORMS = (
+    rf"{_ANY_YEAR}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])",  # 2026-10-01
+    r"(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\." + _ANY_YEAR,  # 01.10.2026
+    r"(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|1[0-2])/" + _ANY_YEAR,  # 01/10/2026
+    r"(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])/" + _ANY_YEAR,  # 10/01/2026
+    r"(?:0?[1-9]|1[0-2])[./]" + _ANY_YEAR,  # 10/2026
+    rf"{_ANY_YEAR}(?:/{_ANY_YEAR})*",  # 2024/2025
+)
+_SHORT_DATE = r"(?:0?[1-9]|[12]\d|3[01])([./])(?:0?[1-9]|1[0-2])\{}\d\d"  # 01.10.26
+_DATE = f"(?:{'|'.join(_DATE_FORMS)})"
+# Nothing that goes on: five pairs of digits are a phone number in France.
+_NOT_FURTHER = r"(?!\d|[.\-/]\d)"
+_DATES = re.compile(
+    rf"(?<![\w+])(?:{_DATE}(?:{_BETWEEN_DATES}{_DATE})*"
+    rf"|{_SHORT_DATE.format(1)}{_BETWEEN_DATES}{_SHORT_DATE.format(2)}){_NOT_FURTHER}",
+    re.IGNORECASE,
+)
+# "030 01.10.2026" and "+49 30 …": the digits before belong to it.
+_PHONE_BEFORE = re.compile(r"(?:\+ ?\(?\d|(?<![\d.,/-])\(?0\d)[\d ()./-]{0,20}[ ()./-]$")
+
+_REFERENCE_WORDS = (
+    r"(?:job|stellen|projekt|project|offer|vacancy|posting|grant|call|tender|req)?[ -]?"
+    r"(?:ref(?:s|erence|erenz|erenzen|\u00e9rence)?|r\u00e9f(?:\u00e9rence)?|id|kennziffer|kennzahl|code|"
+    r"requisition|req|aktenzeichen|doi|isbn|issn)"
+    r"|(?:reference|job|project|vacancy|requisition|position|posting|grant|application) number"
+    r"|(?:referenz|stellen|job|projekt|ausschreibungs|kenn|bewerbungs|vorgangs)nummer"
+    r"|num\u00e9ro d[eu'\u2019] ?(?:offre|r\u00e9f\u00e9rence|poste)"
+)
+# These stand before every sort of number, so a phone word before them is looked for harder.
+_NUMBER_WORDS = r"(?:no|nr|n[\u00b0\u00ba]|num)(?!\w)"
+_REFERENCE = re.compile(
+    rf"(?<![\w@])(?P<word>(?:{_REFERENCE_WORDS})(?![^\W\d_])(?:[ .:-]{{1,3}}{_NUMBER_WORDS})?"
+    rf"|(?P<number>(?:(?:job|stellen|projekt|project)[ -])?{_NUMBER_WORDS})|(?:job ?)?#)"
+    r"[ .:#(-]{0,4}"
+    r"(?P<value>(?=[^\s\d]{0,12}\d)\w{1,40}(?:[.\-/_]\w{1,40}){0,12})",
+    re.IGNORECASE,
+)
+_PHONE_WORDS = (
+    r"(?:tel(?:efon|ephone|efax)?|t\u00e9l(?:\u00e9phone)?|(?:tele|smart)?phone|fon|(?:tele)?fax|mobile?"
+    r"|cell|gsm|handy|portable|whats ?app|signal|telegram|sms|hotline|durchwahl|festnetz)"
+)
+_PHONE_WORD_BEFORE = re.compile(rf"(?<![^\W\d_]){_PHONE_WORDS}[ .:/(-]{{0,4}}$", re.IGNORECASE)
+_CALL_BEFORE = re.compile(
+    r"(?<![^\W\d_])(?:call|contact|dial|ring|kontakt|ruf|anruf|appel(?:ez)?|office)[ .:/(-]{0,4}$",
+    re.IGNORECASE,
+)
+# "No. 020 7946 0123": a reference has no spaces after a zero.
+_SPACED_PHONE = re.compile(r"0\d{1,4}(?:\) ?\d|\)?(?: [\d./-]{2,}){1,5})")
+_LOOK_BACK = 24
+
 
 def _is_phone(run: str) -> bool:
     groups = re.split(r"[ .\-/]", run)
@@ -107,11 +161,6 @@ def is_contact_line(line: str) -> bool:
     return has_email_or_phone(line) or "linkedin.com" in lowered or "mailto:" in lowered
 
 
-def without_addresses(text: str | None) -> str | None:
-    """Claude never needs an address: ProspectAI adds the recipient itself."""
-    return WRITTEN_EMAIL.sub(ADDRESS_REMOVED, text) if text else text
-
-
 def _in_any_spelling(address: str) -> re.Pattern[str] | None:
     local, _, host = unicodedata.normalize("NFKC", address).strip().rpartition("@")
     if not local or not host:
@@ -138,14 +187,45 @@ def has_email(text: str, known: Iterable[str] = ()) -> bool:
     return _without_emails(text, known) != text
 
 
-def without_contact_details(text: str, known: Iterable[str] = ()) -> str:
-    """The text with a mark in place of every email address and phone number.
-
-    Everything `has_email_or_phone` finds is taken out, and more. A long identifier such as a
-    DOI goes too: losing one costs nothing, showing somebody's number would. The `known`
-    addresses are also found where the words alone could mean something else: "office at …".
-    """
-    text = _without_emails(unicodedata.normalize("NFKC", text), known)
+def _without_phones(text: str) -> str:
     for pattern in (_PHONE_ON_PAGE, PHONE_PATTERN, _AREA_CODE_PHONE):
         text = pattern.sub(NUMBER_REMOVED, text)
     return _DIGIT_RUN.sub(lambda run: NUMBER_REMOVED if _is_phone(run[0]) else run[0], text)
+
+
+def _is_date(found: re.Match[str]) -> bool:
+    before = found.string[max(0, found.start() - _LOOK_BACK) : found.start()]
+    return not (_PHONE_BEFORE.search(before) or _PHONE_WORD_BEFORE.search(before))
+
+
+def _is_reference(found: re.Match[str]) -> bool:
+    before = found.string[max(0, found.start() - _LOOK_BACK) : found.start()]
+    return not (
+        _PHONE_WORD_BEFORE.search(before)
+        or (found["number"] and _CALL_BEFORE.search(before))
+        or _SPACED_PHONE.match(found.string, found.start("value"))
+    )
+
+
+def _kept_places(text: str) -> list[tuple[int, int]]:
+    """Where the dates and reference numbers are, in order."""
+    places = [found.span() for found in _DATES.finditer(text) if _is_date(found)]
+    places += [found.span() for found in _REFERENCE.finditer(text) if _is_reference(found)]
+    return sorted(places)
+
+
+def without_contact_details(text: str, known: Iterable[str] = ()) -> str:
+    """The text with a mark in place of every email address and phone number.
+
+    Everything `has_email_or_phone` finds is taken out, and more, except for calendar dates and
+    the number behind a word such as "Ref." or "Job ID". Any other long number goes too: losing
+    one costs little, showing somebody's phone number would not. The `known` addresses are also
+    found where the words alone could mean something else: "office at …".
+    """
+    text = _without_emails(unicodedata.normalize("NFKC", text), known)
+    parts, end = [], 0
+    for start, stop in _kept_places(text):
+        if start >= end:
+            parts += [_without_phones(text[end:start]), text[start:stop]]
+            end = stop
+    return "".join((*parts, _without_phones(text[end:])))

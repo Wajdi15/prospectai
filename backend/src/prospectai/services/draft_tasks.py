@@ -10,10 +10,13 @@ name, first name and last name in the task, in both spellings of an umlaut. A ni
 common beginning ("Bill" for William) stays, and so does another first name next to a last name that
 was taken out. A result that names or greets one of them is refused (services/named_in_text.py).
 
+No task contains an address or a phone number in any form. A mark such as "(number removed)" stands
+in its place, and a text that repeats one is refused. Dates and reference numbers stay.
+
 Messages to startups and professors answer no advertised job. Their tasks say so, name the
-position, the growth sign or research work and the language, and are cleaned more strictly: no
-address or phone number in any form, no link with the name of a listed person, and nothing about
-an advertised job or another group.
+position, the growth sign or research work and the language, and are cleaned more strictly: also
+the user's own words, no link with the name of a listed person, and nothing about an advertised
+job or another group.
 """
 
 from __future__ import annotations
@@ -81,6 +84,7 @@ from prospectai.services.drafts import (
     DraftTarget,
     ensure_no_open_draft,
     ensure_nobody_listed_is_named,
+    ensure_nothing_removed,
     evidence_ids,
     new_draft,
     target,
@@ -99,7 +103,6 @@ from prospectai.services.resume.contact import (
     NUMBER_REMOVED,
     WRITTEN_EMAIL,
     has_email,
-    without_addresses,
     without_contact_details,
 )
 from prospectai.services.resume.organization_copy import (
@@ -171,18 +174,15 @@ def _cut(text: str | None, limit: int) -> str | None:
 
 class _Texts:
     """Texts for an advertised job, client work or research post. Contact details in the posting
-    and written addresses in quotations are taken out, and the names of people there who are on
-    the do-not-contact list. Everything else stays as it is stored."""
+    and in quotations are taken out, and the names of people there who are on the do-not-contact
+    list. Everything else stays as it is stored."""
 
     def __init__(self, session: Session, prospect: Prospect) -> None:
         self._names = listed_names(session, prospect)
         self._known = known_addresses(session, prospect)
 
     def quoted(self, text: str | None) -> str | None:
-        return self.stored(without_addresses(text))
-
-    def posting(self, text: str | None) -> str | None:
-        """What the posting or the organization says about itself."""
+        """What the posting or a page of the evidence says."""
         if not text:
             return text
         cleaned = without_contact_details(text, self._known)
@@ -220,7 +220,7 @@ class _DirectTexts(_Texts):
             return text
         return self._names.removed_from(without_contact_details(text, self._known))
 
-    stored = posting = quoted
+    stored = quoted
 
     def cut(self, text: str | None, limit: int) -> str | None:
         text = _cut(text, limit)
@@ -360,18 +360,18 @@ def build_draft_task(session: Session, found: DraftTarget) -> DraftTask:
         recipient=_recipient(found, texts, direct.get("language")),
         opportunity=DraftTaskOpportunity(
             kind=prospect.kind,
-            title=texts.posting(opportunity.title if opportunity else name) or "",
+            title=texts.quoted(opportunity.title if opportunity else name) or "",
             organization=texts.stored(name),
             organization_description=texts.cut(
-                texts.posting(organization.description if organization else None), 1000
+                texts.quoted(organization.description if organization else None), 1000
             ),
             country=(opportunity.country if opportunity else None)
             or (organization.country if organization else None),
             description=texts.cut(
-                texts.posting(opportunity.description if opportunity else None), TEXT_LIMIT
+                texts.quoted(opportunity.description if opportunity else None), TEXT_LIMIT
             ),
             requirements=texts.cut(
-                texts.posting(opportunity.requirements_text if opportunity else None), 1000
+                texts.quoted(opportunity.requirements_text if opportunity else None), 1000
             ),
             url=texts.url(opportunity.url if opportunity else None),
         ),
@@ -645,6 +645,7 @@ def import_draft_result(
     found = target(session, preferences, task.prospect_id, task.channel_id)
     ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
     ensure_nobody_listed_is_named(found, subject, body, is_result=True)
+    ensure_nothing_removed(subject, body, is_result=True)
     cited, stored = set(result.evidence_ids), set(evidence_ids(session, found))
     if cited and found.prospect.kind in DIRECT_KINDS:
         # Claude cannot cite where the address was published, because the task does not say it.

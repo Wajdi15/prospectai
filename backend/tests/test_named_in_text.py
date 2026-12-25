@@ -61,8 +61,10 @@ def acme(
     return newest(session, kind)
 
 
-def draft_with(client: TestClient, prospect: Prospect, text: str, **changes: Any) -> dict[str, Any]:
-    created = write_to(client, prospect, JOBS)
+def draft_with(
+    client: TestClient, prospect: Prospect, text: str, value: str = JOBS, **changes: Any
+) -> dict[str, Any]:
+    created = write_to(client, prospect, value)
     assert created.status_code == 201, created.text
     url = f"/api/drafts/{created.json()['id']}"
     response = edit_draft(client, url, body=text, **changes)
