@@ -557,7 +557,7 @@ def test_listed_person_is_not_in_the_task(
         "(name removed) and Robin Sample founded Acme. Meet (name removed), our CTO. "
         "Dr. (name removed) likes the same samples. Follow @(name removed)."
     )
-    assert task["signal"]["title"] == ("(name removed), (name removed): why Acme Example grows")
+    assert task["signal"]["title"] == "(name removed): why Acme Example grows"
     # Taken out as an address, so that its host does not stay behind.
     assert task["opportunity"]["organization_description"] == (
         "Founded by (name removed), (address removed)."
@@ -744,7 +744,7 @@ def listed_names(listed: str, *others: str) -> ListedNames:
         ("Sam Sample", "Sa\u0301m Sample writes", "(name removed) writes"),
         ("Sam Sample", "Sample Works hired Robin Sample.", "Sample Works hired Robin Sample."),
         ("Sam Sample", "The same sample, a balsam", "The same sample, a balsam"),
-        ("Prof. Dr. Sam J. Sample", "Sam Sample writes", "(name removed) (name removed) writes"),
+        ("Prof. Dr. Sam J. Sample", "Sam Sample writes", "(name removed) writes"),
         ("Kim van der Sample", "Der Preis, van Dyck", "Der Preis, van Dyck"),
         ("Kim-Lee Sample-Example", "Kim-Lee Sample-Example writes", "(name removed) writes"),
         ("Zoë Größe", "ZOE GRÖSSE und Zoes Team", "(name removed) und (name removed) Team"),

@@ -756,7 +756,7 @@ describe("Growth sign and research", () => {
 describe("Warnings of a draft", () => {
   const warned: Draft = { ...draft, warnings: [WARNING] };
   const approve = () => screen.getByRole("button", { name: "I checked it: approve" });
-  const confirm = () => screen.getByRole("checkbox", { name: "These sentences are true" });
+  const confirm = () => screen.getByRole("checkbox", { name: "These sentences are right" });
 
   it("needs the confirmation before approval", async () => {
     const approved = vi.spyOn(api, "approveDraft").mockResolvedValue({ ...warned, status: "approved" });
@@ -780,7 +780,7 @@ describe("Warnings of a draft", () => {
     vi.spyOn(api, "updateDraft").mockImplementation(async (_id, data) => ({ ...warned, body: data.body! }));
     const user = userEvent.setup();
     showDraft(warned);
-    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are right" }));
     await user.type(screen.getByLabelText("Text"), " More.");
     expect(confirm()).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -799,14 +799,14 @@ describe("Warnings of a draft", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are right" }));
     await user.click(screen.getByRole("link", { name: "next draft" }));
     await waitFor(() => expect(api.draft).toHaveBeenCalledWith(6));
     await waitFor(() => expect(confirm()).not.toBeChecked());
   });
 
   it("shows the refusal of the backend", async () => {
-    const refusal = "Check the marked sentences and confirm that they are true before approving.";
+    const refusal = "Check the marked sentences and confirm that they are right before approving.";
     vi.spyOn(api, "approveDraft").mockRejectedValue(new ApiError(409, refusal, refusal));
     const user = userEvent.setup();
     showDraft(draft);
@@ -982,13 +982,13 @@ describe("Résumé choices of an open draft", () => {
   it("are loaded again when the user comes back from the résumé page", async () => {
     showDraft({ ...draft, warnings: [WARNING] });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("checkbox", { name: "These sentences are true" }));
+    await user.click(await screen.findByRole("checkbox", { name: "These sentences are right" }));
     expect(screen.queryByLabelText("Résumé")).not.toBeInTheDocument();
     vi.mocked(api.draft).mockResolvedValue({ ...draft, warnings: [WARNING], resume_choices: built });
     await focus();
     expect(screen.getByRole("option", { name: "Version 1 (en)" })).toBeInTheDocument();
     // Nothing else was changed, so the confirmation still holds and there is no message.
-    expect(screen.getByRole("checkbox", { name: "These sentences are true" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "These sentences are right" })).toBeChecked();
     expect(screen.queryByText(/changed somewhere else/)).not.toBeInTheDocument();
   });
 
@@ -1134,7 +1134,7 @@ describe("Résumé of a draft", () => {
 
   it("asks for the marked sentences again when the résumé was built again", async () => {
     showDraft({ ...withResume, status: "approved", warnings: [WARNING], resume_problem: "Built again." });
-    expect(await screen.findByRole("checkbox", { name: "These sentences are true" })).not.toBeChecked();
+    expect(await screen.findByRole("checkbox", { name: "These sentences are right" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeDisabled();
   });
 

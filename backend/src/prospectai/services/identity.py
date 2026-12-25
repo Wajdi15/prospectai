@@ -891,6 +891,48 @@ def _with_umlauts(word: _Word) -> _Word:
     return replace(word, spelled=frozenset(spelled))
 
 
+# --- names in texts -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WrittenName:
+    """The words by which a text can name somebody on the list, in one reading of their name."""
+
+    last: frozenset[str]
+    first: tuple[frozenset[str], ...]  # first and middle names that are written out
+    initials: frozenset[str]  # of first names of which only the first letter is known
+    is_certain: bool  # not only when a word of a title is taken for a name
+
+
+def spellings(word: str) -> frozenset[str]:
+    """ "mueller" and "muller" for "Müller"."""
+    return _spellings(word)
+
+
+@lru_cache(maxsize=4096)
+def written_names(name: str) -> tuple[WrittenName, ...]:
+    """The best reading comes first. Umlauts are written in every way."""
+    found: dict[WrittenName, None] = {}
+    for number, words in enumerate(_readings(name)):
+        for place, word in enumerate(words):
+            if not word.can_be_last or word.word.short:
+                continue
+            rest = _without(words, range(place, place + 1))
+            rest = [w for w in rest if w.says == _Says.A_NAME] or rest
+            names = [w.word for w in rest if not w.word.short]
+            found[
+                WrittenName(
+                    last=_with_umlauts(word.word).spelled,
+                    first=tuple(_with_umlauts(own).spelled for own in names),
+                    initials=frozenset(f[0] for w in rest if w.word.short for f in w.word.spelled),
+                    is_certain=not number and word.says == _Says.A_NAME,
+                )
+            ] = None
+    if found and not any(one.is_certain for one in found):
+        return tuple(replace(one, is_certain=True) for one in found)
+    return tuple(found)
+
+
 # --- whose mailbox it is --------------------------------------------------------------------
 
 

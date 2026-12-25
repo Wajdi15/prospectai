@@ -55,7 +55,6 @@ from prospectai.services.direct_text import (
     direct_greeting,
     direct_template,
     join_words,
-    listed_name,
     qualifications_sentence,
     text_warnings,
 )
@@ -74,7 +73,8 @@ from prospectai.services.eligibility import (
     recheck,
     store,
 )
-from prospectai.services.normalize import domain_of, is_valid_email
+from prospectai.services.named_in_text import ListedInMessage
+from prospectai.services.normalize import domain_of, is_valid_email, normalize_name
 from prospectai.services.outreach_rules import Requirement
 from prospectai.services.preferences import OutreachPreferences
 from prospectai.services.profile_service import ProfileService
@@ -93,7 +93,16 @@ DRAFT_CHANGED = (
     "This draft was changed since you opened it, for example in another tab. "
     "Read its current text first."
 )
-CONFIRM_WARNINGS = "Check the marked sentences and confirm that they are true before approving."
+CONFIRM_WARNINGS = "Check the marked sentences and confirm that they are right before approving."
+NEW_WARNINGS = (
+    "There is something new to check in this text. Read the marked sentences and approve it again."
+)
+# Two steps: who is named, and what to do about it. A result of Claude is not a draft yet.
+_NAMED = "This message names {}, who is on your do-not-contact list. {}"
+_GREETED = "The greeting can mean {}, who is on your do-not-contact list. {}"
+_CHANGE_NAME = "Take the name out, save the text and approve it again."
+_CHANGE_GREETING = "Greet somebody else or nobody by name, save the text and approve it again."
+_NEW_RESULT = "Start a new run, or take the name out of the result and import it again."
 _LINE_BREAKS = re.compile(r"[\r\n\t\v\f\u2028\u2029]+")
 
 
@@ -313,20 +322,55 @@ def to_eml(recipient: str, subject: str, text: str, attachment: Attachment | Non
 # --- lifecycle ------------------------------------------------------------------------------
 
 
-def warnings_for(prospect: Prospect | None, draft: Draft) -> list[str]:
-    """Sentences to confirm. An advertised job may be named, so other prospects have none."""
-    if prospect is None or prospect.kind not in DIRECT_KINDS:
-        return []
+def _listed_in(
+    prospect: Prospect, eligibility: ProspectEligibility, channel: ChannelEligibility | None
+) -> ListedInMessage:
+    greeted = channel.greets if channel else None
+    names = [row.name for row in direct.with_university(prospect.organization)]
+    return ListedInMessage(
+        eligibility.listed_names,
+        eligibility.other_names,
+        [*names, *(normalize_name(name, strip_legal_suffix=True) for name in names)],
+        greeted.full_name if greeted else None,
+    )
+
+
+def warnings_for(prospect: Prospect, draft: Draft, listed: ListedInMessage) -> list[str]:
+    """Sentences to confirm. Only without an advertised job must nobody say that there is one."""
+    found = listed.warnings(draft.subject, draft.body)
+    if prospect.kind not in DIRECT_KINDS:
+        return found
     # A résumé can be chosen only where the message can carry one.
-    return text_warnings(draft.subject, draft.body, has_file=draft.resume_id is not None)
+    has_file = draft.resume_id is not None
+    return [*text_warnings(draft.subject, draft.body, has_file=has_file), *found]
 
 
-def ensure_nobody_listed_is_named(target: DraftTarget, subject: str, body: str) -> None:
-    name = listed_name(target.eligibility, subject, body)
-    if name is not None:
-        raise DraftError(
-            f"This message names {name}, who is on your do-not-contact list. Change the text first."
-        )
+def ensure_nobody_listed_is_named(
+    target: DraftTarget, subject: str, body: str, *, is_result: bool = False
+) -> None:
+    """`is_result`: a text that Claude wrote and that is not stored as a draft yet."""
+    listed = _listed_in(target.prospect, target.eligibility, target.channel)
+    if name := listed.named(subject, body):
+        raise DraftError(_NAMED.format(name, _NEW_RESULT if is_result else _CHANGE_NAME))
+    if name := listed.greeted(body):
+        raise DraftError(_GREETED.format(name, _NEW_RESULT if is_result else _CHANGE_GREETING))
+
+
+def _check_warnings(session: Session, target: DraftTarget, draft: Draft) -> None:
+    """Refuse a text with a warning that the user cannot have seen, and show it from now on.
+
+    Somebody can be put on the list after the text was read, or approved. The draft becomes a new
+    version, so that an open page loads it again.
+    """
+    listed = _listed_in(target.prospect, target.eligibility, target.channel)
+    known, draft.warnings = draft.warnings or [], warnings_for(target.prospect, draft, listed)
+    if set(draft.warnings) <= set(known):
+        return
+    draft.status = DraftStatus.DRAFT
+    draft.approved_at = None
+    draft.updated_at = max(utcnow(), draft.updated_at + timedelta(microseconds=1))
+    session.commit()
+    raise DraftError(NEW_WARNINGS)
 
 
 def get_draft(session: Session, draft_id: int) -> Draft:
@@ -369,7 +413,8 @@ def new_draft(
         requirements=[r.value for r in channel.requirements],
         is_demo=target.prospect.is_demo,
     )
-    draft.warnings = warnings_for(target.prospect, draft)
+    listed = _listed_in(target.prospect, target.eligibility, channel)
+    draft.warnings = warnings_for(target.prospect, draft, listed)
     session.add(draft)
     session.flush()
     return draft
@@ -465,7 +510,12 @@ def update_draft(
             raise DraftError("The message cannot be empty.")
         draft.body = body.strip()[:MAX_BODY]
     prospect = session.get(Prospect, draft.prospect_id)
-    draft.warnings = warnings_for(prospect, draft)
+    if prospect is not None:
+        # The limits of the user's settings do not matter for who is named.
+        checker = EligibilityChecker(session, None, OutreachPreferences())
+        found = checker.check(prospect)
+        channel = found.for_channel(draft.contact_channel_id or -1)
+        draft.warnings = warnings_for(prospect, draft, _listed_in(prospect, found, channel))
     # Any change needs a new review before it can be exported.
     draft.status = DraftStatus.DRAFT
     draft.approved_at = None
@@ -495,7 +545,8 @@ def approve_draft(
     """
     _ensure_open(draft)
     _claim(session, draft, seen)
-    _recheck(session, preferences, draft)
+    found = _recheck(session, preferences, draft)
+    _check_warnings(session, found, draft)
     if draft.warnings and not confirm_warnings:
         raise DraftError(CONFIRM_WARNINGS)
     draft.status = DraftStatus.APPROVED
@@ -521,6 +572,7 @@ def export_draft(
     if draft.status not in (DraftStatus.APPROVED, DraftStatus.EXPORTED):
         raise DraftError("Review and approve the draft first.")
     found = _recheck(session, preferences, draft)
+    _check_warnings(session, found, draft)
     channel = found.channel.channel
     # Before the status changes: a résumé that cannot be attached leaves the draft as it was.
     attachment = _attachment(session, paths, draft)

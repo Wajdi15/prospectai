@@ -45,8 +45,15 @@ from tests.test_direct_limits import (
     write_to,
 )
 
-CONFIRM = "Check the marked sentences and confirm that they are true before approving."
-NAMES = "This message names {}, who is on your do-not-contact list. Change the text first."
+CONFIRM = "Check the marked sentences and confirm that they are right before approving."
+NAMES = (
+    "This message names {}, who is on your do-not-contact list. "
+    "Take the name out, save the text and approve it again."
+)
+NAMES_RESULT = (
+    "This message names {}, who is on your do-not-contact list. "
+    "Start a new run, or take the name out of the result and import it again."
+)
 STARTUP_SIGNALS = (SignalType.FUNDING, SignalType.LAUNCH, SignalType.GROWING_TEAM)
 PROFESSOR_SIGNALS = (SignalType.PUBLICATION, SignalType.PROJECT)
 
@@ -1070,8 +1077,8 @@ def test_stored_text_that_names_a_listed_person(
     ):
         edit(onboarded, draft_id, **changes)
         assert approve(onboarded, draft_id) == (409, refusal)
-    # Only whole names count.
-    edit(onboarded, draft_id, subject="Hello", body="Hello Sam, I like samples. Balsam Sample.")
+    # Only whole words count, and Robin Sample, who is greeted, has the last name too.
+    edit(onboarded, draft_id, subject="Hello", body="Hello Robin, I like samples. Balsam Sample.")
     assert approve(onboarded, draft_id) == (200, "approved")
 
 
@@ -1112,7 +1119,9 @@ def test_late_result_naming_a_listed_person(onboarded: TestClient, session: Sess
     run = start_run(onboarded, make_startup(session), JOBS)
     do_not_contact(onboarded, session, "Sam Sample")
     refused = paste(onboarded, run, result(run["task_id"]))
-    assert refused.status_code == 422 and NAMES.format("Sam Sample") in refused.json()["detail"]
+    assert (
+        refused.status_code == 422 and NAMES_RESULT.format("Sam Sample") in refused.json()["detail"]
+    )
     assert session.scalars(sa.select(Draft)).all() == []
     # The run is still waiting, so a corrected result can be pasted.
     body = result(run["task_id"])["body"].replace("Sam Sample", "Robin Sample")

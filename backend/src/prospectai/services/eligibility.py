@@ -136,9 +136,12 @@ class ProspectEligibility:
     channels: list[ChannelEligibility]
     # People without any channel, best first.
     people: list[Contact] = field(default_factory=list)
-    # Ids and names of everybody at the organization who counts as on the do-not-contact list.
+    # Ids and names of everybody at the organization who counts as on the do-not-contact list. A
+    # listed address can name somebody who is not stored. When the list is about anybody there,
+    # `other_names` are those of everybody else.
     do_not_contact: frozenset[int] = frozenset()
     listed_names: tuple[str, ...] = ()
+    other_names: tuple[str, ...] = ()
 
     def for_channel(self, channel_id: int) -> ChannelEligibility | None:
         return next((c for c in self.channels if c.channel.id == channel_id), None)
@@ -360,7 +363,8 @@ class EligibilityChecker:
         summary = self._summary(purpose, results)
         summary.people = people
         summary.do_not_contact = frozenset(listed)
-        summary.listed_names = tuple(person.full_name for person in here.people)
+        summary.listed_names = tuple(here.full_names)
+        summary.other_names = tuple(here.others)
         return summary
 
     @staticmethod

@@ -47,6 +47,8 @@ class ListedHere:
 
     entries: Mapping[int, SuppressionEntry] = field(default_factory=dict)  # by the contact's id
     people: Sequence[Contact] = ()
+    # The names of everybody else there, when somebody is listed.
+    others: Sequence[str] = ()
     # Listed addresses that name somebody, whoever they are stored with: "sam.sample@".
     addresses: Sequence[tuple[str, SuppressionEntry]] = ()
 
@@ -55,6 +57,13 @@ class ListedHere:
         """The names in the listed addresses: "sam sample"."""
         named = ((name_in_address(value), entry) for value, entry in self.addresses)
         return [(name, entry) for name, entry in named if name]
+
+    @property
+    def full_names(self) -> list[str]:
+        """How everybody who counts as listed is called, also "Sam Sample" of "sam.sample@"."""
+        stored = [person.full_name for person in self.people]
+        named = [name.title() for name, _ in self.names if " " in name]
+        return list(dict.fromkeys((*stored, *named)))
 
     def reader_of(self, value: str) -> SuppressionEntry | None:
         """The entry on somebody whose address this can be. Nobody has said whose it is."""
@@ -205,7 +214,8 @@ class ListedPeople:
             if entry is not None:
                 entries.setdefault(person.id, entry)
         found = [person for person in people if person.id in entries]
-        return ListedHere(entries, found, addresses)
+        others = [person.full_name for person in people if person.id not in entries]
+        return ListedHere(entries, found, others, addresses)
 
     def _addresses_at(self, place: int) -> list[tuple[str, SuppressionEntry]]:
         """The listed addresses of this place. The name in one says whose it is."""
@@ -229,7 +239,7 @@ def listed_names(session: Session, prospect: Prospect) -> ListedNames:
     organization = prospect.organization
     everywhere = ListedPeople(session, SuppressionIndex.load(session))
     here = everywhere.at(organization)
-    listed = [person.full_name for person in here.people]
+    listed = here.full_names
     if prospect.kind in DIRECT_KINDS:
         listed += [person.full_name for person in everywhere.everybody()]
     organizations = with_university(organization)
@@ -239,7 +249,7 @@ def listed_names(session: Session, prospect: Prospect) -> ListedNames:
     related = Organization.id.in_([row.id for row in organizations])
     if organization is not None and organization.parent_id is not None:
         related |= Organization.parent_id == organization.parent_id
-    own = []
+    own = here.full_names
     for person in session.scalars(sa.select(Contact).join(Contact.organization).where(related)):
         (own if person.id in here.entries else kept).append(person.full_name)
     return ListedNames(listed, own, kept)

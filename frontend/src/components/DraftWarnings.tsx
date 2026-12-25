@@ -1,6 +1,6 @@
 import { Alert } from "@/components/ui/form";
 
-/** Sentences that may claim something untrue. Approval needs the user's word that they are true. */
+/** Sentences that may be wrong. Approval needs the user's word that they are right. */
 export function DraftWarnings({
   warnings,
   confirmed,
@@ -24,7 +24,7 @@ export function DraftWarnings({
         ))}
       </ul>
       {approved ? (
-        <p>You confirmed that these sentences are true.</p>
+        <p>You confirmed that these sentences are right.</p>
       ) : (
         <label className="flex items-center gap-2 font-medium">
           <input
@@ -33,7 +33,7 @@ export function DraftWarnings({
             disabled={disabled}
             onChange={(e) => onConfirm(e.target.checked)}
           />
-          These sentences are true
+          These sentences are right
         </label>
       )}
     </Alert>

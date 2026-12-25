@@ -3,8 +3,12 @@
 The run reuses the research run machinery (task file, prompt, result file, import), with its
 own task and result formats. Claude writes only the body. The result is untrusted: it is
 validated, it may not contain addresses, placeholders or links that are not in the evidence,
-and eligibility is checked again before the draft is stored. Neither the task nor the result
-names a person who is on the do-not-contact list.
+and eligibility is checked again before the draft is stored.
+
+Everybody at the organization who counts as listed on the do-not-contact list loses their full
+name, first name and last name in the task, in both spellings of an umlaut. A nickname without a
+common beginning ("Bill" for William) stays, and so does another first name next to a last name that
+was taken out. A result that names or greets one of them is refused (services/named_in_text.py).
 
 Messages to startups and professors answer no advertised job. Their tasks say so, name the
 position, the growth sign or research work and the language, and are cleaned more strictly: no
@@ -640,7 +644,7 @@ def import_draft_result(
     subject, body = check_text(result, task)
     found = target(session, preferences, task.prospect_id, task.channel_id)
     ensure_no_open_draft(session, found.prospect, task.channel_id, exclude_run_id=run.id)
-    ensure_nobody_listed_is_named(found, subject, body)
+    ensure_nobody_listed_is_named(found, subject, body, is_result=True)
     cited, stored = set(result.evidence_ids), set(evidence_ids(session, found))
     if cited and found.prospect.kind in DIRECT_KINDS:
         # Claude cannot cite where the address was published, because the task does not say it.

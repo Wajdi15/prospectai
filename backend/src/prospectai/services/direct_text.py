@@ -6,8 +6,8 @@
 * Warnings about sentences that do claim it, or that something is attached when no file goes out,
   whoever wrote them. The user may know better, so a sentence is only marked and must be confirmed
   (services/drafts.py).
-* The do-not-contact list, for every kind of prospect: the check for people who are on it by the
-  time a text is used, and the removal of their names from what Claude gets to see.
+* The do-not-contact list, for every kind of prospect: the names of the people on it are taken out
+  of what Claude gets to see. services/named_in_text.py looks for them in the message itself.
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ from prospectai.services import attachment_phrases
 from prospectai.services.contact_order import is_professor
 from prospectai.services.cv_extraction import SKILLS
 from prospectai.services.direct import is_own_work
+from prospectai.services.identity import written_names
 from prospectai.services.normalize import clean_text, domain_of, name_words, normalize_name
 from prospectai.services.scoring import Terms
 
-if TYPE_CHECKING:  # both build on this module or on what it serves
+if TYPE_CHECKING:  # it builds on this module
     from prospectai.services.drafts import DraftTarget
-    from prospectai.services.eligibility import ProspectEligibility
 
 POSITION_LABELS: dict[WantedPosition, str] = {
     WantedPosition.JUNIOR_JOB: "Junior full-time job",
@@ -123,14 +123,14 @@ _LINKS = re.compile(
 )
 _EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]|<\s*>")
 # Soft hyphens, zero-width characters and direction marks: not visible, but in the way.
-_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 _HOST = re.compile(r"[\w-]+(?:\.[\w-]+)+")
 _PROF = re.compile(r"\bprof(?:\b|ess)", re.IGNORECASE)
 
 
 def _published_title(title: str) -> str:
     """A title from a web page, safe to put between quotation marks. It may end up empty."""
-    text = unicodedata.normalize("NFC", _INVISIBLE.sub("", _QUOTES.sub("", title)))
+    text = unicodedata.normalize("NFC", INVISIBLE.sub("", _QUOTES.sub("", title)))
     text = _EMPTY_BRACKETS.sub(" ", _LINKS.sub(" ", clean_text(text)))
     text = " ".join(text.split()).strip(" ,:;/\\-\u2013\u2014")
     if not text.endswith(".."):
@@ -615,9 +615,9 @@ def _ends_here(plain: str, start: int, stop: int) -> bool:
     return not (_ABBREVIATION.search(plain, start, stop) or _ORDINAL.search(plain, start, stop))
 
 
-def _sentences(text: str) -> Iterator[tuple[str, str]]:
+def sentences(text: str) -> Iterator[tuple[str, str]]:
     """Each sentence as it is written and in the form the patterns expect."""
-    text = unicodedata.normalize("NFC", _INVISIBLE.sub("", text)).strip()
+    text = unicodedata.normalize("NFC", INVISIBLE.sub("", text)).strip()
     text = re.sub(r"\s+", _space, text)
     plain = _comparable(text)
     start = 0
@@ -654,7 +654,7 @@ def _find(check: _Check, plain: str) -> tuple[int, int] | None:
     return (kept[phrase.start()], kept[phrase.end() - 1] + 1) if phrase else None
 
 
-def _shown(sentence: str, start: int, end: int) -> str:
+def shown_part(sentence: str, start: int, end: int) -> str:
     """At most MAX_SENTENCE characters, with the phrase from `start` to `end` among them."""
     if len(sentence) > MAX_SENTENCE and end >= MAX_SENTENCE:
         sentence = f"…{sentence[start:]}"
@@ -671,27 +671,14 @@ def text_warnings(subject: str, body: str, *, has_file: bool = True) -> list[str
     checks = _CHECKS if has_file else (*_CHECKS, _FILE_CHECK)
     found = []
     for text in (subject, body):
-        for sentence, plain in _sentences(text):
+        for sentence, plain in sentences(text):
             for check in checks:
                 if place := _find(check, plain):
-                    found.append(check.message.format(_shown(sentence, *place)))
+                    found.append(check.message.format(shown_part(sentence, *place)))
     return list(dict.fromkeys(found))
 
 
 # --- the do-not-contact list ----------------------------------------------------------------
-
-
-def listed_name(eligibility: ProspectEligibility, subject: str, body: str) -> str | None:
-    """A person on the do-not-contact list whose full name is in the text, if any.
-
-    A greeting is stored with the draft, so it can outlive the moment the person was listed.
-    """
-    text = f" {normalize_name(_INVISIBLE.sub('', f'{subject} {body}'))} "
-    for full_name in eligibility.listed_names:
-        name = name_words(full_name)
-        if name and f" {name} " in text:
-            return full_name
-    return None
 
 
 NAME_REMOVED = "(name removed)"
@@ -724,6 +711,25 @@ def _is_handle_or_link(text: str, start: int, stop: int) -> bool:
     return "@" in before or bool(_IN_A_LINK.search(before + text[start:stop] + after))
 
 
+def _in_full(name: str) -> list[str]:
+    """How a text can show the full name, in the form of `normalize_name`. The stored one first."""
+    found = {name_words(name): None}
+    for one in written_names(name):
+        for last in sorted(one.last):
+            for first in one.first:
+                for word in sorted(first):
+                    found |= {f"{word} {last}": None, f"{last} {word}": None}
+    found.pop("", None)
+    return list(found)
+
+
+def _single_words(name: str) -> set[str]:
+    """The last name and the first one, each in every spelling."""
+    known = [one for one in written_names(name) if one.is_certain]
+    words = {word for one in known for word in (*one.last, *(one.first[0] if one.first else ()))}
+    return words or {word for word in name_words(name).split() if len(word) > 1}
+
+
 class ListedNames:
     """Finds the people on the do-not-contact list in texts from web pages, and takes them out.
 
@@ -731,24 +737,23 @@ class ListedNames:
     is written to: of them a first or last name alone counts too, as in "Meet Sam, our CTO" or
     "Prof. Sample". It stays inside the names in `kept`, those of the organization and of others.
 
+    A full name counts in both orders and in both spellings of an umlaut, without titles: "Sample,
+    Sam" and "Joerg Mueller". Another first name does not, so "Samuel Sample" becomes "Samuel (name
+    removed)", and a nickname stays.
+
     Of people elsewhere only the full name counts, and it stays inside a kept name as well: "Kim
     Example University". Written as one word it can be an ordinary word or somebody else's name,
     so there it counts only behind an "@" and in a link.
     """
 
     def __init__(self, listed: Iterable[str], own: Iterable[str], kept: Iterable[str]) -> None:
-        near = {name_words(name): name for name in own}
-        everybody = {name_words(name): name for name in listed}
-        near.pop("", None)
+        near = {words: name for name in own for words in _in_full(name)}
+        everybody = {words: name for name in listed for words in _in_full(name)}
         # One word alone is not a full name.
         people = {words: name for words, name in everybody.items() if " " in words} | near
         names = sorted(people, key=len, reverse=True)
         self._people = {words: people[words] for words in names}
-        self._single = {
-            word: name
-            for words, name in near.items()
-            for word in (words.split()[0], words.split()[-1])
-        }
+        self._single = {word: name for name in own for word in _single_words(name)}
         joined = {words.replace(" ", ""): words for words in names if " " in words}
         self._joined = {word: people[words] for word, words in joined.items()}
         self._own_joined = {word for word, words in joined.items() if words in near}
@@ -837,13 +842,13 @@ class ListedNames:
 
     def named_in(self, text: str, *, in_path: bool = False, in_link: bool = False) -> str | None:
         """Who would be taken out of this text first, if anybody."""
-        found = self._find(_INVISIBLE.sub("", text), in_path, in_link)
+        found = self._find(INVISIBLE.sub("", text), in_path, in_link)
         return next((name for _, _, name in found), None)
 
     def removed_from(self, text: str) -> str:
         if self._pattern is None:
             return text
-        text = _INVISIBLE.sub("", text)
+        text = INVISIBLE.sub("", text)
         parts, end = [], 0
         for start, stop, _ in self._find(text):
             parts += [text[end:start], NAME_REMOVED]
