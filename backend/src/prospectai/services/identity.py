@@ -128,6 +128,12 @@ _LONG_ENOUGH = 4  # shorter names are part of other words: "Li" of "library"
 _SHORT_FORM = 3  # letters: "Sam" is short for "Samuel", but "Jo" can be too many names
 # "machine.learning@" is written like a name, and "math@" like the beginning of Mathias.
 _MAILBOX_WORDS = SUBJECTS | OFFICE_WORDS | GENERAL_LOCAL_PARTS | APPLICATION_LOCAL_PARTS
+_PHRASE_WORDS = frozenset(
+    {
+        "get", "with", "us", "our", "your", "and", "for", "about", "join", "hello", "thanks",
+        "mit", "und", "fuer", "nous", "notre", "votre", "vous", "avec", "pour",
+    }
+)  # fmt: skip
 _MAILBOX_OR_NAME = NAMES_TOO | {"post"}  # "phil@" is a subject, "phil.example@" can be a person
 
 
@@ -1014,6 +1020,12 @@ def written_names(name: str) -> tuple[WrittenName, ...]:
     return tuple(found)
 
 
+def is_known_by_an_initial(name: str) -> bool:
+    """ "S. Sample", of whom no first name is written out. In a text "a young" is not A. Young."""
+    found = written_names(name)
+    return any(one.initials for one in found) and not any(one.first for one in found)
+
+
 # --- whose mailbox it is --------------------------------------------------------------------
 
 
@@ -1286,10 +1298,11 @@ def share_an_own_address(
 
 def name_in_address(value: str) -> str | None:
     """ "sam sample" for "sam.sample@", to compare it with other addresses. None for an office,
-    and for one that only says what it is about."""
+    for one that only says what it is about, and for a phrase such as "get.in.touch@"."""
     words = next(reversed([words for words in _words_before_at(value) if words]), [])
     about = [word for word in words if word in _MAILBOX_WORDS]
-    if is_office_address(value) or len(about) == len(words):
+    is_phrase = len(words) > 1 and not _PHRASE_WORDS.isdisjoint(words)
+    if is_office_address(value) or is_phrase or len(about) == len(words):
         return None
     return " ".join(words) if _MAILBOX_OR_NAME.issuperset(about) else None
 

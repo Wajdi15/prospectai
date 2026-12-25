@@ -30,7 +30,7 @@ from prospectai.services import attachment_phrases
 from prospectai.services.contact_order import is_professor
 from prospectai.services.cv_extraction import SKILLS
 from prospectai.services.direct import is_own_work
-from prospectai.services.identity import written_names
+from prospectai.services.identity import is_known_by_an_initial, written_names
 from prospectai.services.normalize import clean_text, domain_of, name_words, normalize_name
 from prospectai.services.scoring import Terms
 
@@ -703,6 +703,7 @@ def _folded(text: str) -> tuple[str, list[int]]:
 # "@samlee", "https://example.org/samlee" and "samlee.example.org"
 _IN_A_LINK = re.compile(r"://|\bwww\.|[\w-]\.[^\W\d_]{2,}\b", re.IGNORECASE)
 _LOOK_AROUND = 200
+_WORD = re.compile(r"[^\W\d_]+")
 
 
 def _is_handle_or_link(text: str, start: int, stop: int) -> bool:
@@ -754,6 +755,7 @@ class ListedNames:
         names = sorted(people, key=len, reverse=True)
         self._people = {words: people[words] for words in names}
         self._single = {word: name for name in own for word in _single_words(name)}
+        self._by_initial = {name for name in people.values() if is_known_by_an_initial(name)}
         joined = {words.replace(" ", ""): words for words in names if " " in words}
         self._joined = {word: people[words] for word, words in joined.items()}
         self._own_joined = {word for word, words in joined.items() if words in near}
@@ -817,6 +819,21 @@ class ListedNames:
             word in kept and kept in handle for kept in self._kept_joined
         )
 
+    def _start_of_name(self, text: str, start: int, stop: int) -> int:
+        """Where a name with an initial starts, or its end when it is none.
+
+        "a young team" does not mean A. Young, and "a Young" has only the last name.
+        """
+        words = list(_WORD.finditer(text, start, stop))
+        if len(words) < 2 or _is_handle_or_link(text, start, stop):
+            return start
+        *given, last = words
+        if not last[0][0].isupper():
+            return stop
+        if all(word[0].isupper() for word in given if len(word[0]) == 1):
+            return start
+        return last.start() if normalize_name(last[0]) in self._single else stop
+
     def _find(
         self, text: str, in_path: bool = False, in_link: bool = False
     ) -> Iterator[tuple[int, int, str]]:
@@ -832,6 +849,9 @@ class ListedNames:
                 name = name or next(
                     n for w, n in self._joined.items() if w in self._own_joined and w in found
                 )
+                if name in self._by_initial and not (in_path or in_link):
+                    start = self._start_of_name(text, start, stop)
+                    name = None if start == stop else name
             elif match.lastgroup in ("single", "joined"):
                 if match.lastgroup == "single" and (in_path or text[start].isupper()):
                     name = self._single.get(found) or self._single[found[:-1]]

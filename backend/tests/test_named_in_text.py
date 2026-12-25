@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact, Draft, Prospect
 from prospectai.paths import AppPaths
+from prospectai.services.direct_text import ListedNames
 from prospectai.services.identity import can_be_listed_as
 from prospectai.services.named_in_text import ListedInMessage
 from tests.direct_data import add_person, make_professor, make_startup, share_channel
@@ -165,6 +166,87 @@ def test_every_kind_of_prospect_on_every_step(
     refused = paste(onboarded, run, result(run["task_id"], body=greeting))
     assert GREETED.format("Sam Sample") in refused.json()["detail"]
     assert session.scalars(sa.select(Draft).where(Draft.id != draft["id"])).all() == []
+
+
+# --- only an initial is known ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("listed", "text"),
+    [
+        ("A Young", "I would like to join a young team."),
+        ("A. Young", "A young team is what I like."),
+        ("I Will", "I will send you more."),
+        ("M. Klein", "Das Team war klein. Mit Python kam ich weiter."),
+        ("M Klein", "Das Projekt war Klein. Mit Python kam ich weiter."),
+        ("M. Klein", "Ich wohne in M\u00fcnchen. Klein ist mein Team."),
+        ("Sam Klein", "Das Team war klein. S. Berg hat es geleitet."),
+    ],
+)
+def test_ordinary_words_are_no_name(listed: str, text: str) -> None:
+    message = ListedInMessage([listed])
+    assert message.named("Hello", f"Hello,\n\n{text}") is None
+    names = ListedNames([listed], [listed], [])
+    if "Klein " not in text and "Klein." not in text:
+        assert names.removed_from(text) == text
+    elsewhere = ListedNames([listed], [], [])
+    assert elsewhere.removed_from(text) == text
+
+
+@pytest.mark.parametrize(
+    ("listed", "text"),
+    [
+        ("A Young", "A. Young leads the team."),
+        ("A Young", "I heard of Anna Young."),
+        ("A Young", "I heard of A Young."),
+        ("M. Klein", "M. Klein leads the team."),
+        ("M. Klein", "I heard of Klein, M."),
+        ("M. Klein", "I heard of Dr. M. Klein."),
+        ("M. Klein", "I heard of Klein, Dr. M."),
+        ("M. Klein", "I heard of Mia Klein."),
+        ("C. Klein", "I heard of Chr. Klein."),
+        ("Sam Klein", "I heard of S. Klein."),
+        ("Sam Klein", "I heard of S. B. Klein."),
+        ("Sam Klein", "I heard of Klein, S."),
+    ],
+)
+def test_initial_and_last_name_are_a_name(listed: str, text: str) -> None:
+    assert ListedInMessage([listed]).named("Hello", f"Hello,\n\n{text}") == listed
+
+
+def test_initial_and_last_name_in_a_task() -> None:
+    names = ListedNames(["A Young"], ["A Young"], [])
+    removed = names.removed_from("A Young, A. Young and a Young in a young team")
+    assert removed == "(name removed), (name removed) and a (name removed) in a young team"
+    assert names.named_in("people/a-young", in_path=True) == "A Young"
+    for handle in ("@a-young", "https://example.org/a.young"):
+        assert "young" not in names.removed_from(f"See {handle} for more")
+    names = ListedNames(["M. Schmidtke"], ["M. Schmidtke"], [])
+    assert names.removed_from("Ask @mschmidtke") == "Ask @(name removed)"
+    elsewhere = ListedNames(["A Young"], [], [])
+    assert elsewhere.removed_from("A Young and a Young") == "(name removed) and a Young"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("local", "text"),
+    [
+        ("a.young", "I would like to join a young team."),
+        ("m.klein", "Das Team war klein. Mit Python kam ich weiter."),
+        ("get.in.touch", "I would be glad to get in touch."),
+        ("work.with.us", "This is why I want to work with us all."),
+    ],
+)
+def test_entry_on_an_address_like_ordinary_words(
+    onboarded: TestClient, session: Session, app_paths: AppPaths, kind: str, local: str, text: str
+) -> None:
+    allow_client_work(onboarded)
+    item = company_item(kind, person("Kim Berg", "CEO"), summary=text)
+    import_one(onboarded, kind, item)
+    prospect = newest(session, kind)
+    do_not_contact(onboarded, session, "", f"{local}@acme.example.com")
+    assert refusal(onboarded, prospect, f"Hello,\n\n{text}") is None
+    assert text in shown(app_paths, start_run(onboarded, prospect, JOBS))
 
 
 # --- the greeting ---------------------------------------------------------------------------

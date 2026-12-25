@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact, Prospect
-from prospectai.services.identity import can_be_address_of
+from prospectai.services.identity import can_be_address_of, name_in_address
 from tests.direct_data import add_channel, add_person, make_professor, make_startup
 from tests.research_data import PERSONAL_DOMAIN
 from tests.test_direct_limits import do_not_contact, statuses
@@ -107,6 +107,25 @@ def test_not_the_address_of(name: str, locals_: str) -> None:
 
 
 # --- the person behind a listed address -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("local", "name"),
+    [
+        ("get.in.touch", None),
+        ("work.with.us", None),
+        ("join.us", None),
+        ("say.hello", None),
+        ("about.us", None),
+        ("und.wir.auch", None),
+        ("a.young", "a young"),
+        ("sam.sample", "sam sample"),
+        ("in.young", "in young"),
+        ("sokha.touch", "sokha touch"),
+    ],
+)
+def test_name_in_an_address(local: str, name: str | None) -> None:
+    assert name_in_address(f"{local}@{ACME}") == name
 
 
 def list_address(client: TestClient, value: str) -> None:

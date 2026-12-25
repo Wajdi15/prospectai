@@ -18,7 +18,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from prospectai.services.direct_text import INVISIBLE, sentences, shown_part
-from prospectai.services.identity import WrittenName, spellings, written_names
+from prospectai.services.identity import (
+    WrittenName,
+    is_known_by_an_initial,
+    spellings,
+    written_names,
+)
 from prospectai.services.mailbox_words import SUBJECTS
 from prospectai.services.normalize import name_words, normalize_name
 
@@ -29,6 +34,7 @@ LAST_NAME = (
 # A first line with more words is not only a greeting: "Dear Sam, I would like to …".
 MAX_GREETING_WORDS = 12
 _SHORT_FORM = 3  # letters: "Sam" for Samuel, but "Al" is also part of "Alle"
+_SHORT_WITH_DOT = 3  # letters: "Chr. Klein" is one name, "in Berlin. Klein" are two sentences
 _MAX_BEFORE, _MAX_BEHIND = 4, 3  # "Sam J. van der Sample", "Sample, Sam J."
 
 _SALUTATION_WORDS = """
@@ -174,10 +180,33 @@ def _is_between(word: _Word) -> bool:
     return word.is_capital or not _PARTICLES.isdisjoint(word.forms)
 
 
-def _reach(words: Sequence[_Word], places: Iterable[int], one: WrittenName) -> int | None:
+def _is_written_out(word: _Word, one: WrittenName) -> bool:
+    return any(
+        not word.forms.isdisjoint(forms) or _is_form_of(word.forms, forms) for forms in one.first
+    )
+
+
+def _are_one_name(words: Sequence[_Word], last: int, first: int) -> bool:
+    """Whether an initial and a last name belong together: "a young team" and "war klein. Mit"
+    have only the same letters as A. Young and M. Klein."""
+
+    def ends_a_sentence(place: int) -> bool:
+        word = words[place]
+        is_short = word.is_capital and len(word.text) <= _SHORT_WITH_DOT and place != last
+        return "." in words[place + 1].gap and not is_short and _TITLES.isdisjoint(word.forms)
+
+    between = range(min(last, first), max(last, first))
+    return words[last].is_capital and not any(map(ends_a_sentence, between))
+
+
+def _reach(
+    words: Sequence[_Word], last: int, places: Iterable[int], one: WrittenName
+) -> int | None:
     """The first of these places with a first name, before a word that cannot be in a name."""
     for place in places:
-        if _is_first_name(words[place], one):
+        if _is_first_name(words[place], one) and (
+            _is_written_out(words[place], one) or _are_one_name(words, last, place)
+        ):
             return place
         if not _is_between(words[place]):
             return None
@@ -217,7 +246,7 @@ class ListedInMessage:
         plain = f" {normalize_name(INVISIBLE.sub('', f'{subject} {body}'))} "
         for person in self._listed:
             name = name_words(person.shown)
-            if name and f" {name} " in plain:
+            if name and not is_known_by_an_initial(person.shown) and f" {name} " in plain:
                 return person.shown
         for text in (subject, body):
             words = _words(INVISIBLE.sub("", text))
@@ -232,10 +261,11 @@ class ListedInMessage:
         for one in person.written:
             if one.last.isdisjoint(words[place].forms):
                 continue
-            if _reach(words, _before(words, place), one) is not None:
+            if _reach(words, place, _before(words, place), one) is not None:
                 return True
             # In "Kim Sample, Sam Berg" the last name is Kim's.
-            if place not in taken and _reach(words, _behind(words, place), one) is not None:
+            behind = _behind(words, place)
+            if place not in taken and _reach(words, place, behind, one) is not None:
                 return True
         return False
 
