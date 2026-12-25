@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -91,9 +92,13 @@ def task_of(paths: AppPaths, run: dict[str, Any]) -> dict[str, Any]:
 
 
 def shown(paths: AppPaths, run: dict[str, Any]) -> str:
-    """Everything that is written for Claude: the task and the prompt."""
+    """Everything that is written for Claude: the task and the prompt.
+
+    Without the random id and the time, which can have the digits of a phone number by chance.
+    """
     files = (f"{run['task_id']}.json", f"{run['task_id']}.prompt.md")
-    return "\n".join((paths.tasks_dir / name).read_text("utf-8") for name in files)
+    text = "\n".join((paths.tasks_dir / name).read_text("utf-8") for name in files)
+    return re.sub(r'("created_at": )"[^"]*"', r'\1""', text.replace(run["task_id"], "(id)"))
 
 
 def add_source(session: Session, prospect: Prospect, excerpt: str, **values: Any) -> Evidence:

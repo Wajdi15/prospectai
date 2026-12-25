@@ -721,7 +721,10 @@ def test_task_contains_no_contact_details(
     prospect.opportunity.title = f"Acme grows, says {personal}"
     session.commit()
     task = build_resume_task(session, app_paths, resume)
+    # The random id and the time can have the digits of the phone number by chance.
+    task = task.model_copy(update={"created_at": datetime(2026, 12, 1, tzinfo=UTC)})
     shown = render_resume_prompt(task, ResearchMode.MANUAL) + task.model_dump_json()
+    shown = shown.replace(task.task_id, "(id)")
     assert "sam.sample" not in shown and UNIVERSITY_DOMAIN not in shown and "7946" not in shown
     assert len(task.requirements) == 2
     assert task.requirements[0].text == (
