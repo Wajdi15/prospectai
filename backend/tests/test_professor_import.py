@@ -45,7 +45,15 @@ from tests.conftest import FakeWeb
 from tests.research_data import make_item, new_run
 from tests.source_data import enable
 from tests.test_direct_email_task import shown, task_of
-from tests.test_direct_limits import LISTED, do_not_contact, start_run, suggested, values, write_to
+from tests.test_direct_limits import (
+    CAN_BE,
+    LISTED,
+    do_not_contact,
+    start_run,
+    suggested,
+    values,
+    write_to,
+)
 from tests.test_outreach import by_value, eligibility, import_items
 from tests.test_registries import FAKE_KEY, serve_companies_house
 from tests.test_startup_import import (
@@ -921,7 +929,8 @@ def test_person_on_the_list_stays_there_in_the_group(
     first, second = import_professors(onboarded, professor(), other_professor())
     found = eligibility(onboarded, first["prospect_id"])
     assert found["status"] == "ineligible" and found["greets"] is None
-    assert [c["reasons"] for c in found["channels"]] == [[LISTED], [LISTED]]
+    # The entry is on the person at the university. This one has the same name.
+    assert [c["reasons"] for c in found["channels"]] == [[CAN_BE.format("Sam Sample")]] * 2
     assert eligibility(onboarded, second["prospect_id"])["status"] == "eligible"
 
 
