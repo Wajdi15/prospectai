@@ -4,15 +4,30 @@ titles to be safe. An unknown word never tells two people apart."""
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
 from itertools import product
 
 import pytest
 
+from prospectai.services import identity
 from prospectai.services.identity import can_be_listed_as
 
 SAM = "Sam Sample"
+ONLY_A_LAST_NAME = [
+    "Sample",
+    "Dr. Sample",
+    "Prof. Dr. Sample",
+    "Mr. Sample",
+    "Miss Sample",
+    "Monsieur Sample",
+    "Dipl.-Kfm. Sample",
+    "Dipl. Kfm. Sample",
+    "CTO Sample",
+    "Sample, CFA",
+]
 # Everybody here counts as Sam Sample.
 SPELLINGS = [
+    *ONLY_A_LAST_NAME,
     SAM,
     "sam sample",
     "SAM SAMPLE",
@@ -69,17 +84,6 @@ SPELLINGS = [
     "Sam 'Sammy' Sample",
     "Benjamin \u201cSam\u201d Sample",
     "Benjamin (Sam) Sample",
-    # No first name at all.
-    "Sample",
-    "Dr. Sample",
-    "Prof. Dr. Sample",
-    "Mr. Sample",
-    "Miss Sample",
-    "Monsieur Sample",
-    "Dipl.-Kfm. Sample",
-    "Dipl. Kfm. Sample",
-    "CTO Sample",
-    "Sample, CFA",
     # Two last names, a birth name, two people in one entry.
     "Sam Sample-Berg",
     "Sam Berg-Sample",
@@ -99,7 +103,7 @@ NOBODY_ELSE = [
     "Sara Sample",
     "Dr. Robin Sample",
     "Robin Sample, CFA",
-    "Robin Sample, M.S.",
+    "Robin Sample, M.A.",
     "Robin SAMPLE",
     "Sample Robin",
     "Sample, Robin",
@@ -205,6 +209,26 @@ PAIRS = [
     # Too short for a beginning, and no initial.
     ("Jo Sample", "Johannes Sample", False),
     ("Al Berg", "Alan Berg", True),  # "Al" can be a particle, so it tells nothing
+    # A degree with only initials can also be the first names, as in "Garcia Lopez, M.S.".
+    ("Garcia Lopez, M.S.", "Maria Lopez", True),
+    ("Robin Sample, M.S.", "Sam Sample", True),
+    ("Robin Sample, M.S.", "Kim Sample", False),
+    ("Robin Sample, M.A.", "Sam Sample, M.A.", False),
+    # A title that both have is nothing in common.
+    ("Mag. Robin Sample", "Mag. Sam Sample", False),
+    ("Dr. Med. Robin Sample", "Dr. Med. Sam Sample", False),
+    ("Dipl. Kfm. Robin Sample", "Dipl. Kfm. Sam Sample", False),
+    ("Assistant Professor Robin Sample", "Assistant Professor Sam Sample", False),
+    ("Miss Robin Sample", "Miss Sam Sample", False),
+    ("CTO Robin Sample", "CTO Sam Sample", False),
+    ("Robin Sample Junior", "Sam Sample Junior", True),  # "Junior" can be the last name
+    ("Robin Sample Jr.", "Sam Sample Jr.", False),
+    ("Dr. Herr", "Sam Herr", True),
+    ("Kaufmann, Sam", "Samuel Kaufmann", True),
+    ("Kaufmann, Robin", "Samuel Kaufmann", False),
+    ("Sam Kaufmann", "Sam Berg", False),
+    ("Sam Sample i.R.", "Robin Sample", False),
+    ("Van Berg, Robin", "Van Berg, Sam", False),
     # Something unknown on both sides.
     ("Sam Sample CFA", "Sam Sample MSc ETH", True),
     ("Sam Sample, CTO at Acme", "Sample Sam, advisor", True),
@@ -257,9 +281,7 @@ def _written(chance: random.Random, first: str, middle: str, last: str) -> str:
     return name.translate(chance.choice([{}, umlauts, plain])).strip()
 
 
-def test_nothing_around_a_name_makes_a_listed_person_unlisted() -> None:
-    """Unknown words, titles, another order, a shorter first name and another spelling."""
-    chance = random.Random(7)  # noqa: S311 - only a choice of cases
+def _unlisted(chance: random.Random) -> list[tuple[str, str]]:
     unlisted = []
     for first, last in product(FIRST, LAST):
         for _ in range(40):
@@ -267,12 +289,73 @@ def test_nothing_around_a_name_makes_a_listed_person_unlisted() -> None:
             name = _written(chance, first, chance.choice(MIDDLE), last)
             if not (can_be_listed_as(listed, name) and can_be_listed_as(name, listed)):
                 unlisted.append((listed, name))
-    assert unlisted == []
+    return unlisted
+
+
+def test_nothing_around_a_name_makes_a_listed_person_unlisted() -> None:
+    """Unknown words, titles, another order, a shorter first name and another spelling."""
+    assert _unlisted(random.Random(7)) == []  # noqa: S311 - only a choice of cases
 
 
 @pytest.mark.parametrize("name", [*SPELLINGS, *NOBODY_ELSE, *(name for name, _, _ in PAIRS)])
 def test_everybody_is_the_same_as_themselves(name: str) -> None:
     assert can_be_listed_as(name, name) is (name not in ("", "Dr."))
+
+
+LISTS = [
+    "TITLES", "BEFORE_A_TITLE", "AFTER_A_TITLE", "DEGREES", "DOTTED_DEGREES", "GENERATIONS",
+    "DOTTED_GENERATIONS", "SURNAMES_TOO", "_PARTICLES", "_SAYS_NOTHING", "_NEVER_A_FIRST_NAME",
+    "_IN_ONE_WORD", "_NAMES_BEFORE_A_TITLE", "_ALSO_LAST_NAMES",
+]  # fmt: skip
+NO_NAMES = {"phd", "msc", "bsc", "jr", "sr"}
+WORDS = sorted(
+    {word for name in LISTS for word in getattr(identity, name) if len(word) > 1} - NO_NAMES
+)
+
+
+def test_a_wrong_word_on_a_list_tells_nobody_apart() -> None:
+    """ "Mag", "Math", "Junior" and "Al" are titles and other words, but also names."""
+    apart = []
+    for word in WORDS:
+        name = word.title()
+        as_last = [f"Samuel Benjamin {name}", f"Sam {name}", f"Dr. Sam {name}"]
+        others = [f"S. {name}", f"{name}, Sam", f"{name} Sam", f"Sam A. {name}", f"Dr. {name}"]
+        pairs = list(product(as_last, others))
+        if word not in identity._NEVER_A_FIRST_NAME:
+            as_first = [f"{name} Benjamin Sample", f"Dr. {name} Benjamin Sample"]
+            others = [
+                f"{name} A. Sample", f"Sample, {name}", f"Sample {name}", f"{name} Sample",
+                f"Prof. {name} A. Sample, PhD", f"{name[0]}. Sample",
+                *([f"{name}ander A. Sample"] if len(name) > 2 else []),
+            ]  # fmt: skip
+            pairs += product(as_first, others)
+        apart += [
+            (one, two)
+            for one, two in pairs
+            if not (can_be_listed_as(one, two) and can_be_listed_as(two, one))
+        ]
+    assert apart == []
+
+
+@pytest.fixture
+def no_lists(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """As if nobody had ever heard of a title."""
+    identity._readings.cache_clear()
+    for name in set(LISTS) - {"_PARTICLES", "_IN_ONE_WORD"}:
+        empty: object = {} if name.endswith("GENERATIONS") else frozenset()
+        monkeypatch.setattr(identity, name, empty)
+    monkeypatch.setattr(identity, "HONORARY", ())
+    yield
+    identity._readings.cache_clear()
+
+
+@pytest.mark.usefixtures("no_lists")
+def test_a_word_missing_on_a_list_tells_nobody_apart() -> None:
+    """As long as there is a first name. "Dr. Sample" would be somebody called "Dr."."""
+    for name in set(SPELLINGS) - set(ONLY_A_LAST_NAME):
+        assert can_be_listed_as(SAM, name), name
+        assert can_be_listed_as(name, SAM), name
+    assert _unlisted(random.Random(9)) == []  # noqa: S311 - only a choice of cases
 
 
 def test_other_first_names_are_not_mixed_up() -> None:
@@ -281,7 +364,7 @@ def test_other_first_names_are_not_mixed_up() -> None:
     firsts = ["Sam", "Robin", "Kim", "Alexandra", "Priya", "Max", "J\u00f6rg"]
     lasts = ["Sample", "Example", "Berg", "M\u00fcller", "Garcia", "Huber"]
     titles = ["", "Dr.", "Prof. Dr.", "Dipl.-Ing.", "Dipl.-Kfm."]
-    behind = ["", ", PhD", " MSc", ", M.S.", " Jr."]
+    behind = ["", ", PhD", " MSc", ", CFA", " Jr."]
 
     def written(first: str, last: str) -> str:
         orders = [f"{first} {last}", f"{last}, {first}", f"{last} {first}"]
