@@ -17,7 +17,7 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 dependencies = [
-  "fastapi>=0.115",
+  "fastapi>=0.168.0",
   "uvicorn>=0.30",
   "python-multipart>=0.0.18",
   "sqlalchemy>=2.0.30",
