@@ -113,6 +113,9 @@ function RuleSummary({ rule, outcomes }: { rule: CountryRule | null; outcomes: R
   );
 }
 
+const COVERS_OTHERS =
+  "An address of a person also covers others there who can be the same person, for example with another spelling.";
+
 function SuppressionList() {
   const [entries, setEntries] = useState<SuppressionEntry[]>([]);
   const [kind, setKind] = useState<"email" | "domain">("email");
@@ -131,7 +134,8 @@ function SuppressionList() {
       await api.addSuppression({ kind, value, reason: reason.trim() || null });
       setValue("");
       setReason("");
-      setMessage({ kind: "info", text: "Added. Every prospect was checked again." });
+      const added = "Added. Every prospect was checked again.";
+      setMessage({ kind: "info", text: kind === "email" ? `${added} ${COVERS_OTHERS}` : added });
       load();
     } catch (error) {
       setMessage({ kind: "error", text: (error as Error).message });
@@ -456,7 +460,7 @@ export function OutreachSettingsCard() {
           <p className="font-medium">Do-not-contact list</p>
           <p className="text-muted-foreground">
             Addresses, domains and organizations that never get a draft, whatever the rules say.
-            Add an organization from its prospect page. A domain covers its subdomains.
+            Add an organization from its prospect page. A domain covers its subdomains. {COVERS_OTHERS}
           </p>
           <SuppressionList />
         </div>

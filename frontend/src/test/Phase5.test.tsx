@@ -10,6 +10,7 @@ import {
   type Draft,
   type Eligibility,
   type OutreachRules,
+  type SuppressionEntry,
 } from "@/lib/api";
 import { AnalyticsPage } from "@/pages/Analytics";
 import { DraftPage } from "@/pages/Drafts";
@@ -265,6 +266,31 @@ describe("Outreach settings", () => {
     await user.selectOptions(screen.getByLabelText(/A person's published work address/), "consent");
     await user.click(screen.getByRole("button", { name: "Save rule" }));
     expect(save).toHaveBeenCalledWith("FR", expect.objectContaining({ named: "consent", organizational: "allowed" }));
+  });
+
+  it("says that an address on the do-not-contact list can cover others too", async () => {
+    const COVERS =
+      /An address of a person also covers others there who can be the same person, for example with another spelling\./;
+    vi.spyOn(api, "outreachRules").mockResolvedValue(rules);
+    vi.spyOn(api, "options").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "suppression").mockResolvedValue([]);
+    const add = vi.spyOn(api, "addSuppression").mockResolvedValue({} as SuppressionEntry);
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <OutreachSettingsCard />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(COVERS)).toHaveTextContent(/^Addresses, domains and organizations/);
+    await user.type(screen.getByLabelText("Email address"), "sam.sample@example.com");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(add).toHaveBeenCalledWith({ kind: "email", value: "sam.sample@example.com", reason: null });
+    expect(await screen.findByText(/^Added\./)).toHaveTextContent(COVERS);
+    // A domain is about no person.
+    await user.selectOptions(screen.getByLabelText("Type"), "domain");
+    await user.type(screen.getByLabelText("Domain"), "example.org");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(screen.getByText(/^Added\./)).not.toHaveTextContent(COVERS));
   });
 });
 
