@@ -431,16 +431,30 @@ def is_career_url(url: str) -> bool:
 # What the addresses of an overview consist of: "/careers/open-positions", "/jobs/all".
 _OVERVIEW = re.compile(
     r"careers?|jobs?|vacatures?|vacanc(?:y|ies)|recruit(?:ment|ing)|hiring|join|work|with|at|us|our|"
-    r"the|and|for|all|open|current|new|openings?|positions?|roles?|opportunit(?:y|ies)|offers?|"
+    r"the|and|for|all|open|current|new|available|openings?|positions?|roles?|opportunit(?:y|ies)|"
+    r"offers?|benefits?|culture|faq|engineering|"
     r"list|listings?|search|find|browse|overview|home|teams?|departments?|locations?|contact|"
-    r"apply|applications?|how|to|spontaneous|unsolicited|speculative|internships?|students?|"
-    r"graduates?|werken|bij|karriere|stellen?|offene|alle|aktuelle|stellenangebote?|"
+    r"apply|applications?|how|to|spontaneous|unsolicited|speculative|internships|students?|"
+    r"graduates?|werken|bij|karriere|stellen?|offene|freie|alle|aktuelle|stellenangebote?|"
+    r"stellenanzeigen|positionen|vakanzen|"
     r"stellenausschreibungen|jobangebote|jobborse|jobboerse|ubersicht|uebersicht|kontakt|bewerben|"
     r"bewerbung|initiativbewerbung|initiativ|praktikum|praktika|studierende|und|fur|fuer|"
-    r"emplois?|recrutement|carrieres?|offres?|postes?|a|d|de|des|les|nos|nous|et|pourvoir|"
+    r"emplois?|recrutement|carrieres?|offres?|postes?|ouverts?|a|d|de|des|les|nos|nous|et|pourvoir|"
     r"rejoindre|rejoignez|postuler|candidatures?|spontanees?|stages?"
 )
+# "/careers/life-at-acme": whatever follows is the name of the company.
+_WORK_THERE = re.compile(r"(?:life|working|work|arbeiten) (?:at|bei) .+")
 _ONE_JOB = {"job", "emploi", "vacature"}
+# What the first part must name to be that of one job, because "/jobs-acme" is not.
+_PROFESSION = re.compile(
+    r"\w*(?:engineers?|developers?|scientists?|designers?|managers?|architects?|analysts?|"
+    r"administrators?|consultants?|researchers?|technicians?|testers?|entwickler(?:in)?|"
+    r"ingenieur(?:in|e)?|informatiker(?:in)?|berater(?:in)?|architekt(?:in)?|leiter(?:in)?|"
+    r"administrator(?:in)?|mitarbeiter(?:in)?|techniker(?:in)?|werkstudent(?:in)?|"
+    r"developpeu(?:r|se)|concepteur|chercheu(?:r|se)|technicien(?:ne)?|analyste)"
+)
+# "/careers-for-developers" and "/karriere-als-entwickler" speak to all of them.
+_FOR_WHOM = {"for", "as", "fur", "fuer", "als", "pour"}
 _JOB_PARAMETER = re.compile(
     r"id|(?:gh_)?jid|\w*(?:job|position|posting|vacancy|stelle|offre|offer|requisition)"
     r"[_-]?(?:id|nr|no|number|key|slug)?",
@@ -462,15 +476,18 @@ def is_advert_url(url: str) -> bool:
     start = next((i for i, part in enumerate(page.segments) if CAREER_WORDS.search(part)), None)
     if start is None:
         return False
-    # "/job-backend-engineer", but not "/jobs-at-acme".
-    first = [] if _ONE_JOB.isdisjoint(names[start]) else names[start]
+    # "/job-backend-engineer" and "/jobs-backend-engineer", but not "/jobs-at-acme".
+    first = names[start]
+    is_one = not _ONE_JOB.isdisjoint(first) or (
+        _FOR_WHOM.isdisjoint(first) and any(map(_PROFESSION.fullmatch, first))
+    )
     below = [
         word
         for segment, words in zip(page.segments[start + 1 :], names[start + 1 :], strict=True)
-        if not is_language_directory(segment)
+        if not is_language_directory(segment) and not _WORK_THERE.fullmatch(" ".join(words))
         for word in words
     ]
-    return any(not _OVERVIEW.fullmatch(word) for word in (*first, *below))
+    return any(not _OVERVIEW.fullmatch(word) for word in (*(first if is_one else ()), *below))
 
 
 def is_contact_url(url: str) -> bool:
