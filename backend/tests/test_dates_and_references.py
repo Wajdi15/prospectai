@@ -86,7 +86,37 @@ def test_phone_numbers_never_stay(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "unit", ["01.10.2026 - ", "Ref. ", "Ref. 1", "No. No. ", "1-", "2026/", "Tel ", "a_1-"]
+    "text",
+    [
+        "415-555-2019", "415.555.1987", "415 555 2019", "(212) 555-2020",  # privacy-audit: allow
+        "(212)555-2020", "1-415-555-2019", "1 (415) 555-2019",  # privacy-audit: allow
+        "Mobile 212 555 1999", "Office 415/555-2019",  # privacy-audit: allow
+        "Page 3, 415-555-2019", "Jobs 2026: 415-555-2019",  # privacy-audit: allow
+        "01.10.2026, 415-555-2019",  # privacy-audit: allow
+    ],
+)  # fmt: skip
+def test_american_number_that_ends_like_a_year(text: str) -> None:
+    for whole in (text, f"Before, {text}. After", f"({text})", f"{text}\nNext line"):
+        cleaned = without_contact_details(whole)
+        assert "(number removed)" in cleaned, whole
+        assert not any(part in cleaned for part in ("555", "2019", "1987", "2020", "1999"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ref. 415-555-2019", "Job ID 415-555-2019",  # privacy-audit: allow
+        "Page 100, 2019", "3 500 2024", "WS 2024/2025 and SS 2025", "Room 12 2026",
+        "in 2019 and 2020", "Grant 234567 2019", "Rooms 215, 555 (2019)",
+        "Building 212 01.10.2026", "Grant 212, 10/2026",
+    ],
+)  # fmt: skip
+def test_year_behind_other_numbers_stays(text: str) -> None:
+    assert without_contact_details(f"Before, {text}. After") == f"Before, {text}. After"
+
+
+@pytest.mark.parametrize(
+    "unit", ["01.10.2026 - ", "Ref. ", "Ref. 1", "No. No. ", "1-", "2026/", "Tel ", "a_1-", "415-"]
 )
 def test_long_texts_stay_fast(unit: str) -> None:
     started = time.perf_counter()

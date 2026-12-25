@@ -100,8 +100,12 @@ _DATES = re.compile(
     rf"|{_SHORT_DATE.format(1)}{_BETWEEN_DATES}{_SHORT_DATE.format(2)}){_NOT_FURTHER}",
     re.IGNORECASE,
 )
-# "030 01.10.2026" and "+49 30 …": the digits before belong to it.
-_PHONE_BEFORE = re.compile(r"(?:\+ ?\(?\d|(?<![\d.,/-])\(?0\d)[\d ()./-]{0,20}[ ()./-]$")
+# "030 01.10.2026" and "+49 30 …": the digits before belong to it. So do the area code and the first
+# three digits of an American number, whose last four can look like a year.
+_PHONE_BEFORE = re.compile(
+    r"(?:\+ ?\(?\d|(?<![\d.,/-])\(?0\d)[\d ()./-]{0,20}[ ()./-]$"
+    r"|(?<!\d)(?:\([2-9]\d\d\) ?|[2-9]\d\d[ ./-]{1,2})[2-9]\d\d[ .-]$"
+)
 
 _REFERENCE_WORDS = (
     r"(?:job|stellen|projekt|project|offer|vacancy|posting|grant|call|tender|req)?[ -]?"
