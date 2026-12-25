@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from prospectai.db.base import utcnow
+from prospectai.db.base import local_day, utcnow
 from prospectai.db.enums import ChannelType, ProspectKind
 from prospectai.db.models import Contact, ContactChannel, Evidence, Organization, Prospect
 from prospectai.paths import AppPaths
@@ -787,7 +787,7 @@ def test_blocked_leader_is_not_named_to_claude(
 def waits(prospect: Prospect, days_ago: int = 0) -> str:
     day = utcnow() - timedelta(days=days_ago)
     name = f"{prospect.organization.name}, Example University"
-    return f"You wrote to {name} on {day:%Y-%m-%d}. {WAIT.format(days=90)}"
+    return f"You wrote to {name} on {local_day(day)}. {WAIT.format(days=90)}"
 
 
 @pytest.mark.parametrize("robotics_first", [True, False])

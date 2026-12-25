@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy.orm import Session
 
-from prospectai.db.base import utcnow
+from prospectai.db.base import local_day, utcnow
 from prospectai.db.enums import ChannelType, DraftStatus, ProspectKind, ResearchRunStatus
 from prospectai.db.models import (
     Contact,
@@ -416,7 +416,7 @@ def test_contact_form_only_for_direct_kinds(
 def test_waiting_period_covers_everyone(onboarded: TestClient, session: Session) -> None:
     prospect = make_startup(session)
     draft_id = send(onboarded, prospect, CTO)
-    today = f"{utcnow():%Y-%m-%d}"
+    today = local_day(utcnow())
     channels = by_value(eligibility(onboarded, prospect.id))
     reason = f"You wrote to Acme Example on {today}. {WAIT.format(days=90)}"
     for value in (CTO, JOBS, INFO, PAGE):
@@ -445,6 +445,21 @@ def test_waiting_period_covers_everyone(onboarded: TestClient, session: Session)
     assert statuses(onboarded, prospect) == open_again
 
 
+@pytest.mark.parametrize(("hours", "day"), [(2, "23"), (-5, "22"), (0, "22")])
+def test_day_of_the_last_message_is_the_users(
+    session: Session, monkeypatch: pytest.MonkeyPatch, hours: int, day: str
+) -> None:
+    """Half past ten in the evening in UTC is the next day in Berlin."""
+    prospect = make_startup(session)
+    sent = datetime(2026, 12, 22, 22, 30, tzinfo=UTC)
+    record_sent(session, prospect, days_ago=1).sent_at = sent
+    session.commit()
+    zone = timezone(timedelta(hours=hours))
+    monkeypatch.setattr(direct, "local_day", lambda value: value.astimezone(zone).date())
+    reason = direct.waiting_reason(session, prospect.organization, 90, sent + timedelta(days=3))
+    assert reason == f"You wrote to Acme Example on 2026-12-{day}. {WAIT.format(days=90)}"
+
+
 def test_waiting_period_setting(onboarded: TestClient) -> None:
     url = "/api/outreach/settings"
     assert onboarded.get("/api/outreach/rules").json()["direct_cooldown_days"] == 90
@@ -470,7 +485,7 @@ def test_message_from_another_prospect_counts(
     )
     sent = record_sent(session, other, days_ago=5)
     channels = eligibility(onboarded, prospect.id)["channels"]
-    reason = f"You wrote to Acme Example on {sent.sent_at:%Y-%m-%d}. {WAIT.format(days=90)}"
+    reason = f"You wrote to Acme Example on {local_day(sent.sent_at)}. {WAIT.format(days=90)}"
     assert [channel["reasons"] for channel in channels] == [[reason]] * 4
 
 

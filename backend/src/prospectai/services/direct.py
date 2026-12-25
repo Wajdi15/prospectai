@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from prospectai.db.base import local_day
 from prospectai.db.enums import (
     DIRECT_KINDS,
     ApplicationPolicy,
@@ -486,7 +487,7 @@ def waiting_reason(
 
 def _waiting_text(organization: Organization, last: datetime, days: int) -> str:
     return (
-        f"You wrote to {organization_label(organization)} on {last:%Y-%m-%d}. "
+        f"You wrote to {organization_label(organization)} on {local_day(last)}. "
         f"New direct messages wait {days} days (Settings → Outreach)."
     )
 
