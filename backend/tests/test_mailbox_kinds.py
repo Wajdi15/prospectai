@@ -147,11 +147,11 @@ def test_reason_of_a_refused_item_says_what_was_left_out(
 
 
 def test_unknown_address_among_those_of_a_group(onboarded: TestClient, session: Session) -> None:
-    item = other_professor(channels=[email(KIM, ROBOTICS), email("math@uni.example.edu", ROBOTICS)])
+    item = other_professor(channels=[email(KIM, ROBOTICS), email("math@uni.example.org", ROBOTICS)])
     (report,) = import_professors(onboarded, item)
     assert (report["outcome"], report["warnings"]) == ("imported", [])
     found = eligibility(onboarded, report["prospect_id"])
-    assert values(found) == [ROBIN, "math@uni.example.edu", KIM]
+    assert values(found) == [ROBIN, "math@uni.example.org", KIM]
     prospect = newest(session, "professor")
     assert first_line(email_file(onboarded, prospect, KIM)) == "Hello,"
 
