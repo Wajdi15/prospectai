@@ -22,9 +22,9 @@ prospect is checked on its own:
    facts ProspectAI cannot check all mean "unknown": no draft.
 
 The channels of startups, professors and clients come in the order in which to write to them
-(services/contact_order.py). The first one that can be used is suggested. For startups and
-professors an address that looks like a person's, but was stored without one, comes last: it is
-never suggested, and a message there greets nobody, because it can reach anybody.
+(services/contact_order.py). The first one that can be used is suggested. An address of theirs
+that looks like a person's, but was stored without one, comes last: it is never suggested, and a
+message there greets nobody, because it can reach anybody.
 
 "Eligible" means only that these checks passed. It is not legal advice.
 """
@@ -61,13 +61,13 @@ from prospectai.db.models import (
 from prospectai.services import direct
 from prospectai.services.contact_order import (
     EMAIL_TYPES,
+    ORDERED_KINDS,
     OTHER,
-    is_office_address,
     person_to_greet,
     rank_label,
 )
 from prospectai.services.contact_store import users_by_channel
-from prospectai.services.identity import can_be_address_of, is_private_address
+from prospectai.services.identity import Mailbox, can_be_address_of, mailbox_of
 from prospectai.services.listed_people import ListedHere, ListedPeople
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
@@ -196,25 +196,22 @@ class EligibilityChecker:
     ) -> frozenset[int]:
         """Ids of the channels that look like the address of a person who is not known.
 
-        The website scan stores such addresses, and Claude may have given one as an office. Only
-        startups and professors are written to without an advertised job, so for a job, client or
-        research prospect such an address stays what it was.
+        The website scan stores such addresses, and Claude may have given one as an office. The
+        channels of a job or research prospect have no order, so there it stays what it was.
         """
         organization = prospect.organization
-        if prospect.kind not in DIRECT_KINDS or organization is None:
+        if prospect.kind not in ORDERED_KINDS or organization is None:
             return frozenset()
-        return frozenset(
-            channel.id
-            for channel, contact in channels
-            if contact is None
-            and channel.contact_id is None
-            and channel.channel_type in EMAIL_TYPES
-            and not is_office_address(channel.value)
-            and (
-                channel.channel_type in direct.OWNER_UNKNOWN
-                or is_private_address(channel.value, self._names_at(organization))
-            )
-        )
+        found = set()
+        for channel, contact in channels:
+            is_owned = contact is not None or channel.contact_id is not None
+            if is_owned or channel.channel_type not in EMAIL_TYPES:
+                continue
+            kind = mailbox_of(channel.value, self._names_at(organization))
+            is_unclear = kind == Mailbox.UNCLEAR and channel.channel_type in direct.OWNER_UNKNOWN
+            if is_unclear or kind in (Mailbox.KNOWN_PERSON, Mailbox.PERSON):
+                found.add(channel.id)
+        return frozenset(found)
 
     def _names_at(self, organization: Organization) -> list[str]:
         """Of everybody at a company, or at a university and in its groups."""

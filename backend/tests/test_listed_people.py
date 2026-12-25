@@ -311,7 +311,7 @@ def test_task_for_claude_does_not_name_them(
 
 @pytest.mark.parametrize("type_", [PERSONAL, SHARED])
 @pytest.mark.parametrize(
-    "address", ["sam.sample", "sam", "ssample2", "sample", "kim.other", "robin.sample"]
+    "address", ["sam.sample", "sam", "ssample2", "sample", "sam.s", "robin.sample"]
 )
 def test_address_of_a_person_among_those_of_the_startup(
     onboarded: TestClient, session: Session, address: str, type_: str
@@ -326,7 +326,7 @@ def test_address_of_a_person_among_those_of_the_startup(
     assert set(values(eligibility(onboarded, prospect.id))) == {o["value"] for o in offices}
     # Without another way to write there is nothing to store.
     (report,) = import_startups(onboarded, {**item, "channels": item["channels"][:1]})
-    assert (report["outcome"], report["reason"]) == ("rejected", NO_WAY)
+    assert (report["outcome"], report["reason"]) == ("rejected", f"{NO_WAY} {NOT_AN_OFFICE}")
 
 
 def test_address_of_a_stored_person_among_those_of_the_startup(
@@ -342,7 +342,7 @@ def test_address_of_a_stored_person_among_those_of_the_startup(
     # A refused item changes nothing, not even the name of the country.
     item = {**item, "channels": item["channels"][:1]}
     (report,) = import_startups(onboarded, item)
-    assert (report["outcome"], report["reason"]) == ("rejected", NO_WAY)
+    assert (report["outcome"], report["reason"]) == ("rejected", f"{NO_WAY} {NOT_AN_OFFICE}")
 
 
 @pytest.mark.parametrize("type_", [PERSONAL, SHARED])
@@ -443,18 +443,16 @@ def test_website_scan_finds_the_address_of_a_listed_person(
     assert email_file(onboarded, prospect, SAM_ACME) is None
 
 
-@pytest.mark.parametrize("kind", ["client", "job", "research"])
+@pytest.mark.parametrize("kind", ["job", "research"])
 def test_address_without_an_owner_changes_nothing_for_the_others(
     onboarded: TestClient, session: Session, kind: str
 ) -> None:
     """Only the list matters there. Older prospects look the same."""
-    allow_client_work(onboarded)
     import_one(onboarded, kind, company_item(kind, cto("Sam Sample")))
     prospect = newest(session, kind)
     add_channel(session, prospect.organization, ChannelType(SHARED), SAM_ACME)
     found = by_value(eligibility(onboarded, prospect.id))
-    label = "General address" if kind == "client" else "Other"
-    assert (found[SAM_ACME]["rank_label"], found[SAM_ACME]["status"]) == (label, "eligible")
+    assert (found[SAM_ACME]["rank_label"], found[SAM_ACME]["status"]) == ("Other", "eligible")
 
 
 @pytest.mark.parametrize("kind", [*COMPANY_KINDS, "research"])

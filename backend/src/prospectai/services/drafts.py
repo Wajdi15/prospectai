@@ -202,7 +202,9 @@ def greeting(target: DraftTarget) -> str:
     organization = target.prospect.organization
     if target.prospect.kind == ProspectKind.JOB:
         return "Dear Hiring Manager,"
-    return f"Dear {organization.name} team," if organization else "Hello,"
+    # An address of an unknown person is not that of the team either.
+    has_team = organization is not None and not target.channel.is_anybodys
+    return f"Dear {organization.name} team," if has_team else "Hello,"
 
 
 def template_text(target: DraftTarget) -> tuple[str, str]:

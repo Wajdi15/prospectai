@@ -33,9 +33,10 @@ from prospectai.schemas.research import (
 )
 from prospectai.services.contact_order import leads_group
 from prospectai.services.identity import (
+    Mailbox,
     Names,
     compare_names,
-    is_private_address,
+    mailbox_of,
     words_beyond_name,
 )
 from prospectai.services.normalize import (
@@ -235,11 +236,12 @@ def allowed_item(item: ResultItem) -> tuple[ResultItem, list[str]]:
 def without_private_addresses(
     item: ResultItem, names: Iterable[str]
 ) -> tuple[ResultItem, list[str]]:
-    """The item without addresses of people among those of the organization, and a warning for each.
+    """The item without addresses of known people among those of the organization, and a warning
+    for each.
 
-    Claude may put the address of a person there, whose it does not know, and call it that of an
-    office. It would greet the CTO or the professor and reach somebody else. One that a contact
-    has too is given twice.
+    Claude may call the address of a person that of an office. A message there would greet the CTO
+    or the professor and reach somebody else. One that a contact has too is given twice. An
+    address that only looks like a person's is kept: services/eligibility.py offers it last.
     """
     names = list(names)
     known = {normalize_email(c.value) for person in item.contacts for c in person.channels}
@@ -248,15 +250,17 @@ def without_private_addresses(
         for channel in item.channels
         if channel.type not in EMAIL_CHANNEL_TYPES
         or normalize_email(channel.value) in known
-        or not is_private_address(channel.value, names)
+        or mailbox_of(channel.value, names) != Mailbox.KNOWN_PERSON
     ]
     warnings = [NOT_AN_OFFICE] * (len(item.channels) - len(offices))
     return item.model_copy(update={"channels": offices}), warnings
 
 
-def can_be_reached(item: ResultItem) -> bool:
+def refuse_without_a_way_to_write(item: ResultItem, left_out: Iterable[str]) -> None:
+    """`left_out` are the warnings about addresses. The reason repeats why nothing is left."""
     channels = [*item.channels, *(c for person in item.contacts for c in person.channels)]
-    return any(channel.type in WAYS_TO_WRITE for channel in channels)
+    if not any(channel.type in WAYS_TO_WRITE for channel in channels):
+        raise DirectItemError(" ".join([NO_WAY_TO_WRITE, *dict.fromkeys(left_out)]))
 
 
 def is_newer(signal: DirectSignal, stored: DirectSignal | None) -> bool:
@@ -403,8 +407,7 @@ def check_startup(item: ResultItem, *, today: date) -> CheckedItem:
     allowed, warnings = allowed_item(item)
     # Compared with people who are left out, too: their addresses are not those of an office.
     allowed, private = without_private_addresses(allowed, [p.full_name for p in item.contacts])
-    if not can_be_reached(allowed):
-        raise DirectItemError(NO_WAY_TO_WRITE)
+    refuse_without_a_way_to_write(allowed, private)
     published = item.signal.date if item.signal else None
     # `item.url` is not used: it may be a news page that reports on several startups.
     stored = {
@@ -485,8 +488,7 @@ def check_professor(item: ResultItem, *, today: date) -> CheckedItem:
     allowed, warnings = allowed_item(item)
     professor_of(allowed)  # refuses an item that does not say who it is about
     allowed, private = without_private_addresses(allowed, [p.full_name for p in item.contacts])
-    if not can_be_reached(allowed):
-        raise DirectItemError(NO_WAY_TO_WRITE)
+    refuse_without_a_way_to_write(allowed, private)
     group = _named_group(allowed)
     return CheckedItem(allowed.model_copy(update={"group": group}), signal, [*warnings, *private])
 

@@ -90,16 +90,15 @@ from prospectai.services.contact_store import (
 from prospectai.services.direct import main_contact
 from prospectai.services.direct_import import (
     DIRECT_CHECKS,
-    NO_WAY_TO_WRITE,
     OTHER_OWNER,
     PAGE_CHANNELS,
     RESTRICTIONS,
     CheckedItem,
     DirectItemError,
-    can_be_reached,
     is_same_organization,
     page_key,
     professor_of,
+    refuse_without_a_way_to_write,
     replaces_stored,
     without_private_addresses,
 )
@@ -716,8 +715,7 @@ class ResearchImporter:
             .where(sa.or_(Organization.id == id_, Organization.parent_id == id_))
         )
         item, warnings = without_private_addresses(item, names)
-        if not can_be_reached(item):
-            raise DirectItemError(NO_WAY_TO_WRITE)
+        refuse_without_a_way_to_write(item, warnings)
         return item, warnings
 
     def _clues(

@@ -39,7 +39,13 @@ from sqlalchemy.orm import Session
 from prospectai.db.enums import ChannelType, SourceType
 from prospectai.db.models import Contact, ContactChannel, Evidence, Organization, ResearchRun
 from prospectai.services.contact_order import EMAIL_TYPES, is_office_address, leads_group
-from prospectai.services.identity import Clues, Identity, identify, is_private_address
+from prospectai.services.identity import (
+    Clues,
+    Identity,
+    can_be_address_of,
+    identify,
+    is_private_address,
+)
 from prospectai.services.normalize import (
     normalize_email,
     normalize_name,
@@ -205,8 +211,11 @@ def _is_read_by_an_office(channel: ContactChannel, users: Iterable[Contact]) -> 
     if any(leads_group(person.role_title) for person in people.values()):
         return False
     names = [person.full_name for person in people.values()]
-    is_email = channel.channel_type in EMAIL_TYPES
-    return not (names and is_email and is_private_address(channel.value, names))
+    if not names or channel.channel_type not in EMAIL_TYPES:
+        return True
+    # "sam@" with Samuel next to it is his: here somebody has said who reads it.
+    is_theirs = any(can_be_address_of(channel.value, name) for name in names)
+    return not is_theirs and not is_private_address(channel.value, names)
 
 
 def is_shared_office(channel: ContactChannel, users: Iterable[Contact]) -> bool:

@@ -57,7 +57,7 @@ from prospectai.services.contact_store import (
 )
 from prospectai.services.direct_import import is_own_site
 from prospectai.services.html_extract import is_advert_url
-from prospectai.services.identity import Names, compare_names
+from prospectai.services.identity import Mailbox, Names, compare_names, mailbox_of
 from prospectai.services.normalize import domain_of
 from prospectai.services.page_address import page_address
 from prospectai.services.sources.websites import is_denied_host, same_site
@@ -132,8 +132,11 @@ def _place_of(channel: ContactChannel) -> Organization | None:
 
 def rank_of(kind: ProspectKind, channel: ContactChannel, contact: Contact | None) -> int:
     # An address without a known owner may be anybody's, so it must not pass for the general
-    # address. The website scan also stores hiring@ and similar as personal: those are not.
-    anybodys = channel.channel_type in OWNER_UNKNOWN and not is_application_address(channel.value)
+    # address. The website scan also stores hiring@ and machine.learning@ as personal: those are
+    # not.
+    anybodys = channel.channel_type in OWNER_UNKNOWN and not (
+        is_application_address(channel.value) or mailbox_of(channel.value, ()) == Mailbox.OFFICE
+    )
     place = None
     if kind == ProspectKind.PROFESSOR:
         place = _place_of(channel)

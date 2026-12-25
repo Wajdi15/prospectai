@@ -1205,15 +1205,28 @@ def test_own_restriction_can_be_lifted(onboarded: TestClient, session: Session) 
 # --- addresses of the item ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("address", [SAM, f"rsample@{HOST}", KIM, f"k.example@{HOST}"])
+@pytest.mark.parametrize("address", [f"rsample@{HOST}", f"robin@{HOST}", KIM, f"k.example@{HOST}"])
 def test_address_of_a_person_is_no_office(
     onboarded: TestClient, session: Session, address: str
 ) -> None:
-    item = other_professor(channels=[own(address, ROBOTICS), email(OFFICE, ROBOTICS)])
+    people = [robin(own(ROBIN, ROBIN_PROFILE)), kim(source_url=ROBOTICS)]
+    channels = [own(address, ROBOTICS), email(OFFICE, ROBOTICS)]
+    item = other_professor(contacts=people, channels=channels)
     (report,) = import_professors(onboarded, item)
     assert report["warnings"] == [NOT_AN_OFFICE]
     assert values(eligibility(onboarded, report["prospect_id"])) == [ROBIN, OFFICE]
     assert rows(session, ContactChannel, ContactChannel.value == address) == []
+
+
+def test_address_of_somebody_who_is_not_known_is_the_last_choice(
+    onboarded: TestClient, session: Session
+) -> None:
+    item = other_professor(channels=[own(KIM, ROBOTICS), email(OFFICE, ROBOTICS)])
+    (report,) = import_professors(onboarded, item)
+    assert report["warnings"] == []
+    found = eligibility(onboarded, report["prospect_id"])
+    assert values(found) == [ROBIN, OFFICE, KIM]
+    assert found["channels"][-1]["rank_label"] == "Other"
 
 
 def test_address_of_somebody_stored_at_the_university(
@@ -1233,7 +1246,7 @@ def test_address_of_somebody_stored_at_the_university(
         group={"name": "Vision Group", "url": vision},
     )  # fmt: skip
     (report,) = import_professors(onboarded, alone)
-    assert (report["outcome"], report["reason"]) == ("rejected", NO_WAY)
+    assert (report["outcome"], report["reason"]) == ("rejected", f"{NO_WAY} {NOT_AN_OFFICE}")
     assert state(session) == before
 
 

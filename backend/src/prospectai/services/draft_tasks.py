@@ -262,7 +262,7 @@ def _recipient(
         else "application_page"
         if channel.form == "application_page"
         else "person_address"
-        if channel.named
+        if channel.named or channel.is_anybodys
         else "organization_address",
         name=name,
         role=texts.stored(person.role_title) if person else None,

@@ -1103,7 +1103,9 @@ def mailbox_of(value: str, names: Iterable[str]) -> Mailbox:
     broader question, `can_be_address_of`.
     """
     readings = [words for words in _words_before_at(value) if words]
-    is_only_office = is_office_address(value) and len(readings[0]) == 1 if readings else True
+    if not readings:
+        return Mailbox.UNCLEAR
+    is_only_office = is_office_address(value) and len(readings[0]) == 1
     if not is_only_office and any(
         _is_written_for(words, owner)
         for name in names

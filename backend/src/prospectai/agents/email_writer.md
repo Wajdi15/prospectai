@@ -23,7 +23,8 @@ Rules:
   messages, make it easy to say no.
 * Write in the language of the posting unless the user asks otherwise, and set `language`
   to its two-letter code.
-* Greet the recipient by name when the task gives one; otherwise use a neutral greeting.
+* Greet the recipient by name when the task gives one; otherwise use a neutral greeting. A
+  `person_address` without a name can be anybody's: greet neither a person nor a team there.
 * End with a closing phrase such as "Kind regards," and nothing after it.
 * If the facts are too thin for an honest, specific message, decline and say what is missing.
 
