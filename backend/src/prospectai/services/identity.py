@@ -461,15 +461,42 @@ _SAYS_NOTHING = (
         "chro", "svp", "evp", "vp", "avp",
     }
 )  # fmt: skip
+# In English, French, German, Spanish, Italian, Portuguese and Dutch. A short one with a full stop
+# needs no list (`_is_a_salutation`).
+_SALUTATIONS = frozenset(
+    {
+        "mister", "messrs", "mmes", "mlles", "messieurs", "mesdames", "mesdemoiselles", "hr", "hrn",
+        "herrn", "herren", "frl", "fraulein", "fraeulein", "fam", "familie", "sra", "srta", "sres",
+        "sras", "srs", "dna", "dra", "senores", "senoras", "sig", "sigra", "sigg", "signore",
+        "signori", "signorina", "ssa", "senhor", "senhora", "senhores", "dhr", "mw", "mevr", "mej",
+        "heren", "meneer", "mijnheer", "mejuffrouw",
+    }
+)  # fmt: skip
+# These can be a first name or initials as well, so they say nothing only when nothing else is
+# there: "M. Dupont" can be Paul Dupont, and "M. Robin Dupont" is not.
+_SALUTATIONS_OR_NAMES = frozenset(
+    {"m", "d", "mm", "me", "pr", "fr", "sr", "don", "dona", "dom", "heer", "lord", "lady", "dame"}
+)
+# "Hr.", "Exma.", "Sig.ra" and "Sr.a", in any language. Of the single letters only "M." and "D.",
+# which are "Monsieur" and "Don": every other one is an initial.
+_SHORT_WITH_DOT = re.compile(
+    r"[^\W\d_]{2,5}\.(?:[^\W\d_]{2,4}|[ao\u00aa\u00ba])?\.?"
+    r"|[md](?:\.(?:[^\W\d_]{2,4}|[\u00aa\u00ba])?\.?|[\u00aa\u00ba])?",
+    re.IGNORECASE,
+)
 # And these are nobody's first name. "Miss Sam Sample" and "Miss Robin Sample" share only a title.
 _NEVER_A_FIRST_NAME = (
-    TITLES - {"mag", "ing", "ir", "ms", "drs", "doz", "mcf", "docent", "emeritus", "emerita"}
-) | {
-    "miss", "missus", "madam", "madame", "monsieur", "mlle", "mademoiselle", "messrs", "senor",
-    "senora", "senorita", "signor", "signora", "mevrouw", "kfm", "kffr", "kaufmann", "dottssa",
-    "dottoressa", "founder", "cofounder", "gruender", "grunder", "gruenderin", "grunderin",
-}  # fmt: skip
+    (TITLES - {"mag", "ing", "ir", "ms", "drs", "doz", "mcf", "docent", "emeritus", "emerita"})
+    | _SALUTATIONS
+    | {
+        "miss", "missus", "madam", "madame", "monsieur", "mlle", "mademoiselle", "senor",
+        "senora", "senorita", "signor", "signora", "mevrouw", "kfm", "kffr", "kaufmann", "dottssa",
+        "dottoressa", "founder", "cofounder", "gruender", "grunder", "gruenderin", "grunderin",
+    }
+)  # fmt: skip
 _ALSO_LAST_NAMES = frozenset({"herr", "kaufmann", "gruender", "grunder", "doctor", "sir"})
+# "Hr.M\u00fcller", but not "Sig.ra"
+_WITHOUT_A_SPACE = re.compile(r"([^\W\d_]+)\.(?!(?:ra|na|ri|rina)\b)(?=[^\W\d_]{2})", re.IGNORECASE)
 _NAMES_BEFORE_A_TITLE = frozenset({"jun", "hon"})  # "Jun Prof. Sample" can be careless or a name
 _ENDS_A_PART = re.compile(
     r"[,;|/\u2022\u00b7&+()\[\]{}\"\u201c\u201d\u201e\u00ab\u00bb]|\s[-\u2013\u2014]+\s"
@@ -498,6 +525,14 @@ class _Listed:
     token: int  # "Hans-Peter" is one token with two words
     says: _Says
     can_be_last: bool = False
+    salutes: bool = False  # "M.", "Hr." or "Don", which can also be a first name
+
+
+def _is_a_salutation(token: str) -> bool:
+    words = _plain_words(token)
+    if (_SALUTATIONS | _SALUTATIONS_OR_NAMES).issuperset(words):
+        return True
+    return _SHORT_WITH_DOT.fullmatch(unicodedata.normalize("NFC", token)) is not None
 
 
 def _is_initial(word: str) -> bool:
@@ -618,6 +653,11 @@ def _particles_of(tokens: Sequence[str], last: Iterable[int]) -> set[int]:
     return found
 
 
+def _with_a_space(found: re.Match[str]) -> str:
+    is_title = not (TITLES | _NEVER_A_FIRST_NAME).isdisjoint(_plain_words(found[1]))
+    return f"{found[0]} " if is_title else found[0]
+
+
 def _read(name: str, *, with_lists: bool) -> tuple[_Listed, ...]:
     text = "".join(char for char in name if unicodedata.category(char) != "Cf")
     text = _APOSTROPHES.sub("", " ".join(text.split()))
@@ -625,6 +665,7 @@ def _read(name: str, *, with_lists: bool) -> tuple[_Listed, ...]:
     text = text if is_mixed else text.title()
     for pattern, replacement in _PHRASES:
         text = pattern.sub(replacement, text)
+    text = _WITHOUT_A_SPACE.sub(_with_a_space, text)
     parts = [part.split() for part in _ENDS_A_PART.split(text)]
     parts = [part for part in ([t for t in part if _PIECES.search(t)] for part in parts) if part]
     titles = [
@@ -652,13 +693,20 @@ def _read(name: str, *, with_lists: bool) -> tuple[_Listed, ...]:
     words: list[_Listed] = []
     number = 0
     for index, tokens in enumerate(parts):
+        has_name = False
         for place, token in enumerate(tokens):
             number += 1
+            is_title = place in titles[index]
+            salutes = _is_a_salutation(token)
+            salutes = salutes and not (is_title and _SALUTATIONS.isdisjoint(_plain_words(token)))
+            if has_name and place == len(tokens) - 1:
+                salutes = False  # "Paul M." has a short last name
+            has_name = has_name or not (is_title or salutes)
             is_here = index == first
             can_be_last = (is_here and place in last) or (index, place) in before
             is_behind = len(names[first]) > 1 and (not is_here or place == len(tokens) - 1)
             says = _Says.A_NAME
-            if place in titles[index]:
+            if is_title:
                 says = titles[index][place]
             elif is_here and place in particles:
                 says = _Says.NOTHING
@@ -673,7 +721,8 @@ def _read(name: str, *, with_lists: bool) -> tuple[_Listed, ...]:
             elif is_mixed and not (is_here and place == main) and _looks_like_a_remark(token):
                 says = _Says.PERHAPS
             words.extend(
-                _Listed(_for_the_list(word), number, says, can_be_last) for word in _words_of(token)
+                _Listed(_for_the_list(word), number, says, can_be_last, salutes)
+                for word in _words_of(token)
             )
     return tuple(words)
 
@@ -703,6 +752,10 @@ def _without(name: Sequence[_Listed], places: range) -> list[_Listed]:
     return [w for w in name if w.says != _Says.NOTHING and w.token not in tokens]
 
 
+def _has_a_first_name(words: Iterable[_Listed]) -> bool:
+    return any(word.says == _Says.A_NAME and not word.salutes for word in words)
+
+
 def _have_a_common_first_name(one: Sequence[_Listed], two: Sequence[_Listed]) -> bool:
     """Whether any word of one fits any word of the other. Without a word nothing speaks for two."""
 
@@ -711,7 +764,7 @@ def _have_a_common_first_name(one: Sequence[_Listed], two: Sequence[_Listed]) ->
         pairs = [(_joined(pair), min(word.says for word in pair)) for pair in pairwise(words)]
         return [*((word.word, word.says) for word in words), *pairs]
 
-    if any(all(word.says != _Says.A_NAME for word in words) for words in (one, two)):
+    if not (_has_a_first_name(one) and _has_a_first_name(two)):
         return True
     return any(
         _Says.A_NAME in (says, other_says) and (word.fits(other) or _is_short_form(word, other))
@@ -746,6 +799,7 @@ def can_be_listed_as(listed: str, name: str) -> bool:
     They share a word that is the last name of at least one of them, and of the other words any
     one fits any other: it is equal, an initial, or the beginning with at least three letters. So
     a title or a function that nobody knows never hides somebody whose first name is there too.
+    With only a salutation in front of the last name, as in "M. Dupont", nothing tells two apart.
     Relatives and namesakes can count as listed, which is better than a message to somebody who
     does not want one.
     """
@@ -753,6 +807,22 @@ def can_be_listed_as(listed: str, name: str) -> bool:
         _shares_last_name(one, two) or _shares_last_name(two, one)
         for one in _readings(listed)
         for two in _readings(name)
+    )
+
+
+def has_only_a_salutation(name: str) -> bool:
+    """ "M. Dupont" and "Herrn M\u00fcller". "Dear M. Dupont," reads as if M. were a first name.
+
+    Not "Dr. Sample", which a greeting can have, and not "Don Sample" or "Chr. Sample": those can
+    be first names.
+    """
+    words = next(iter(_readings(name)), ())
+    others = [word for word in words if word.salutes or not word.can_be_last]
+    if not others or not others[0].salutes:
+        return False
+    return all(
+        word.says != _Says.A_NAME or (word.salutes and max(map(len, word.word.spelled)) <= 2)
+        for word in others
     )
 
 
@@ -958,7 +1028,10 @@ class Mailbox(StrEnum):
 
 # "drsample@" is that of Dr. Sample. The rest must be a name, so "drost@" stays what it is.
 _JOINED_TITLES = ("prof", "dr", "mrs", "mr", "ms", "herr", "frau")
-_TITLES_IN_AN_ADDRESS = _NEVER_A_FIRST_NAME | {"ms", "mx", "mag", "ing", "phd", "msc", "univ"}
+# "hr@" is that of human resources.
+_TITLES_IN_AN_ADDRESS = (_NEVER_A_FIRST_NAME - {"hr"}) | {
+    "ms", "mx", "mag", "ing", "phd", "msc", "univ",
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -1002,6 +1075,8 @@ def _owners(name: str) -> tuple[_Owner, ...]:
             given = tuple(_with_umlauts(other.word) for other in rest)
             certain = tuple(_with_umlauts(o.word) for o in rest if o.says == _Says.A_NAME)
             found[_Owner(frozenset(forms), given, certain)] = None
+            if not _has_a_first_name(rest):
+                found[_Owner(frozenset(forms), (), ())] = None  # "paul.dupont@" of "M. Dupont"
     return tuple(found)
 
 

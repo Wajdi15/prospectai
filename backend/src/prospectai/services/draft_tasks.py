@@ -250,10 +250,10 @@ def _recipient(
     channel = found.channel
     # A shared address, page or form of a startup or group greets the best person known.
     person = channel.contact if language is None else channel.greets
-    name = texts.stored(person.full_name) if person else None
+    name = texts.stored(channel.greeted_name) if person else None
     greeting = None
     if language is not None:
-        if not _is_whole(name):
+        if name and not _is_whole(name):
             # Stored twice, and only one of the two is on the do-not-contact list.
             person = name = None
         organization = found.prospect.organization

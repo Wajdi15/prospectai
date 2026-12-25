@@ -41,7 +41,6 @@ from prospectai.db.enums import (
 )
 from prospectai.db.models import (
     Activity,
-    Contact,
     ContactChannel,
     Draft,
     Evidence,
@@ -215,9 +214,8 @@ def evidence_ids(session: Session, target: DraftTarget) -> list[int]:
 def greeting(target: DraftTarget) -> str:
     if target.prospect.kind in DIRECT_KINDS:
         return direct_greeting(target)
-    contact: Contact | None = target.channel.contact
-    if contact is not None:
-        return f"Dear {contact.full_name},"
+    if target.channel.contact is not None and target.channel.greeted_name:
+        return f"Dear {target.channel.greeted_name},"
     organization = target.prospect.organization
     if target.prospect.kind == ProspectKind.JOB:
         return "Dear Hiring Manager,"

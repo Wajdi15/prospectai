@@ -67,7 +67,12 @@ from prospectai.services.contact_order import (
     rank_label,
 )
 from prospectai.services.contact_store import users_by_channel
-from prospectai.services.identity import Mailbox, can_be_address_of, mailbox_of
+from prospectai.services.identity import (
+    Mailbox,
+    can_be_address_of,
+    has_only_a_salutation,
+    mailbox_of,
+)
 from prospectai.services.listed_people import ListedHere, ListedPeople
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
@@ -122,6 +127,12 @@ class ChannelEligibility:
         if _SEVERITY[status] > _SEVERITY[self.status]:
             self.status = status
         self.reasons.append(reason)
+
+    @property
+    def greeted_name(self) -> str | None:
+        """Not that of "M. Dupont", which would read as if M. were a first name."""
+        name = self.greets.full_name if self.greets else None
+        return None if name is None or has_only_a_salutation(name) else name
 
     @property
     def named(self) -> bool:

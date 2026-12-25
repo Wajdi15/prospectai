@@ -250,6 +250,7 @@ FIRST = [
 LAST = [
     "Sample", "Example", "Berg", "M\u00fcller", "Bauer", "Garcia Lopez", "van der Berg", "O'Brien",
     "Example-Berg", "Li", "Zhang", "de Luca", "Schr\u00f6der", "Ma", "Do", "Senior", "Stra\u00df",
+    "Don", "Heer",
 ]  # fmt: skip
 MIDDLE = ["", "A.", "Benjamin", "J\u00fcrgen", "Lee"]
 # No table knows these.
@@ -261,6 +262,143 @@ BEHIND = [
     "", ", QRS", " QRS", ", Qrs of Example", " (Qrs)", " | Qrs", " - Qrs", ", PhD", " PhD", " Jr.",
     ", M.Q.", " M.Q.", " i.Q.", " [Qrs, Example]",
 ]  # fmt: skip
+
+
+# --- only a salutation -----------------------------------------------------------------------
+
+# In front of a last name in English, French, German, Spanish, Italian, Portuguese and Dutch.
+SALUTATIONS = {
+    "en": "Mr Mr. Mrs Mrs. Ms Ms. Mx. Miss Mister Messrs. Madam Sir Lord Lady Rev. Fr. Hon. Capt.",
+    "fr": "M. M MM. MM Mme Mme. Mmes Mlle Mlle. M.me M.lle Mlles Monsieur Messieurs Madame "
+    "Mesdames Mademoiselle Me Me. Pr. Pr Dr. Mtre. Ma\u00eetre",
+    "de": "Herr Herrn Hr. Hr Hrn. Hrn Herren Frau Fr. Fr Frl. Fr\u00e4ulein Fam. Familie Prof. "
+    "Dipl.-Ing.",
+    "es": "Sr. Sr Sra. Sra Srta. Srta Sres. Sras. Se\u00f1or Se\u00f1ora Se\u00f1orita "
+    "Se\u00f1ores Don Do\u00f1a D. D\u00f1a. D.\u00aa D\u00aa Sr.\u00aa Sr.a Lic. Ing. Arq. Abg. "
+    "Dra. Dra",
+    "it": "Sig. Sig.ra Sig.na Sig.rina Sigg. Signor Signore Signora Signorina Signori Dott. "
+    "Dott.ssa Prof.ssa Avv. Arch. Geom. Rag. Egr. Gent.mo",
+    "pt": "Sr. Sra. Srs. Senhor Senhora Dom Dona D. Exmo. Exma. Ilmo. Eng. Eng.\u00aa Profa. Dra.",
+    "nl": "Dhr. Dhr Mw. Mw Mevr. Mevr Mevrouw Meneer Mijnheer Heer Mej. Drs. Ir. Ds. Jhr.",
+}
+ALONE = sorted({word for words in SALUTATIONS.values() for word in words.split()})
+
+
+@pytest.mark.parametrize("salutation", ALONE)
+def test_salutation_with_the_last_name_alone(salutation: str) -> None:
+    """ "M. Dupont" says nothing about who of the Duponts it is."""
+    for first, last in (("Paul", "Sample"), ("Claire", "Dupont"), ("Anna", "M\u00fcller")):
+        ways = [
+            f"{salutation} {last}", f"{salutation} {last.upper()}", f"{salutation} {last}".upper(),
+            f"{last}, {salutation}", f"{salutation} Dr. {last}", f"{salutation} {last}, PhD",
+            f"{salutation} {first} {last}", f"{salutation} {first[0]}. {last}",
+            *([f"{salutation}{last}"] if salutation.endswith(".") else ()),
+        ]  # fmt: skip
+        for listed in (f"{first} {last}", f"{last}, {first}", f"Dr. {first} {last}"):
+            wrong = [
+                way
+                for way in ways
+                if not (can_be_listed_as(listed, way) and can_be_listed_as(way, listed))
+            ]
+            assert wrong == [], listed
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        # Names that begin like a salutation, and a salutation with another first name.
+        "Franz", "Fritz", "Hrvoje", "Donald", "Mia", "Mira", "Fr. Anna", "Fr. Dr. Anna",
+        "Hr. Robin", "Herrn Robin", "Mw. Anna", "Sra. Anna", "Don Robin", "M. Robin",
+        "Sr. D. Robin", "M. S.",
+        # Every other single letter is an initial.
+        "S.", "H.", "F.", "R", "S.B.", "D.A.", "H.-J.", "Dr. S.",
+    ],
+)  # fmt: skip
+def test_a_salutation_hides_no_other_first_name(given: str) -> None:
+    for name in (f"{given} M\u00fcller", f"M\u00fcller, {given}"):
+        for paul in ("Paul", "Dr. Paul", "Hr. Paul"):
+            listed = f"{paul} M\u00fcller"
+            assert not can_be_listed_as(listed, name)
+            assert not can_be_listed_as(name, listed)
+
+
+@pytest.mark.parametrize("name", ["Paul M.", "Paul Xy.", "Paul Don"])
+def test_a_short_last_name_is_no_salutation(name: str) -> None:
+    assert not can_be_listed_as("Paul Berg", name)
+    assert not can_be_listed_as(name, "Paul Berg")
+
+
+def test_a_last_name_like_a_salutation_is_one() -> None:
+    assert can_be_listed_as("Kim Don", "K. Don")
+    assert can_be_listed_as("Jan Heer", "J. Heer")
+    assert not can_be_listed_as("Jan Heer", "Jan Berg")
+
+
+def _abbreviation(chance: random.Random) -> str:
+    """A short word with a full stop that nobody knows: "Xqz.", "Xq.ra" or "Xqz. Bw."."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+
+    def word(shortest: int, longest: int) -> str:
+        return "".join(chance.choices(letters, k=chance.randint(shortest, longest)))
+
+    one = f"{word(2, 5).title()}."
+    return chance.choice([one, one, f"{one}{word(2, 3)}", f"{one} {word(2, 4).title()}."])
+
+
+def test_an_unknown_abbreviation_and_the_last_name_alone() -> None:
+    """In any language, and with anything around it that says no first name either."""
+    chance = random.Random(10)  # noqa: S311 - only a choice of cases
+    unlisted = []
+    for first, last in product(FIRST, LAST):
+        for _ in range(40):
+            short = chance.choice([_abbreviation(chance), _abbreviation(chance), "M.", "M", "Don"])
+            title = chance.choice(["", "", "Dr. ", "Prof. Dr. "])
+            behind = chance.choice(["", "", ", PhD", " (CTO)"])
+            name = chance.choice([f"{short} {title}{last}{behind}", f"{last}, {short}"])
+            listed = f"{first} {chance.choice(MIDDLE)} {last}".replace("  ", " ")
+            if not (can_be_listed_as(listed, name) and can_be_listed_as(name, listed)):
+                unlisted.append((listed, name))
+    assert unlisted == []
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("M. Dupont", True),
+        ("M Dupont", True),
+        ("MM. Dupont", True),
+        ("Dupont, M.", True),
+        ("Hr. M\u00fcller", True),
+        ("Herrn M\u00fcller", True),
+        ("Herrn Dr. M\u00fcller", True),
+        ("Fr. Dr. M\u00fcller", True),
+        ("Mw. Jansen", True),
+        ("Sra. Garcia", True),
+        ("Sig.ra Rossi", True),
+        ("Sr. Garcia", True),
+        # Here is a first name or an initial, or a title that a greeting can have.
+        ("Dr. Sample", False),
+        ("Prof. Sample", False),
+        ("Mr. Sample", False),
+        ("Frau Sample", False),
+        ("Sample", False),
+        ("Sam Sample", False),
+        ("S. Sample", False),
+        ("M. Sam Sample", False),
+        ("M. S. Sample", False),
+        ("Dr. M. Sample", False),
+        ("Hr. Sam Sample", False),
+        ("Don Sample", False),
+        ("Chr. Sample", False),
+        ("", False),
+    ],
+)
+def test_who_has_only_a_salutation(name: str, expected: bool) -> None:
+    """Nobody is greeted with "Dear M. Dupont," as if M. were a first name."""
+    assert identity.has_only_a_salutation(name) is expected
+
+
+# --- anything around a name ------------------------------------------------------------------
 
 
 def _shorter(chance: random.Random, first: str) -> str:
@@ -305,7 +443,8 @@ def test_everybody_is_the_same_as_themselves(name: str) -> None:
 LISTS = [
     "TITLES", "BEFORE_A_TITLE", "AFTER_A_TITLE", "DEGREES", "DOTTED_DEGREES", "GENERATIONS",
     "DOTTED_GENERATIONS", "SURNAMES_TOO", "_PARTICLES", "_SAYS_NOTHING", "_NEVER_A_FIRST_NAME",
-    "_IN_ONE_WORD", "_NAMES_BEFORE_A_TITLE", "_ALSO_LAST_NAMES",
+    "_IN_ONE_WORD", "_NAMES_BEFORE_A_TITLE", "_ALSO_LAST_NAMES", "_SALUTATIONS",
+    "_SALUTATIONS_OR_NAMES",
 ]  # fmt: skip
 NO_NAMES = {"phd", "msc", "bsc", "jr", "sr"}
 WORDS = sorted(

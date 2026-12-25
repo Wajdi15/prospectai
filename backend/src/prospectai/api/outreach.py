@@ -85,7 +85,6 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 is_demo=item.channel.is_demo,
             )
         )
-    greeted = result.suggested.greets if result.suggested else None
     message = direct.open_message(session, prospect)
     return EligibilityOut(
         prospect_id=prospect.id,
@@ -95,7 +94,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
         checked_at=checker.now,
         channels=channels,
         suggested_channel_id=result.suggested_channel_id,
-        greets=greeted.full_name if greeted else None,
+        greets=result.suggested.greeted_name if result.suggested else None,
         people=[
             PersonOut(
                 name=person.full_name,

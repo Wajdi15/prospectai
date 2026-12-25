@@ -246,7 +246,7 @@ def direct_greeting(target: DraftTarget) -> str:
     has_team = organization is not None and not target.channel.is_anybodys
     return greeting_line(
         ResumeLanguage.EN,
-        person.full_name if person else None,
+        target.channel.greeted_name,
         person.role_title if person else None,
         organization.name if organization and has_team else None,
     )
