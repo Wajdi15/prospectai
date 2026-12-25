@@ -1152,6 +1152,27 @@ describe("Résumé of a draft", () => {
     expect(await screen.findByRole("button", { name: "I sent it" })).toBeEnabled();
   });
 
+  it("cannot be marked as sent while something typed is not saved", async () => {
+    const sent = vi.spyOn(api, "markSent");
+    const user = userEvent.setup();
+    showDraft({ ...withResume, status: "exported" });
+    const step = within((await screen.findByText("Mark as sent")).closest("li")!);
+    const button = step.getByRole("button", { name: "I sent it" });
+    const note = "Save or undo your changes first.";
+    expect(button).toBeEnabled();
+    expect(step.queryByText(note)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Text"), " More.");
+    expect(button).toBeDisabled();
+    expect(step.getByText(note)).toBeInTheDocument();
+    await user.click(button);
+    expect(sent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(button).toBeEnabled();
+    expect(step.queryByText(note)).not.toBeInTheDocument();
+  });
+
   it("shows the refusal when the chosen résumé was changed since", async () => {
     const refusal =
       "Résumé version 3 changed after it was attached. Build it again, or choose another or none.";
@@ -1162,6 +1183,38 @@ describe("Résumé of a draft", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.queryByLabelText("Final text")).not.toBeInTheDocument();
     expect(screen.queryByText("Add this PDF yourself")).not.toBeInTheDocument();
+  });
+
+  it("asks for a new review when the export was refused because the résumé was built again", async () => {
+    const problem =
+      "Résumé version 2 was built again after you approved this email. Review the email again.";
+    vi.spyOn(api, "exportDraft").mockRejectedValue(new ApiError(409, problem, problem));
+    const user = userEvent.setup();
+    const approved: Draft = { ...withResume, status: "approved" };
+    showDraft(approved);
+    const button = await screen.findByRole("button", { name: "Show the final text" });
+    // A new build does not change the draft, so its version is the same.
+    vi.mocked(api.draft).mockResolvedValue({ ...approved, resume_problem: problem });
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(problem);
+    expect(await screen.findByText("Needs review")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeEnabled();
+    expect(button).toBeDisabled();
+  });
+
+  it("keeps typed text and offers the new choices when saving was refused", async () => {
+    const refusal = "Choose a built résumé of this prospect.";
+    vi.spyOn(api, "updateDraft").mockRejectedValue(new ApiError(409, refusal, refusal));
+    const user = userEvent.setup();
+    showDraft(withResume);
+    const text = await screen.findByLabelText("Text");
+    await user.type(text, " More.");
+    await user.selectOptions(screen.getByLabelText("Résumé"), "8");
+    vi.mocked(api.draft).mockResolvedValue({ ...withResume, resume_choices: [choices[0]] });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    expect(text).toHaveValue(`${withResume.body} More.`);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("says nothing about the attachment when the draft cannot be changed any more", async () => {

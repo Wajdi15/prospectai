@@ -249,11 +249,16 @@ function DraftEditor({ id }: { id: number }) {
     return () => window.removeEventListener("focus", reload);
   }, [id, show]);
 
-  /** An action can be refused because the draft was changed in another tab. */
+  /** An action can be refused because the draft was changed in another tab, or its résumé since. */
   const showChanges = async () => {
     const current = await api.draft(id).catch(() => null);
     const { draft: shown, typed: fields } = latest.current;
-    if (!current || !shown || current.updated_at === shown.updated_at) return;
+    if (!current || !shown) return;
+    if (current.updated_at === shown.updated_at) {
+      // The same text, so what is typed stays. The résumé can have a problem now.
+      setDraft(current);
+      return;
+    }
     const lost = unsavedChanges(fields, shown, current);
     if (lost) setUnsaved(lost);
     show(current);
@@ -551,7 +556,7 @@ function DraftEditor({ id }: { id: number }) {
                   />
                   <Button
                     size="sm"
-                    disabled={busy || draft.status !== "exported"}
+                    disabled={busy || changed || draft.status !== "exported"}
                     onClick={() =>
                       run(
                         () => api.markSent(draft.id, sentDay === todayInput() ? undefined : dateToIso(sentDay)),
@@ -561,6 +566,9 @@ function DraftEditor({ id }: { id: number }) {
                   >
                     I sent it
                   </Button>
+                  {changed && draft.status === "exported" && (
+                    <p className="text-xs text-muted-foreground">Save or undo your changes first.</p>
+                  )}
                 </Step>
               </ol>
             )}
