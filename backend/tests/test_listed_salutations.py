@@ -49,6 +49,9 @@ LATER = [
     ("Anna M\u00fcller", "Fr. Dr. M\u00fcller"),
     ("Anna Garcia", "Sr.\u00aa Garcia"),
     ("Paul Jansen", "Qrs. Jansen"),
+    ("Paul M\u00fcller", "Frau M\u00fcller, Personalabteilung"),
+    ("Paul M\u00fcller", "Dr. M\u00fcller, Personalleiter"),
+    ("Paul Dupont", "M. Dupont (Recrutement)"),
 ]
 
 

@@ -84,7 +84,8 @@ The rule is broad on purpose, because a message to the wrong person cannot be ta
 * At the same company or university, everybody counts as listed who has the same last name and a
   first name that can be the same: with a title or a degree, an initial, a middle name more or less,
   in another order, or a short form such as Sam and Samuel. Robin Sample is somebody else than
-  Sam Sample, but "Dr. Sample" and "M. Sample" are not: a title or a salutation tells nobody apart.
+  Sam Sample, but "Dr. Sample", "M. Sample" and "Ms. Sample, Recruiter" are not: a title, a
+  salutation or a common function behind the name tells nobody apart.
 * So **a relative or a namesake at the same place can be blocked too**, until you remove the entry.
   A person with the same name somewhere else is not blocked.
 * All their addresses are blocked, and so is an address without a name that looks like theirs, for

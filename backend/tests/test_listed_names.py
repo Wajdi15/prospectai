@@ -323,6 +323,42 @@ def test_a_salutation_hides_no_other_first_name(given: str) -> None:
             assert not can_be_listed_as(name, listed)
 
 
+FUNCTIONS = [
+    "Personalabteilung", "Personalleiter", "Personalleiterin", "Recrutement", "Recruiter",
+    "Recruiting", "HR", "DRH", "CEO", "Responsable RH", "Head of People", "Head of Engineering",
+    "Directeur g\u00e9n\u00e9ral", "Gesch\u00e4ftsf\u00fchrerin", "Talent Acquisition",
+    "Ressources Humaines", "Marketing", "Lehrstuhl f\u00fcr Informatik", "Sekretariat",
+    "People & Culture", "Office Manager",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("function", FUNCTIONS)
+def test_a_function_behind_the_last_name_alone(function: str) -> None:
+    """ "Frau M\u00fcller, Personalabteilung" says as little as "Frau M\u00fcller"."""
+    for before in ("Frau ", "M. ", "Dr. ", "Mr. ", ""):
+        for name in (
+            f"{before}M\u00fcller, {function}", f"{before}M\u00fcller ({function})",
+            f"{before}M\u00fcller - {function}", f"{before}M\u00fcller, {function}, PhD",
+        ):  # fmt: skip
+            for listed in ("Paul M\u00fcller", "M\u00fcller, Paul", "Dr. Paul M\u00fcller, CEO"):
+                assert can_be_listed_as(listed, name), name
+                assert can_be_listed_as(name, listed), name
+            assert identity.can_be_address_of("paul.mueller@acme.example.com", name), name
+            assert not can_be_listed_as("Paul Berg", name)
+            assert not identity.can_be_address_of("paul.berg@acme.example.com", name)
+    for name in (f"Robin M\u00fcller, {function}", f"M\u00fcller, Robin ({function})"):
+        assert not can_be_listed_as("Paul M\u00fcller", name)
+        assert not can_be_listed_as(name, "Paul M\u00fcller")
+
+
+@pytest.mark.parametrize("given", ["Anna", "Robin", "Dean", "May", "Paris", "Phil", "Grant", "R."])
+def test_a_first_name_behind_a_comma_is_no_function(given: str) -> None:
+    """Some words of an address are first names too."""
+    for name in (f"Dr. M\u00fcller, {given}", f"M\u00fcller, {given}", f"M\u00fcller ({given})"):
+        assert not can_be_listed_as("Max M\u00fcller", name)
+        assert not can_be_listed_as(name, "Max M\u00fcller")
+
+
 @pytest.mark.parametrize("name", ["Paul M.", "Paul Xy.", "Paul Don"])
 def test_a_short_last_name_is_no_salutation(name: str) -> None:
     assert not can_be_listed_as("Paul Berg", name)
@@ -349,12 +385,13 @@ def _abbreviation(chance: random.Random) -> str:
 def test_an_unknown_abbreviation_and_the_last_name_alone() -> None:
     """In any language, and with anything around it that says no first name either."""
     chance = random.Random(10)  # noqa: S311 - only a choice of cases
+    ways_to_add_a_function = [form.format(f) for f in FUNCTIONS for form in (", {}", " ({})")]
     unlisted = []
     for first, last in product(FIRST, LAST):
         for _ in range(40):
             short = chance.choice([_abbreviation(chance), _abbreviation(chance), "M.", "M", "Don"])
             title = chance.choice(["", "", "Dr. ", "Prof. Dr. "])
-            behind = chance.choice(["", "", ", PhD", " (CTO)"])
+            behind = chance.choice(["", "", ", PhD", " (CTO)", *ways_to_add_a_function])
             name = chance.choice([f"{short} {title}{last}{behind}", f"{last}, {short}"])
             listed = f"{first} {chance.choice(MIDDLE)} {last}".replace("  ", " ")
             if not (can_be_listed_as(listed, name) and can_be_listed_as(name, listed)):

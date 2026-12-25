@@ -32,7 +32,11 @@ from prospectai.services.contact_order import (
     APPLICATION_LOCAL_PARTS,
     GENERAL_LOCAL_PARTS,
     OFFICE_WORDS,
+    ORDERED_KINDS,
+    OTHER,
+    SUBJECT_WORDS,
     is_office_address,
+    person_rank,
 )
 from prospectai.services.mailbox_words import NAMES_TOO, SUBJECTS
 
@@ -735,10 +739,35 @@ def _read(name: str, *, with_lists: bool) -> tuple[_Listed, ...]:
     return tuple(words)
 
 
+_LINKS = _PARTICLES.union(*map(_spellings, SUBJECT_WORDS))  # "Lehrstuhl f\u00fcr Informatik"
+
+
+def _is_a_function(text: str) -> bool:
+    """ "Personalleiter", "Head of People" or "Recruiting", but neither "Anna" nor "Dean"."""
+    if any(person_rank(kind, text) != OTHER for kind in ORDERED_KINDS):
+        return True
+    words = [forms for forms in map(_spellings, _PIECES.findall(text)) if forms.isdisjoint(_LINKS)]
+    is_known = not any(map(_MAILBOX_WORDS.isdisjoint, words))
+    return is_known and any(map(_MAILBOX_OR_NAME.isdisjoint, words))
+
+
+def _without_functions(name: str) -> str:
+    """ "Frau M\u00fcller" of "Frau M\u00fcller, Personalabteilung" and "Frau M\u00fcller (HR)"."""
+    first, *others = _ENDS_A_PART.split(name)
+    return ", ".join((first, *(part for part in others if not _is_a_function(part))))
+
+
 @lru_cache(maxsize=4096)
 def _readings(name: str) -> tuple[tuple[_Listed, ...], ...]:
-    """The words of a name, with everything on the lists as a title and with it as a name."""
-    return tuple(dict.fromkeys(_read(name, with_lists=with_lists) for with_lists in (True, False)))
+    """The words of a name, with everything on the lists as a title and with it as a name.
+
+    And once more without a function behind it. One reading that fits is enough, so another one
+    can only make somebody count as listed.
+    """
+    found = [_read(name, with_lists=with_lists) for with_lists in (True, False)]
+    if (shorter := _without_functions(name)) != name:
+        found += [_read(shorter, with_lists=with_lists) for with_lists in (True, False)]
+    return tuple(dict.fromkeys(found))
 
 
 def _looks_like_a_remark(token: str) -> bool:
@@ -809,7 +838,8 @@ def can_be_listed_as(listed: str, name: str) -> bool:
     They share a word that is the last name of at least one of them, and of the other words any
     one fits any other: it is equal, an initial, or the beginning with at least three letters. So
     a title or a function that nobody knows never hides somebody whose first name is there too.
-    With only a salutation in front of the last name, as in "M. Dupont", nothing tells two apart.
+    With only a salutation in front of the last name, as in "M. Dupont", or a function behind it,
+    as in "Frau M\u00fcller, Personalabteilung", nothing tells two apart.
     Relatives and namesakes can count as listed, which is better than a message to somebody who
     does not want one.
     """
