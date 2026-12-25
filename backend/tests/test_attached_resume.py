@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -258,6 +260,165 @@ def test_lists_of_drafts_do_not_check_the_resumes(
         sa.event.remove(engine, "before_cursor_execute", count)
     assert listed["id"] == draft["id"] and listed["resume_id"] == resume.id
     assert not [s for s in statements if "fact_" in s or "FROM resumes" in s]
+
+
+# --- a fact that says something else now -------------------------------------------------------
+
+FACT_CHANGED = (
+    "A fact used in this résumé changed after it was built. Check the résumé and build it again."
+)
+# The shared check compares numbers and technologies only, and both still fit.
+CORRECTED = "Helped a colleague with a small part of a Python API."
+
+
+def reword(client: TestClient, statement: FactStatement, text: str = CORRECTED) -> None:
+    response = client.patch(f"/api/facts/statements/{statement.id}", json={"text": text})
+    assert (response.status_code, response.json()["text"]) == (200, text)
+
+
+def facts_file(paths: AppPaths, resume: Resume) -> Path:
+    return paths.resume_output_dir / str(resume.id) / "facts.json"
+
+
+@pytest.fixture(params=["bullet of Claude", "bullet of the user", "summary"])
+def citing(
+    request: pytest.FixtureRequest,
+    session: Session,
+    app_paths: AppPaths,
+    resume: Resume,
+    make_pdf_again: Callable[..., Resume],
+) -> FactStatement:
+    """The one fact that the built résumé cites, in each of the places that can cite one."""
+    statement = cited(session, resume)
+    content = ResumeContent.model_validate(resume.content)
+    if request.param == "summary":
+        assert content.summary is not None and content.summary.statement_ids == [statement.id]
+        content.entries[0].bullets = []
+    else:
+        content.summary = None
+    if request.param == "bullet of the user":
+        content.entries[0].bullets[0].text = "Built payments APIs with Python."
+    update_resume(session, resume, ResumeUpdate(content=content))
+    approve_resume(session, resume, paths=app_paths)
+    make_pdf_again()
+    if request.param != "summary":
+        (origin,) = {bullet["origin"] for bullet in resume.content["entries"][0]["bullets"]}
+        assert origin == ("user" if request.param == "bullet of the user" else "claude")
+    return statement
+
+
+def test_resume_with_a_reworded_fact_is_not_offered(
+    client: TestClient, startup: Prospect, resume: Resume, citing: FactStatement
+) -> None:
+    reword(client, citing)
+    draft = new_draft(client, startup)
+    assert (draft["resume_id"], draft["resume_choices"]) == (None, [])
+    refused = edit_draft(client, draft["id"], resume_id=resume.id)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "Choose a built résumé of this prospect."
+    assert client.post(f"/api/drafts/{draft['id']}/discard").status_code == 200
+    page = new_draft(client, startup, ChannelType.APPLICATION_URL.value)
+    assert page["pdf_to_add"] is None
+
+
+def test_chosen_resume_with_a_reworded_fact_stops_approval_and_export(
+    client: TestClient,
+    session: Session,
+    startup: Prospect,
+    resume: Resume,
+    citing: FactStatement,
+    make_pdf_again: Callable[..., Resume],
+) -> None:
+    url = approve(client, new_draft(client, startup))
+    assert files(client, url) == ["resume-Alex-Example.pdf"]
+    reword(client, citing)
+    assert refusals(client, url) == {FACT_CHANGED}
+    shown = client.get(url).json()
+    assert (shown["resume_problem"], shown["resume_choices"]) == (FACT_CHANGED, [])
+    saved = edit_draft(client, url, subject="Hello")
+    assert saved.status_code == 200 and saved.json()["resume_problem"] == FACT_CHANGED
+    refused = approve_draft(client, url)
+    assert (refused.status_code, refused.json()["detail"]) == (409, FACT_CHANGED)
+    # The user has looked at it, and the shared check has nothing against it.
+    session.expire_all()
+    make_pdf_again()
+    shown = client.get(url).json()
+    assert shown["resume_problem"] is None
+    assert [choice["id"] for choice in shown["resume_choices"]] == [resume.id]
+    assert files(client, approve(client, shown)) == ["resume-Alex-Example.pdf"]
+
+
+def test_only_the_text_of_a_cited_fact_counts(
+    client: TestClient, session: Session, startup: Prospect, resume: Resume
+) -> None:
+    url = approve(client, new_draft(client, startup))
+    used = cited(session, resume)
+    fact, text = f"/api/facts/statements/{used.id}", used.text
+    for change in ({"sort_order": 9}, {"technologies": ["Python", "FastAPI", "Docker"]}):
+        assert client.patch(fact, json=change).status_code == 200
+    assert client.post(f"{fact}/reject").status_code == 200
+    assert client.post(f"{fact}/approve").status_code == 200
+    other = session.scalars(sa.select(FactStatement).where(FactStatement.id != used.id)).first()
+    reword(client, other, "Wrote something else.")
+    assert client.get(url).json()["resume_problem"] is None
+    # Taken back, it is what the résumé was built from.
+    reword(client, used)
+    assert refusals(client, url) == {FACT_CHANGED}
+    reword(client, used, text)
+    assert files(client, url) == ["resume-Alex-Example.pdf"]
+
+
+def test_fact_that_changes_while_the_pdf_is_made(
+    client: TestClient,
+    session: Session,
+    app_paths: AppPaths,
+    startup: Prospect,
+    resume: Resume,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check before the build saw the old text."""
+    used = cited(session, resume)
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        reword(client, used)
+        return FakeRunner()(*args, **kwargs)
+
+    built = build_resume(session, app_paths, ResumePreferences(), resume, runner=slow)
+    assert built.status == ResumeStatus.PREPARED
+    assert new_draft(client, startup)["resume_id"] is None
+
+
+@pytest.mark.parametrize("found", [None, b"", b"[1]", b"{", b'{"x": 1}', b"\xff"])
+def test_pdf_from_before_facts_were_kept_goes_by_the_times(
+    client: TestClient,
+    session: Session,
+    app_paths: AppPaths,
+    startup: Prospect,
+    resume: Resume,
+    found: bytes | None,
+) -> None:
+    file = facts_file(app_paths, resume)
+    assert file.is_file()
+    if found is None:
+        file.unlink()
+    else:
+        file.write_bytes(found)
+    draft = new_draft(client, startup)
+    assert (draft["resume_id"], draft["resume_problem"]) == (resume.id, None)
+    url = approve(client, draft)
+    other = session.scalars(
+        sa.select(FactStatement).where(FactStatement.id != cited(session, resume).id)
+    ).first()
+    reword(client, other, "Wrote something else.")
+    assert client.get(url).json()["resume_problem"] is None
+    reword(client, cited(session, resume))
+    assert refusals(client, url) == {FACT_CHANGED}
+
+
+def test_facts_file_shows_no_text(session: Session, app_paths: AppPaths, resume: Resume) -> None:
+    kept = json.loads(facts_file(app_paths, resume).read_text("utf-8"))
+    used = cited(session, resume)
+    assert list(kept) == [str(used.id)] and used.text not in str(kept)
 
 
 # --- built again after the approval -------------------------------------------------------------

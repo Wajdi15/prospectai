@@ -1106,11 +1106,11 @@ def built(resume_ready, session: Session, app_paths: AppPaths, monkeypatch) -> B
     monkeypatch.setattr(build, "is_miktex", lambda engine, runner: False)
     found = Built(session, app_paths, resume)
     assert found.build().status == ResumeStatus.PREPARED
-    assert sorted(found.files()) == ["build.log", "resume.pdf", "resume.tex"]
+    assert sorted(found.files()) == ["build.log", "facts.json", "resume.pdf", "resume.tex"]
     return found
 
 
-@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log"])
+@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log", "facts.json"])
 @pytest.mark.parametrize("outcome", OUTCOMES)
 def test_locked_file_keeps_the_last_build(
     built: Built, monkeypatch, name: str, outcome: str
@@ -1127,11 +1127,11 @@ def test_locked_file_keeps_the_last_build(
     after = built.build(OUTCOMES[outcome])
     assert (after.status == ResumeStatus.PREPARED) == (outcome == "success")
     kept = built.files()
-    assert set(kept) <= {"build.log", "resume.pdf", "resume.tex"}
+    assert set(kept) <= {"build.log", "facts.json", "resume.pdf", "resume.tex"}
     assert ("resume.pdf" in kept) == (outcome != "engine error")
 
 
-@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log"])
+@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log", "facts.json"])
 def test_locked_file_without_an_engine(built: Built, monkeypatch, name: str) -> None:
     before, stored = built.state(), built.files()
     monkeypatch.setattr(build, "find_engine", lambda prefs: None)
@@ -1172,7 +1172,7 @@ def test_files_come_back_when_the_row_cannot_be_stored(built: Built, monkeypatch
     assert built.state() == before and built.files() == stored
 
 
-@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log"])
+@pytest.mark.parametrize("name", ["resume.pdf", "resume.tex", "build.log", "facts.json"])
 def test_older_files_do_not_come_back_under_a_newer_row(
     built: Built, app_paths: AppPaths, monkeypatch, name: str
 ) -> None:

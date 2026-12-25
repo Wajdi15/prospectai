@@ -10,12 +10,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from pypdf import PdfReader
 
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
+from prospectai.services.normalize import sha256_text
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.resume.template import META_FILE, template_info
 
@@ -33,7 +35,9 @@ LOG_NAME = "resume.log"
 BUILD_LOG_NAME = "build.log"
 # The files of the last build while new ones take their place. It exists only that long.
 KEPT_NAME = "previous.zip"
-OUTPUT_NAMES = (PDF_NAME, TEX_NAME, BUILD_LOG_NAME)
+# The texts of the cited facts at the time of the build, as hashes by the id of the fact.
+FACTS_NAME = "facts.json"
+OUTPUT_NAMES = (PDF_NAME, TEX_NAME, BUILD_LOG_NAME, FACTS_NAME)
 COMPILE_TIMEOUT_SECONDS = 60
 MAX_ENGINE_RUNS = 2
 LOG_EXCERPT_LINES = 40
@@ -244,11 +248,13 @@ def write_output(
     result: BuildResult,
     store: Callable[[], None] | None = None,
     stored_tex: str | None = None,
+    facts: Mapping[int, str] | None = None,
 ) -> Path:
     """Save all files of a build or none: after an error the last build is as it was.
 
     `store` saves what belongs to the files, the row in the database. When it fails, the old
     files come back too. `stored_tex` is the hash of the LaTeX source the row has until then.
+    `facts` are the texts of the facts that the résumé cites, by id.
     """
     folder = paths.resume_output_dir / str(resume_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -257,14 +263,18 @@ def write_output(
     new = {TEX_NAME: result.tex.encode("utf-8"), BUILD_LOG_NAME: log.encode("utf-8")}
     if result.pdf is not None:
         new[PDF_NAME] = result.pdf
+    if facts is not None:
+        hashes = {str(id_): sha256_text(text) for id_, text in facts.items()}
+        new[FACTS_NAME] = json.dumps(hashes).encode("utf-8")
     try:
         for name, data in new.items():
             _temporary(folder / name).write_bytes(data)
         _keep_aside(folder)
         for name in new:
             os.replace(_temporary(folder / name), folder / name)
-        if PDF_NAME not in new and (folder / PDF_NAME).is_file():
-            (folder / PDF_NAME).unlink()
+        for name in (PDF_NAME, FACTS_NAME):
+            if name not in new and (folder / name).is_file():
+                (folder / name).unlink()
         if store is not None:
             store()
     except BaseException:
@@ -280,6 +290,16 @@ def write_output(
         with contextlib.suppress(OSError):
             (folder / KEPT_NAME).write_bytes(b"")
     return folder
+
+
+def built_from(paths: AppPaths, resume_id: int) -> dict[str, str]:
+    """What `write_output` stored about the facts. Empty for a build of an older version."""
+    try:
+        path = paths.resume_output_dir / str(int(resume_id)) / FACTS_NAME
+        found = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def zip_sources(paths: AppPaths, resume_id: int) -> bytes:

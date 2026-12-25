@@ -1,8 +1,9 @@
 """The résumé attached to the email file of a message to a startup or a professor.
 
 The draft stores only the résumé's id. The PDF is read when the draft is exported. A résumé that is
-being changed, that says something the facts do not say any more, or that was built again after the
-email was approved stops the export: it is neither sent nor left out silently.
+being changed, that says something the facts do not say any more, that cites a fact whose text has
+changed since, or that was built again after the email was approved stops the export: it is neither
+sent nor left out silently.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from prospectai.paths import AppPaths
 from prospectai.services.normalize import is_valid_email
 from prospectai.services.profile_service import ProfileService
 from prospectai.services.resume.build import PDF_NAME, count_pages
-from prospectai.services.resume.resumes import outdated_facts
+from prospectai.services.resume.resumes import REWORDED_MESSAGE, outdated_facts
 
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 ATTACHMENT_LINES = {
@@ -88,6 +89,8 @@ def resume_filename(display_name: str | None) -> str:
 
 
 def _outdated_text(number: int, problems: list[str]) -> str:
+    if problems == [REWORDED_MESSAGE]:
+        return REWORDED_MESSAGE
     more = len(problems) - _MAX_PROBLEMS
     shown = [*problems[:_MAX_PROBLEMS], *([f"And {more} more."] if more > 0 else [])]
     return (

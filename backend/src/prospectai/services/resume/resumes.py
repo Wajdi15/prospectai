@@ -96,6 +96,7 @@ from prospectai.services.resume.writer import (
 from prospectai.services.robots import RobotsCache
 
 __all__ = [
+    "REWORDED_MESSAGE",
     "ResumeError",
     "ResumeNotFoundError",
     "approve_resume",
@@ -527,6 +528,9 @@ def _refuse_problems(session: Session, resume: Resume, review: ContentReview, ve
 
 
 BUILD_CHANGED_MESSAGE = "The résumé changed while it was being built. Build it again."
+REWORDED_MESSAGE = (
+    "A fact used in this résumé changed after it was built. Check the résumé and build it again."
+)
 FILES_NOT_SAVED_MESSAGE = (
     "The résumé files could not be saved. Close any program that has them open and build again."
 )
@@ -632,6 +636,9 @@ def build_resume(
     resume.flags = [*content_flags, *last_build]
     seen = (resume.id, resume.content_version, resume.status)
     version, language = resume.version, resume.language
+    # As they were checked above: one that changes from here on makes the PDF outdated.
+    _, cited = _cited(content)
+    texts = {id_: facts.statements[id_].text for id_ in sorted(cited)}
     session.commit()
     result = build.compile_tex(paths, tex, prefs, runner=runner)
 
@@ -681,7 +688,7 @@ def build_resume(
 
     try:
         # The row stays locked until the commit, so the files match what is stored.
-        build.write_output(paths, seen[0], result, store, stored_tex)
+        build.write_output(paths, seen[0], result, store, stored_tex, texts)
     except OSError as exc:
         # On Windows a PDF that is open in a viewer cannot be replaced.
         session.rollback()
@@ -723,13 +730,34 @@ def _changed_headings(
     ]
 
 
+def _is_reworded(paths: AppPaths, resume: Resume, content: ResumeContent, facts: _Facts) -> bool:
+    """Whether the text of a cited fact is not the one that the PDF was built from.
+
+    A PDF from before the texts were kept goes by the times. The time of a fact also changes with
+    its order or status, so this can ask for a build that was not needed.
+    """
+    built_from = build.built_from(paths, resume.id)
+    for id_ in _cited(content)[1]:
+        statement = facts.statements.get(id_)
+        if statement is None:
+            continue  # removed or rejected, which the shared check says
+        kept = built_from.get(str(id_))
+        if isinstance(kept, str):
+            if kept != sha256_text(statement.text):
+                return True
+        elif resume.prepared_at is not None and statement.updated_at > resume.prepared_at:
+            return True
+    return False
+
+
 def outdated_facts(
     session: Session, paths: AppPaths, resumes: Iterable[Resume]
 ) -> dict[int, list[str]]:
     """What each of these built résumés says that the facts do not say any more, by its id.
 
-    The same check as before an approval or a build. The template does not matter here: it may
-    have changed, but the PDF was made with the blocks it had then.
+    The same check as before an approval or a build. It compares only numbers and technologies, so
+    a PDF is outdated as well when the text of a cited fact has changed since. The template does
+    not matter here: it may have changed, but the PDF was made with the blocks it had then.
     """
     profile = ProfileService(session).get()
     facts: dict[bool, _Facts] = {}
@@ -744,6 +772,8 @@ def outdated_facts(
         now, content = facts[resume.is_demo], ResumeContent.model_validate(resume.content)
         problems = _compared(session, content, now, list(TEMPLATE_BLOCKS)).problems
         problems += _changed_headings(paths, resume, content, now)
+        if not problems and _is_reworded(paths, resume, content, now):
+            problems = [REWORDED_MESSAGE]
         if problems:
             found[resume.id] = problems
     return found
