@@ -511,6 +511,7 @@ _ENDS_A_PART = re.compile(
 _IN_ONE_WORD = _PARTICLES | {"o", "d", "l", "mac", "mc", "st", "san", "abu", "ben"}
 _LONGEST_ACRONYM = 4  # "SAMPLE Sam" has a last name in capitals, and "CTO Sam Sample" a function
 _JOINED_WORDS = 3  # "van der Berg" is "Vanderberg"
+_PARTS_IN_EVERY_SPELLING = 4
 
 
 class _Says(IntEnum):
@@ -746,9 +747,11 @@ def _looks_like_a_remark(token: str) -> bool:
 
 
 def _joined(words: Sequence[_Listed]) -> _Word:
+    """In every spelling of the first few parts. All of them would be too many for a long name."""
     spelled = {""}
-    for word in words:
-        spelled = {start + form for start in spelled for form in word.word.spelled}
+    for place, word in enumerate(words):
+        forms = word.word.spelled if place < _PARTS_IN_EVERY_SPELLING else {min(word.word.spelled)}
+        spelled = {start + form for start in spelled for form in forms}
     return _Word(frozenset(spelled))
 
 

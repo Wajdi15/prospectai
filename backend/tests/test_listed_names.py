@@ -4,6 +4,7 @@ titles to be safe. An unknown word never tells two people apart."""
 from __future__ import annotations
 
 import random
+import time
 from collections.abc import Iterator
 from itertools import product
 
@@ -523,3 +524,25 @@ def test_other_first_names_are_not_mixed_up() -> None:
 def test_long_names_stay_fast() -> None:
     long = " ".join(f"{chr(97 + i % 26)}{i % 7}n" for i in range(60))
     assert not can_be_listed_as(long, f"{long[::-1]} x")
+
+
+@pytest.mark.parametrize("sign", ["-", " ", "'", "."])
+@pytest.mark.parametrize("part", ["M\u00fcller", "Mueller", "\u00f6", "ae\u00f6", "von", "Z\u00fc"])
+def test_a_hostile_name_stays_fast(part: str, sign: str) -> None:
+    """Every umlaut has more than one spelling, so many parts have too many together."""
+    name = f"Sam {sign.join([part] * 200)}"[:200]
+    started = time.perf_counter()
+    assert not identity.can_be_address_of("robin.berg@acme.example.com", name)
+    assert not can_be_listed_as(name, "Robin Berg")
+    identity.mailbox_of("robin.berg@acme.example.com", [name])
+    identity.written_names(name)
+    assert time.perf_counter() - started < 1
+
+
+def test_a_name_of_four_parts_in_every_spelling() -> None:
+    name = "Sam M\u00fcller-Sch\u00f6n-B\u00e4r-Gr\u00fcn"
+    for local in (
+        "sam.muellerschoenbaergruen", "sam.mullerschonbargrun", "s.mullerschoenbargruen",
+        "sam.schoen", "gruen",
+    ):  # fmt: skip
+        assert identity.can_be_address_of(f"{local}@acme.example.com", name), local
