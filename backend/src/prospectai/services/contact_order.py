@@ -27,6 +27,21 @@ FORMER_WORDS = (
     r"ehemals|ehem|ehemalige[rnsm]?|frühere?[rns]?|vormals|"
     r"ancien(?:ne)?(?:ment)?|précédemment|precedent"
 )
+# Those that say of a role that it is over, and not that it is still to come.
+ENDED_WORDS = (
+    r"former|formerly|previously|previous|past|prior|"
+    r"ehemals|ehem|ehemalige[rnsm]?|frühere?[rns]?|vormals|"
+    r"ancien(?:ne)?(?:ment)?|précédemment|precedent"
+)
+# Everybody who worked in a group, without saying where: "Ex-Google researcher" was elsewhere.
+BELONGS_TO_A_GROUP = (
+    r"(?:(?:team|group|staff|lab|wissenschaftlicher?|wissenschaftliche|research|doctoral|phd) )*"
+    r"(?:member|mitglied|mitarbeiter(?:in)?|membre|employee|staff|colleague|collaborat(?:eur|rice)|"
+    r"researcher|scientist|associate|assistant|student|candidate|postdoc|doktorand(?:in)?|"
+    r"doctorante?|chercheu(?:r|se))"
+    r"(?: (?:of|in|der|des|de|du)(?: (?:the|our|l|la|le))?(?: [\w-]+){0,3}?"
+    r" ?(?:group|team|lab|institute|chair|gruppe|arbeitsgruppe|instituts?|lehrstuhls?|équipe))?"
+)
 NOW_WORDS = r"now|currently|today|jetzt|aktuell|heute|maintenant|actuellement"
 HARD_ENDS = r"[,;|]| [-\u2013\u2014] "
 SOFT_ENDS = r"[()•·\u2013\u2014&/+-]|\b(?:and|und|et)\b"
@@ -468,6 +483,11 @@ def _words(phrases: Sequence[str]) -> frozenset[str]:
     return frozenset(_fold(p) for p in phrases)
 
 
+_END = "\x00"  # stands for words that say that something is over
+_ENDED = re.compile(
+    "|".join((*GONE_MARKS, rf"\b(?:{ENDED_WORDS})\b\.?", r"\bex\b ?[-\u2010\u2011\u2013]? ?"))
+)
+_BELONGS_TO_A_GROUP = re.compile(BELONGS_TO_A_GROUP)
 _RETIRED = _any_of(RETIRED, *(rf"{_fold(stem)}\w*" for stem in RETIRED_STEMS))
 _LEVEL_AND_FIELD = rf"{ENGINEERING_LEVELS} (?:{ENGINEERING_FIELDS})"
 _ENGINEERING = _any_of(ENGINEERING_HEADS, _LEVEL_AND_FIELD)
@@ -693,6 +713,32 @@ def person_rank(kind: ProspectKind, role_title: str | None, organization: str | 
 def leads_group(role_title: str | None) -> bool:
     """Whether somebody at a university is a professor or leads a group, institute or lab."""
     return person_rank(ProspectKind.PROFESSOR, role_title) == 1
+
+
+def _has_ended(roles: str) -> bool:
+    """Whether the end of these roles means that somebody at a university has left."""
+    return not roles or leads_group(roles) or bool(_BELONGS_TO_A_GROUP.fullmatch(roles))
+
+
+def has_left(role_title: str | None) -> bool:
+    """Whether a title says that somebody left the university or no longer leads a group there.
+
+    "Professor emeritus" and "Former group leader" do. The end of a function says nothing:
+    "Former Dean", "Dean until 2024". Neither does a job somewhere else: "Ex-Acme Director".
+    """
+    if not role_title or leads_group(role_title):
+        return False
+    title = _normalized(role_title)
+    if _RETIRED.search(_fold(title)):
+        return True
+    before = ""
+    for part in re.split(HARD_ENDS, _ENDED.sub(_END, title)):
+        roles = _fold(part.replace(_END, " "))
+        # "Professor of Physics, until 2024": the mark is about the part before.
+        if _END in part and _has_ended(roles or before):
+            return True
+        before = roles
+    return False
 
 
 def is_professor(role_title: str | None) -> bool:

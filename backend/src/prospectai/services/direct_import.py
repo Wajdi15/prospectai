@@ -34,8 +34,7 @@ from prospectai.schemas.research import (
 from prospectai.services.contact_order import leads_group
 from prospectai.services.identity import (
     Mailbox,
-    Names,
-    compare_names,
+    are_one_entry,
     mailbox_of,
     words_beyond_name,
 )
@@ -459,7 +458,7 @@ def professor_of(item: ResultItem) -> ResultContact:
         if page in (normalize_url(person.source_url), normalize_url(person.profile_url or ""))
     ]
     first, *others = on_the_page or leaders
-    if any(compare_names(first.full_name, other.full_name) != Names.EQUAL for other in others):
+    if any(not are_one_entry(first.full_name, other.full_name) for other in others):
         raise DirectItemError(UNCLEAR_WORK)
     return first
 

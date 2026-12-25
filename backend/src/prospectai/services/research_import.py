@@ -38,6 +38,7 @@ import logging
 import re
 import shutil
 import threading
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations
@@ -87,6 +88,7 @@ from prospectai.services.contact_store import (
     record_evidence,
     users_of,
 )
+from prospectai.services.contact_titles import TitlesOfResult
 from prospectai.services.direct import main_contact
 from prospectai.services.direct_import import (
     DIRECT_CHECKS,
@@ -107,9 +109,11 @@ from prospectai.services.identity import (
     Clues,
     Identity,
     Names,
+    are_one_entry,
     can_be_one_name,
     compare_addresses,
     compare_names,
+    have_other_endings,
     identify,
     share_an_own_address,
 )
@@ -273,7 +277,27 @@ def _has_name_of(person: Contact, name: str) -> bool:
 
 
 def _is_equal(one: ResultContact, two: ResultContact) -> bool:
-    return compare_names(one.full_name, two.full_name) == Names.EQUAL
+    return are_one_entry(one.full_name, two.full_name)
+
+
+def _is_somebody_else(
+    data: ResultContact,
+    person: Contact,
+    named: Sequence[ResultContact],
+    taken: Mapping[int, Sequence[str]],
+) -> bool:
+    """Whether a stored person is another one of those whom this item names.
+
+    A page that has "Sam Sample" and "Sam Sample Jr." means two people. `taken` are the names under
+    which people were found already, by their id: "Sam Sample Sr." can be the stored Sam Sample,
+    but not together with "Sam Sample Jr.".
+    """
+    if are_one_entry(data.full_name, person.full_name):
+        return False
+    theirs = [e.full_name for e in named if are_one_entry(e.full_name, person.full_name)]
+    return any(
+        have_other_endings(data.full_name, name) for name in (*theirs, *taken.get(person.id, ()))
+    )
 
 
 @dataclass(frozen=True)
@@ -300,6 +324,7 @@ class ResearchImporter:
         self.session = session
         self.source_name = source_name
         self.outreach = outreach or OutreachPreferences()
+        self._titles = TitlesOfResult(session)
 
     def import_items(
         self, run: ResearchRun, raw_items: list[Any], kind: str, notes: str | None = None
@@ -385,6 +410,7 @@ class ResearchImporter:
     def _import_items(self, run: ResearchRun, raw_items: list[Any], kind: str) -> list[ItemOutcome]:
         outcomes: list[ItemOutcome] = []
         seen_urls: set[str] = set()
+        self._titles = TitlesOfResult(self.session)
         for index, raw in enumerate(raw_items):
             title = _raw_title(raw)
             try:
@@ -510,13 +536,19 @@ class ResearchImporter:
         team: Sequence[ResultContact],
         organization: Organization,
         before: Collection[int],
+        taken: Mapping[int, Sequence[str]],
     ) -> ResultContact:
         """A person of a startup with the name they are stored with, so that "Dr. Sam Sample" is
         not a second person. Anybody who is not found again is new, which never refuses the item.
 
         `before` are the ids of the people who were stored before this result.
         """
-        person = self._stored_team_member(data, team, self._people_of(organization), before)
+        stored = [
+            person
+            for person in self._people_of(organization)
+            if not _is_somebody_else(data, person, team, taken)
+        ]
+        person = self._stored_team_member(data, team, stored, before)
         return data.model_copy(update={"full_name": person.full_name}) if person else data
 
     def _stored_team_member(
@@ -651,12 +683,13 @@ class ResearchImporter:
 
         retrieved_at = max(e.retrieved_at for e in item.evidence)
         left_out: set[str] = set()
+        taken: dict[int, list[str]] = defaultdict(list)
         # The professor first, because the same person can be named a second time.
         for data in (professor, *(other for other in item.contacts if other is not professor)):
             if data is professor or _is_equal(data, professor):
                 known, is_unclear = person, False
             else:
-                known, is_unclear = self._stored_colleague(data, group)
+                known, is_unclear = self._stored_colleague(data, group, item.contacts, taken)
             if is_unclear:
                 outcome.warnings.append(
                     f"{data.full_name} was left out: another person with this name is already "
@@ -666,7 +699,10 @@ class ResearchImporter:
                 continue
             # Under the stored name, so that "Dr. Sam Sample" is not a second person.
             named = data.model_copy(update={"full_name": known.full_name}) if known else data
-            contact = self._contact(named, group, run, retrieved_at, outcome, is_direct=True)
+            contact = self._contact(
+                named, group, run, retrieved_at, outcome, direct_kind=ProspectKind.PROFESSOR
+            )
+            taken[contact.id].append(data.full_name)
             if data is professor:
                 person = contact
         self._update_work(opportunity, checked, is_main=is_main)
@@ -871,7 +907,11 @@ class ResearchImporter:
         coordinator of one group can lead another. Raises DirectItemError when nobody can say
         whether this is a stored professor.
         """
-        known = self._known_people(item, professor, university, demo)
+        known = [
+            entry
+            for entry in self._known_people(item, professor, university, demo)
+            if not _is_somebody_else(professor, entry.person, item.contacts, {})
+        ]
         same = [entry for entry in known if entry.identity == Identity.SAME]
         if any(
             not can_be_one_name(one.person.full_name, two.person.full_name)
@@ -896,7 +936,11 @@ class ResearchImporter:
         return None
 
     def _stored_colleague(
-        self, data: ResultContact, group: Organization
+        self,
+        data: ResultContact,
+        group: Organization,
+        named: Sequence[ResultContact],
+        taken: Mapping[int, Sequence[str]],
     ) -> tuple[Contact | None, bool]:
         """The stored person of the group, or whether nobody can say if this is that person.
 
@@ -905,7 +949,11 @@ class ResearchImporter:
         same page when no other address speaks against it. "S. Sample" there can be another one.
         Somebody who shares an address with a stored person must not become a second one either.
         """
-        people = self._people_of(group)
+        people = [
+            person
+            for person in self._people_of(group)
+            if not _is_somebody_else(data, person, named, taken)
+        ]
         pages = {normalize_url(page) for page in (data.source_url, data.profile_url) if page}
         clues = self._clues(
             data.full_name, _addresses(data.channels), pages, people, works={}, groups={group.id}
@@ -1118,15 +1166,17 @@ class ResearchImporter:
         retrieved_at = max(e.retrieved_at for e in item.evidence)
         contacts = []
         before = {person.id for person in self._people_of(organization)} if is_startup else set()
+        taken: dict[int, list[str]] = defaultdict(list)
         for data in item.contacts:
+            name = data.full_name
             if is_startup:
-                data = self._under_stored_name(data, item.contacts, organization, before)
-            contacts.append(
-                self._contact(
-                    data, organization, run, retrieved_at, outcome,
-                    is_direct=is_startup, startup=startup,
-                )
+                data = self._under_stored_name(data, item.contacts, organization, before, taken)
+            contact = self._contact(
+                data, organization, run, retrieved_at, outcome,
+                direct_kind=item.kind if is_startup else None, startup=startup,
             )  # fmt: skip
+            taken[contact.id].append(name)
+            contacts.append(contact)
         for channel in item.channels:
             stored = self._channel(channel, run, retrieved_at, outcome, organization=organization)
             self._link_page(channel, stored, run, retrieved_at, startup)
@@ -1284,20 +1334,30 @@ class ResearchImporter:
         fallback_retrieved_at: Any,
         outcome: ItemOutcome,
         *,
-        is_direct: bool = False,
+        direct_kind: ProspectKind | None = None,
         startup: Opportunity | None = None,
     ) -> Contact:
+        """`direct_kind`: of a startup or professor, for which a newer title can count."""
         retrieved_at = data.retrieved_at or fallback_retrieved_at
+        is_direct = direct_kind is not None
         contact, _ = find_or_create_contact(
             self.session,
             organization,
             full_name=data.full_name,
-            role_title=data.role_title,
-            is_decision_maker=data.is_decision_maker,
+            role_title=None if is_direct else data.role_title,
+            is_decision_maker=not is_direct and data.is_decision_maker,
             profile_url=data.profile_url,
             demo=run.is_demo,
-            seen_at=retrieved_at if is_direct else None,
         )
+        if direct_kind is not None:
+            self._titles.take(
+                contact,
+                direct_kind,
+                item=outcome.index,
+                title=data.role_title,
+                is_decision_maker=data.is_decision_maker,
+                seen_at=retrieved_at,
+            )
         self._evidence(
             data.source_url,
             run,

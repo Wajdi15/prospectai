@@ -426,6 +426,17 @@ def compare_names(name: str, other: str) -> Names:
     return _compare(one, two) if one and two else Names.DIFFERENT
 
 
+def are_one_entry(name: str, other: str) -> bool:
+    """Whether two entries of one list are one person. There "Sam Sample Jr." is somebody else."""
+    return compare_names(name, other) == Names.EQUAL and not have_other_endings(name, other)
+
+
+def have_other_endings(name: str, other: str) -> bool:
+    """ "Sam Sample" and "Sam Sample Jr.", or "Sr." and "Jr."."""
+    one, two = _parse(name), _parse(other)
+    return bool(one and two) and one.generation != two.generation
+
+
 def can_be_one_name(name: str, other: str) -> bool:
     """Whether both can be the full name of one person, as it is or with initials."""
     return compare_names(name, other) in (Names.EQUAL, Names.POSSIBLE)

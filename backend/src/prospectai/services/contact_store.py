@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 
 import sqlalchemy as sa
@@ -380,16 +380,6 @@ def record_channel(
     return ChannelOutcome(channel, status)
 
 
-def _is_not_older(session: Session, contact: Contact, seen_at: datetime) -> bool:
-    """Whether a page was read on the day of the newest stored page about this person, or later."""
-    last = session.scalar(
-        sa.select(sa.func.max(Evidence.retrieved_at)).where(
-            Evidence.contact_id == contact.id, Evidence.contact_channel_id.is_(None)
-        )
-    )
-    return last is None or seen_at.astimezone(UTC).date() >= last.astimezone(UTC).date()
-
-
 def find_or_create_contact(
     session: Session,
     organization: Organization,
@@ -399,13 +389,11 @@ def find_or_create_contact(
     is_decision_maker: bool,
     profile_url: str | None = None,
     demo: bool = False,
-    seen_at: datetime | None = None,
 ) -> tuple[Contact, bool]:
     """The person of this name at the organization, new or stored.
 
-    Gaps are filled, and nothing that is stored is overwritten. Only with `seen_at`, the day on
-    which a page showed this title, a newer title takes the place of the stored one: somebody who
-    has left must not be greeted as the CTO.
+    Gaps are filled, and nothing that is stored is overwritten. When a newer title takes the place
+    of the stored one is decided in services/contact_titles.py.
     """
     normalized = normalize_name(full_name)
     contact = session.scalars(
@@ -414,14 +402,6 @@ def find_or_create_contact(
         )
     ).first()
     if contact is not None:
-        is_newer = (
-            seen_at is not None
-            and role_title
-            and role_title != contact.role_title
-            and _is_not_older(session, contact, seen_at)
-        )
-        if is_newer:
-            contact.role_title, contact.is_decision_maker = role_title, is_decision_maker
         contact.role_title = contact.role_title or role_title
         contact.profile_url = contact.profile_url or profile_url
         contact.is_decision_maker = contact.is_decision_maker or is_decision_maker

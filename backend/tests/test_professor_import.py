@@ -1211,11 +1211,11 @@ def test_result_with_every_kind_of_repeat_never_breaks(
 def test_title_of_the_newer_result_counts(onboarded: TestClient, session: Session) -> None:
     kim = person("Kim Example", "Group Leader", source_url=GROUP)
     (first,) = import_professors(onboarded, professor(contacts=[sam(own(SAM)), kim]))
-    kim["role_title"] = "PhD Coordinator"
+    kim["role_title"] = "PhD Coordinator"  # which does not say that they left
     newer = sam(own(SAM), role_title="Professor of Data Systems")
     (again,) = import_professors(onboarded, professor(contacts=[newer, kim]))
     assert again["prospect_id"] == first["prospect_id"]
     titles = {person.full_name: person.role_title for person in rows(session, Contact)}
-    assert titles == {"Sam Sample": "Professor of Data Systems", "Kim Example": "PhD Coordinator"}
+    assert titles == {"Sam Sample": "Professor of Data Systems", "Kim Example": "Group Leader"}
     people = eligibility(onboarded, first["prospect_id"])["people"]
-    assert [entry["rank_label"] for entry in people] == ["Contact for applications"]
+    assert [entry["rank_label"] for entry in people] == ["Professor or group leader"]
