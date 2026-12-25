@@ -44,6 +44,7 @@ packages = ["src/prospectai"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = ["one_app: the tests of a module share one app, which is reset before each of them"]
 filterwarnings = ["error::DeprecationWarning:prospectai.*"]
 
 [tool.ruff]

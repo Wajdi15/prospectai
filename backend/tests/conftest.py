@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
 import zlib
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from prospectai.config import Settings
+from prospectai.db.migrate import upgrade_to_head
+from prospectai.db.session import compact_database, create_db_engine
 from prospectai.main import create_app
 from prospectai.paths import AppPaths
 from prospectai.services.claude_cli import ClaudeCliStatus
@@ -35,21 +41,39 @@ Languages: English (native), Spanish (B2)
 """
 
 
-@pytest.fixture
-def settings(tmp_path: Path) -> Settings:
+def _settings_in(folder: Path) -> Settings:
     return Settings(
-        data_dir=tmp_path / "private-data",
-        exchange_dir=tmp_path / "exchange",
+        data_dir=folder / "private-data",
+        exchange_dir=folder / "exchange",
         max_upload_bytes=1024 * 1024,
         max_pdf_pages=3,
-        frontend_dist=tmp_path / "no-frontend",
+        frontend_dist=folder / "no-frontend",
     )
 
 
-@pytest.fixture
-def app_paths(settings: Settings) -> AppPaths:
+def _paths_of(settings: Settings) -> AppPaths:
     assert settings.data_dir and settings.exchange_dir
     return AppPaths(settings.data_dir.resolve(), settings.exchange_dir.resolve())
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return _settings_in(tmp_path)
+
+
+@pytest.fixture
+def shared_app(request: pytest.FixtureRequest) -> SharedApp | None:
+    """The app of the module, for the tests with the marker `one_app`."""
+    if request.node.get_closest_marker("one_app") is None:
+        return None
+    shared: SharedApp = request.getfixturevalue("app_of_the_module")
+    shared.reset()
+    return shared
+
+
+@pytest.fixture
+def app_paths(settings: Settings, shared_app: SharedApp | None) -> AppPaths:
+    return shared_app.paths if shared_app else _paths_of(settings)
 
 
 @pytest.fixture
@@ -107,21 +131,103 @@ class FakeWeb:
 
 
 @pytest.fixture
-def fake_web() -> FakeWeb:
-    return FakeWeb()
+def fake_web(shared_app: SharedApp | None) -> FakeWeb:
+    return shared_app.web if shared_app else FakeWeb()
+
+
+@pytest.fixture(scope="session")
+def migrated_database(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An empty database after all migrations, which take most of the time of a small test.
+
+    test_migrations.py and test_security.py start without one, as a new user does.
+    """
+    path = tmp_path_factory.mktemp("migrated") / "empty.sqlite3"
+    engine = create_db_engine(path)
+    upgrade_to_head(engine)
+    assert compact_database(engine)
+    engine.dispose()
+    return path
+
+
+def _make_app(
+    settings: Settings, paths: AppPaths, database: Path, secrets: MemorySecretStore, web: FakeWeb
+) -> FastAPI:
+    paths.ensure()
+    shutil.copyfile(database, paths.database_file)
+    return create_app(
+        settings,
+        paths=paths,
+        secret_store=secrets,
+        claude_detector=lambda: ClaudeCliStatus(installed=False, note="fake detector"),
+        http_client=web.client(),
+    )
+
+
+class SharedApp:
+    """One app for many small cases, which starts each of them like a new one.
+
+    `reset` brings back the empty database and the files of the first start, and forgets
+    everything that the app keeps in memory.
+    """
+
+    def __init__(self, folder: Path, database: Path) -> None:
+        settings = _settings_in(folder)
+        self.paths = _paths_of(settings)
+        self.web = FakeWeb()
+        self._database = database
+        self._secrets = MemorySecretStore()
+        self.app = _make_app(settings, self.paths, database, self._secrets, self.web)
+        self.client = TestClient(self.app, base_url=BASE_URL, headers=API_HEADERS)
+        self._first_files = {path: path.read_bytes() for path in self._files()}
+
+    def _files(self) -> list[Path]:
+        kept = (self.paths.db_dir, self.paths.logs_dir)
+        roots = (self.paths.data_root, self.paths.exchange_root)
+        found = [path for root in roots for path in root.rglob("*") if path.is_file()]
+        return [path for path in found if path.parent not in kept]
+
+    def reset(self) -> None:
+        state = self.app.state
+        with (
+            closing(sqlite3.connect(self._database)) as empty,
+            closing(state.engine.raw_connection()) as current,
+        ):
+            empty.backup(current.driver_connection)
+        for path in self._files():
+            if path not in self._first_files:
+                path.unlink()
+        for path, content in self._first_files.items():
+            path.write_bytes(content)
+        self.web.routes.clear()
+        self.web.requests.clear()
+        self._secrets._values.clear()
+        state.robots_cache._cache.clear()
+        state.claude_status_cache.clear()
+        self.client.cookies.clear()
+
+
+@pytest.fixture(scope="module")
+def app_of_the_module(
+    tmp_path_factory: pytest.TempPathFactory, migrated_database: Path
+) -> Iterator[SharedApp]:
+    shared = SharedApp(tmp_path_factory.mktemp("shared"), migrated_database)
+    with shared.client:
+        yield shared
 
 
 @pytest.fixture
 def client(
-    settings: Settings, app_paths: AppPaths, secret_store: MemorySecretStore, fake_web: FakeWeb
+    settings: Settings,
+    app_paths: AppPaths,
+    secret_store: MemorySecretStore,
+    fake_web: FakeWeb,
+    migrated_database: Path,
+    shared_app: SharedApp | None,
 ) -> Iterator[TestClient]:
-    app = create_app(
-        settings,
-        paths=app_paths,
-        secret_store=secret_store,
-        claude_detector=lambda: ClaudeCliStatus(installed=False, note="fake detector"),
-        http_client=fake_web.client(),
-    )
+    if shared_app is not None:
+        yield shared_app.client
+        return
+    app = _make_app(settings, app_paths, migrated_database, secret_store, fake_web)
     with TestClient(app, base_url=BASE_URL, headers=API_HEADERS) as test_client:
         yield test_client
 

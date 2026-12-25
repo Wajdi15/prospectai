@@ -67,6 +67,8 @@ from tests.test_professor_import import (
 )
 from tests.test_startup_import import KNOWN, NO_WAY, email, import_into, page, person, proof, rows
 
+pytestmark = pytest.mark.one_app
+
 INSTITUTE = {"name": "Institute of Computer Science", "url": f"https://{HOST}/institute"}
 SARA_PAGE = f"https://{HOST}/people/sara-sample"
 SARA = f"sara.sample@{HOST}"

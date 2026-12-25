@@ -58,6 +58,8 @@ from tests.test_startup_import import (
     startup,
 )
 
+pytestmark = pytest.mark.one_app
+
 SAM_ACME = "sam.sample@acme.example.com"
 SAMUEL_ACME = "samuel.sample@acme.example.com"
 JOBS = "jobs@acme.example.com"
