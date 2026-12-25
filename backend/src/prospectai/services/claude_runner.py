@@ -35,14 +35,29 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from prospectai.db.base import utcnow
-from prospectai.db.enums import QuotaPeriod, ResearchAgent, ResearchMode, ResearchRunStatus
+from prospectai.db.enums import (
+    DIRECT_KINDS,
+    ProspectKind,
+    QuotaPeriod,
+    ResearchAgent,
+    ResearchMode,
+    ResearchRunStatus,
+)
 from prospectai.db.models import ResearchRun
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import DraftResult
-from prospectai.schemas.research import ResearchResultDocument
+from prospectai.schemas.research import (
+    AGENT_KIND,
+    DIRECT_ITEM_FIELDS,
+    GROWTH_SIGNS,
+    RESEARCH_WORK,
+    ResearchResultDocument,
+)
 from prospectai.schemas.resume import ResumeResult, ReviewResult
 from prospectai.services.claude_cli import ClaudeCliStatus, child_environment, resolve_executable
+from prospectai.services.draft_tasks import DraftTaskError, ensure_startable
+from prospectai.services.drafts import DraftError
 from prospectai.services.preferences import ResearchPreferences, load_preferences
 from prospectai.services.research_import import (
     ResultFileError,
@@ -127,6 +142,40 @@ RESULT_MODELS: dict[ResearchAgent, type[BaseModel]] = {
 }
 
 
+def _fit_to_kind(schema: dict[str, Any], kind: ProspectKind) -> None:
+    """Offer an agent only what its results can have.
+
+    A contact form rejects a job, for example, and a publication is no growth sign of a startup.
+    The descriptions are replaced too: in the models they are written for all kinds.
+    """
+    definitions = schema["definitions"]
+    item = definitions["ResultItem"]
+    if kind not in DIRECT_KINDS:
+        item["description"] = (
+            "One opportunity: a job posting, a client need or a research position."
+        )
+        for name in DIRECT_ITEM_FIELDS:
+            del item["properties"][name]
+        for name in ("ResultSignal", "SignalType", "ResultGroup", "ApplicationPolicy"):
+            del definitions[name]
+        definitions["ResultChannel"]["properties"]["type"]["enum"].remove("contact_form")
+    elif kind == ProspectKind.STARTUP:
+        item["description"] = "One startup to write to although no job is advertised."
+        del item["properties"]["group"]
+        del definitions["ResultGroup"]
+        signal = definitions["ResultSignal"]
+        signal["description"] = "The published growth sign of the startup."
+        del signal["properties"]["year"]
+        definitions["SignalType"]["enum"] = [sign.value for sign in GROWTH_SIGNS]
+    elif kind == ProspectKind.PROFESSOR:
+        item["description"] = "One professor to write to although no job is advertised."
+        signal = definitions["ResultSignal"]
+        signal["description"] = "One publication or funded project of the professor."
+        del signal["properties"]["date"]
+        definitions["SignalType"]["description"] = "What kind of work it is."
+        definitions["SignalType"]["enum"] = [work.value for work in RESEARCH_WORK]
+
+
 def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) -> dict[str, Any]:
     """A draft-07 version of the result schema without constraints Claude does not support.
 
@@ -151,6 +200,8 @@ def structured_output_schema(agent: ResearchAgent = ResearchAgent.JOB_HUNTER) ->
 
     model = RESULT_MODELS.get(agent, ResearchResultDocument)
     schema = simplify(model.model_json_schema())
+    if agent in AGENT_KIND:
+        _fit_to_kind(schema, AGENT_KIND[agent])
     return {"$schema": "http://json-schema.org/draft-07/schema#", **schema}
 
 
@@ -343,6 +394,11 @@ class ClaudeRunner:
             raise ClaudeRunnerError("This run came from a public source, not from Claude.")
         if run.status not in (ResearchRunStatus.EXPORTED, ResearchRunStatus.FAILED):
             raise ClaudeRunnerError(f"A run with status '{run.status.value}' cannot be started.")
+        if run.agent == ResearchAgent.EMAIL_WRITER:
+            try:
+                ensure_startable(session, preferences.outreach, run)
+            except (DraftTaskError, DraftError) as exc:
+                raise ClaudeRunnerError(str(exc)) from exc
         usage = QuotaGuard(session, USAGE_ID, QuotaPeriod.DAY).usage()
         if usage.request_count >= preferences.claude_max_runs_per_day:
             raise ClaudeRunnerError(

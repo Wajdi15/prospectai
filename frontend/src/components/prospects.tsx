@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { KIND_PLURALS } from "@/components/research";
 import { Button } from "@/components/ui/button";
 import { Badge, Input, Label, Select } from "@/components/ui/form";
 import type {
@@ -29,9 +30,7 @@ export const STATUSES = Object.keys(STATUS_LABELS) as ProspectStatus[];
 export const OPEN_STATUSES = STATUSES.filter((s) => s !== "rejected" && s !== "archived");
 
 export const CAMPAIGN_KIND_LABELS: Record<CampaignKind, string> = {
-  job: "Jobs",
-  client: "Clients",
-  research: "Research",
+  ...KIND_PLURALS,
   mixed: "Mixed",
 };
 

@@ -17,11 +17,7 @@ export interface Qualification {
   source: "cv" | "manual";
 }
 
-export interface DailyTargets {
-  job: number;
-  client: number;
-  research: number;
-}
+export type DailyTargets = Record<ProspectKind, number>;
 
 export interface CvInfo {
   original_name: string;
@@ -169,7 +165,7 @@ export interface DataLocations {
   remote_processing_note: string;
 }
 
-export type ProspectKind = "job" | "client" | "research";
+export type ProspectKind = "job" | "client" | "research" | "startup" | "professor";
 export type RunStatus = "pending" | "exported" | "running" | "imported" | "failed" | "cancelled";
 export type ChannelType =
   | "published_professional_email"
@@ -177,7 +173,8 @@ export type ChannelType =
   | "verified_email"
   | "unverified_email"
   | "application_url"
-  | "business_phone";
+  | "business_phone"
+  | "contact_form";
 
 export interface AgentInfo {
   id: string;
@@ -185,6 +182,16 @@ export interface AgentInfo {
   description: string;
   kind: ProspectKind | null;
   runs_research: boolean;
+  /** What the user must choose from before a run. Empty: the agent does not ask for it. */
+  positions: { id: string; label: string }[];
+  fields: string[];
+  max_count: number;
+  /** Where a run goes when no campaign is chosen. Null: the run makes one from the profile. */
+  default_campaign_id: number | null;
+  /** How many results a run without a number asks for. Null: one per named organization. */
+  default_count: number | null;
+  /** The same for each campaign that can be chosen, by its id. */
+  campaign_counts: Record<number, number>;
 }
 
 export interface ItemReport {
@@ -206,6 +213,10 @@ export interface ResearchRun {
   task_id: string | null;
   task_file: string | null;
   result_file: string | null;
+  /** What the user looked for, in words. Null for agents that do not ask for it. */
+  position: string | null;
+  /** The chosen research fields. Empty for agents that do not use them. */
+  fields: string[];
   requested_count: number;
   imported_count: number;
   duplicate_count: number;
@@ -228,6 +239,9 @@ export interface RunCreate {
   countries?: string[];
   organizations?: string[];
   campaign_id?: number;
+  position?: string;
+  /** In the order of choosing: the email template names the first one in its subject. */
+  fields?: string[];
 }
 
 export interface RunPrompt {
@@ -256,11 +270,7 @@ export interface ResearchSettings {
   claude_max_runs_per_day: number;
 }
 
-export interface KindCounts {
-  job: number;
-  client: number;
-  research: number;
-}
+export type KindCounts = Record<ProspectKind, number>;
 
 export interface ResearchSummary {
   today: KindCounts;
@@ -366,6 +376,17 @@ export interface Activity {
   resume_version: number | null;
 }
 
+/** The published growth sign of a startup, or the research work of a professor. */
+export interface DirectSignal {
+  type: "funding" | "launch" | "growing_team" | "publication" | "project";
+  title: string;
+  url: string;
+  date: string | null;
+  year: number | null;
+}
+
+export type ApplicationPolicy = "email_ok" | "page_only" | "no_unsolicited";
+
 export interface ProspectDetail extends ProspectRow {
   eligibility_reasons: string[];
   follow_up_at: string | null;
@@ -381,6 +402,8 @@ export interface ProspectDetail extends ProspectRow {
   organization: {
     id: number;
     name: string;
+    /** The university of a research group. Null for every other organization. */
+    parent_name: string | null;
     org_type: string;
     country: string | null;
     domain: string | null;
@@ -395,6 +418,14 @@ export interface ProspectDetail extends ProspectRow {
   evidence: Evidence[];
   contacts: Contact[];
   channels: Channel[];
+  /** For startups and professors. Null when missing, or when the stored value cannot be read. */
+  signal: DirectSignal | null;
+  position: string | null;
+  fields: string[];
+  application_policy: ApplicationPolicy | null;
+  application_policy_quote: string | null;
+  /** The page with that sentence. */
+  application_policy_url: string | null;
 }
 
 export interface ProspectQuery {
@@ -421,7 +452,7 @@ export interface ProspectFilterOptions {
 
 export type ScoreKey = "fit" | "relevance" | "evidence" | "location" | "freshness";
 export type Weights = Record<ScoreKey, number>;
-export type CampaignKind = "job" | "client" | "research" | "mixed";
+export type CampaignKind = ProspectKind | "mixed";
 export type CampaignStatus = "active" | "paused" | "archived";
 
 export interface ScoringCriterion {
@@ -522,16 +553,44 @@ export type ActivityKind =
 
 export interface ChannelEligibility {
   channel_id: number;
+  /** Whose channel it is. Two people can have the same name. */
+  contact_id: number | null;
   contact_name: string | null;
   contact_role: string | null;
+  /** This person counts as on the do-not-contact list. */
+  do_not_contact: boolean;
+  /** Set when the entry is on somebody they can be, and not on them. */
+  do_not_contact_reason: string | null;
+  channel_type: ChannelType;
   value: string;
   source_url: string;
+  /** Order in which to write. Job and research prospects have one rank for everything. */
+  rank: number;
+  rank_label: string;
   status: EligibilityStatus;
   form: "email" | "application_page" | "none";
   reasons: string[];
   requirements: Requirement[];
   open_draft_id: number | null;
   is_demo: boolean;
+}
+
+/** Somebody who was found without a published way to reach them. */
+export interface PersonWithoutAddress {
+  name: string;
+  role: string | null;
+  source_url: string | null;
+  rank: number;
+  rank_label: string;
+  do_not_contact: boolean;
+  do_not_contact_reason: string | null;
+}
+
+/** The draft or waiting run to finish before another message can be written there. */
+export interface OpenMessage {
+  reason: string;
+  draft_id: number | null;
+  run_id: number | null;
 }
 
 export interface Eligibility {
@@ -541,11 +600,25 @@ export interface Eligibility {
   reasons: string[];
   checked_at: string;
   channels: ChannelEligibility[];
+  suggested_channel_id: number | null;
+  /** The name in the greeting of a message to the suggested channel. */
+  greets: string | null;
+  people: PersonWithoutAddress[];
+  /** Only for startups and professors. It may belong to another prospect at the same place. */
+  open_message: OpenMessage | null;
 }
 
+export interface ResumeChoice {
+  id: number;
+  version: number;
+  language: ResumeLanguage;
+}
+
+/** Lists leave out what needs the facts and files: the choices, the problem and the PDF to add. */
 export interface Draft {
   id: number;
   prospect_id: number;
+  prospect_kind: ProspectKind;
   prospect_title: string;
   organization_name: string | null;
   campaign_id: number;
@@ -559,10 +632,19 @@ export interface Draft {
   subject: string;
   body: string;
   closing: string;
+  resume_id: number | null;
+  /** Empty unless a résumé can be attached. A chosen one that was changed since is missing. */
+  resume_choices: ResumeChoice[];
+  /** Why the chosen résumé cannot go out as it is. */
+  resume_problem: string | null;
+  /** The file to add by hand on the page of a startup or professor. */
+  pdf_to_add: ResumeChoice | null;
   status: DraftStatus;
   language: string;
   evidence_ids: number[];
   requirements: Requirement[];
+  /** Sentences the user must confirm before approving. */
+  warnings: string[];
   created_at: string;
   updated_at: string;
   approved_at: string | null;
@@ -605,6 +687,7 @@ export interface RuleRow {
 export interface OutreachRules {
   reviewed: string;
   client_cooldown_days: number;
+  direct_cooldown_days: number;
   outcomes: Record<RuleOutcome, string>;
   requirements: Record<Requirement, string>;
   rules: RuleRow[];
@@ -820,6 +903,7 @@ export interface ResumeVerdict {
 export interface Resume {
   id: number;
   prospect_id: number;
+  kind: ProspectKind | null;
   title: string;
   organization: string | null;
   version: number;
@@ -1020,8 +1104,8 @@ export const api = {
     request<OutreachRules>(`/api/outreach/rules/${encodeURIComponent(country)}`, {
       method: "DELETE",
     }),
-  setCooldown: (days: number) =>
-    request<OutreachRules>("/api/outreach/settings", json("PUT", { client_cooldown_days: days })),
+  setCooldowns: (data: { client_cooldown_days: number; direct_cooldown_days: number }) =>
+    request<OutreachRules>("/api/outreach/settings", json("PUT", data)),
   suppression: () => request<SuppressionEntry[]>("/api/outreach/suppression"),
   addSuppression: (data: {
     kind: SuppressionKind;
@@ -1041,9 +1125,19 @@ export const api = {
       "/api/drafts/claude",
       json("POST", { prospect_id: prospectId, channel_id: channelId, mode }),
     ),
-  updateDraft: (id: number, data: { subject?: string; body?: string }) =>
-    request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
-  approveDraft: (id: number) => request<Draft>(`/api/drafts/${id}/approve`, { method: "POST" }),
+  /**
+   * `updated_at` is the version that the user saw: saving and approving are refused (409) when the
+   * draft was changed since. Without `resume_id` the résumé stays as it is; null means no résumé.
+   */
+  updateDraft: (
+    id: number,
+    data: { updated_at: string; subject?: string; body?: string; resume_id?: number | null },
+  ) => request<Draft>(`/api/drafts/${id}`, json("PATCH", data)),
+  approveDraft: (id: number, updatedAt: string, confirmWarnings = false) =>
+    request<Draft>(
+      `/api/drafts/${id}/approve`,
+      json("POST", { updated_at: updatedAt, ...(confirmWarnings && { confirm_warnings: true }) }),
+    ),
   exportDraft: (id: number) => request<DraftExport>(`/api/drafts/${id}/export`, { method: "POST" }),
   downloadEml: (id: number) => download(`/api/drafts/${id}/export.eml`, "POST"),
   markSent: (id: number, sentAt?: string) =>

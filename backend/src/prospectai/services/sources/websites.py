@@ -12,6 +12,8 @@ Rules:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
@@ -25,9 +27,11 @@ from prospectai.services.html_extract import (
     find_job_boards,
     find_phones,
     is_career_url,
+    is_contact_url,
     parse_page,
 )
 from prospectai.services.http_client import (
+    HTML_TYPES,
     REDIRECT_CODES,
     BlockedUrlError,
     FetchResult,
@@ -41,7 +45,6 @@ MAX_PAGES = 6
 MAX_PAGE_BYTES = 3_000_000
 MAX_HOPS = 5
 DEFAULT_DELAY = 1.0
-HTML_TYPES = ("text/html", "application/xhtml+xml")
 # Terms of service forbid automated access, or the content is about people, not
 # organizations. ProspectAI never fetches these, whatever robots.txt says.
 DENIED_DOMAINS = (
@@ -49,11 +52,45 @@ DENIED_DOMAINS = (
     "youtube.com", "xing.com", "indeed.com", "glassdoor.com", "stepstone.de", "monster.com",
     "google.com", "crunchbase.com", "zoominfo.com", "apollo.io", "rocketreach.co",
 )  # fmt: skip
+# Profiles that people, or a program, write about researchers. They are no source for a startup
+# or professor, but ResearchGate and Academia.edu are also employers with websites and postings.
+RESEARCH_NETWORKS = ("researchgate.net", "academia.edu")
+_GOOGLE_SCHOLAR = re.compile(r"(?:^|\.)scholar\.google\.[a-z]{2,3}(?:\.[a-z]{2})?$")
+
+
+# Sites where the path names the owner, as in "github.com/<name>". A page there is never an
+# organization's own website: its host says nothing about who they are. What belongs here are
+# whole hosts with pages of many owners, without "www.". Sites that give every owner a host of
+# their own do not belong here: "<name>.github.io" and "<name>.notion.site" are own websites.
+SHARED_HOSTS = frozenset({
+    # Code
+    "github.com", "gist.github.com", "gitlab.com", "bitbucket.org", "codeberg.org",
+    "sourceforge.net", "huggingface.co",
+    # Pages and lists of links
+    "notion.so", "linktr.ee", "beacons.ai", "bio.link", "about.me", "t.me",
+    # Articles and newsletters
+    "medium.com", "substack.com", "dev.to", "hashnode.com",
+    # Directories and crowdfunding
+    "producthunt.com", "wellfound.com", "angel.co", "f6s.com", "kickstarter.com",
+    "indiegogo.com", "patreon.com", "ko-fi.com",
+    # Career pages of many companies
+    "jobs.lever.co", "boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.ashbyhq.com",
+    "apply.workable.com", "careers.smartrecruiters.com", "join.com",
+})  # fmt: skip
+
+
+def _is_at(host: str, domains: Iterable[str]) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def is_never_fetched(host: str) -> bool:
+    return _is_at(host.lower().rstrip("."), DENIED_DOMAINS)
 
 
 def is_denied_host(host: str) -> bool:
+    """Whether a page there is no source for a startup or professor."""
     host = host.lower().rstrip(".")
-    return any(host == d or host.endswith("." + d) for d in DENIED_DOMAINS)
+    return _is_at(host, (*DENIED_DOMAINS, *RESEARCH_NETWORKS)) or bool(_GOOGLE_SCHOLAR.search(host))
 
 
 def same_site(host: str, domain: str) -> bool:
@@ -81,6 +118,8 @@ class SiteFindings:
     emails: list[tuple[FoundEmail, ReadPage]] = field(default_factory=list)
     phones: list[tuple[FoundPhone, ReadPage]] = field(default_factory=list)
     career_pages: list[ReadPage] = field(default_factory=list)
+    # Contact pages with a form to write a message in.
+    contact_forms: list[ReadPage] = field(default_factory=list)
     job_boards: dict[str, set[str]] = field(default_factory=dict)
 
 
@@ -98,7 +137,7 @@ class WebsiteReader:
             except ValueError:
                 visits.append(PageVisit(current, "error", "Not a valid URL."))
                 return None
-            if is_denied_host(host):
+            if is_never_fetched(host):
                 visits.append(PageVisit(current, "denied", "Site terms forbid automated access."))
                 return None
             if domain is not None and not same_site(host, domain):
@@ -178,6 +217,12 @@ class WebsiteReader:
                     findings.phones.append((phone, read))
             if is_career_url(read.page.url):
                 findings.career_pages.append(read)
+            if (
+                read.page.has_message_form
+                and is_contact_url(read.page.url)
+                and domain not in SHARED_HOSTS  # there it is the form of the host
+            ):
+                findings.contact_forms.append(read)
             for source, boards in find_job_boards(read.page).items():
                 findings.job_boards.setdefault(source, set()).update(boards)
         return findings

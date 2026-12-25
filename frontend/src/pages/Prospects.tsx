@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { DemoBadge, formatDate, KIND_LABELS } from "@/components/research";
+import { DemoBadge, formatDate, KIND_LABELS, KIND_PLURALS, labelOf } from "@/components/research";
 import { OPEN_STATUSES, ScoreBadge, STATUS_LABELS, STATUSES } from "@/components/prospects";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -170,9 +170,11 @@ export function ProspectsPage() {
             onChange={(e) => setKind(e.target.value as ProspectKind | "")}
           >
             <option value="">All</option>
-            <option value="job">Jobs</option>
-            <option value="client">Clients</option>
-            <option value="research">Research</option>
+            {Object.entries(KIND_PLURALS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </Select>
         </div>
         <div className="space-y-1">
@@ -348,7 +350,7 @@ export function ProspectsPage() {
                         <Link className="text-primary hover:underline" to={`/prospects/${row.id}`}>
                           {row.title ?? `Prospect #${row.id}`}
                         </Link>{" "}
-                        <Badge variant="outline">{KIND_LABELS[row.kind]}</Badge>{" "}
+                        <Badge variant="outline">{labelOf(KIND_LABELS, row.kind)}</Badge>{" "}
                         {row.is_demo && <DemoBadge />}
                       </td>
                       <td className="py-2 pr-3">{row.organization_name ?? "—"}</td>

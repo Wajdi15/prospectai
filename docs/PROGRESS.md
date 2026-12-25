@@ -1,7 +1,7 @@
 # Progress checklist
 
 A box is ticked only when its acceptance criterion has been checked by a test or
-a command, and the evidence is listed. Phases 7 and 8 are described in
+a command, and the evidence is listed. Phases 8 and 9 are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Phase 1: Foundation (complete, 2026-12-15)
@@ -26,7 +26,7 @@ a command, and the evidence is listed. Phases 7 and 8 are described in
 ### Not verified in Phase 1
 
 * `scripts/setup.sh` and `start.sh` have not been run on macOS or Linux yet. CI covers the
-  backend on all three OSes, and full install tests are Phase 7.
+  backend on all three OSes, and full install tests are Phase 8.
 * gitleaks was not run locally (not installed on the development machine). It runs in CI
   and in pre-commit.
 * Keyring storage was tested with an in-memory store, not the real OS keychain.
@@ -134,7 +134,7 @@ Backend: 354 tests pass, ruff clean. Frontend: 26 tests pass, build succeeds.
 ### Not verified in Phase 4
 
 * Scores were checked against the demo data and the tests. How useful they are on real
-  results will only show in the Phase 8 benchmark.
+  results will only show in the Phase 9 benchmark.
 * Performance with many thousands of prospects was not measured. Rescoring runs in the
   request; a large database may make profile saves slow.
 * Exports were opened in a CSV reader in tests, not in Excel, LibreOffice or Numbers.
@@ -245,6 +245,58 @@ A whole-branch review found the problems below. Each was fixed with a regression
 | Approved facts could not be edited or deleted; rejected facts were lost | Edit, reject, delete and restore on the Facts page | `test_facts_api.py`, `Phase6.test.tsx` |
 | Résumés were written for postings that are gone | HTTP 404 or 410 refuses the résumé | `test_resume_postings.py`, `test_resume_api.py` |
 | A run left running when the app closed blocked approval for good | Such runs are failed at the next start, and one without a process can be cancelled | `test_claude_runner.py`, `test_resume_guards.py` |
+
+## Phase 7: Direct applications (built, live searches open, 2026-12-24)
+
+Startups and professors to write to although no job is advertised.
+
+| # | Task | Acceptance criterion | Evidence | Status |
+|---|---|---|---|---|
+| 7.1 | Data model and migration | Research groups point to their university, prospects keep the position and fields searched for, opportunities keep the growth sign or research work and the stated application policy, drafts keep the attached résumé and the warnings. The migration keeps existing rows, matches the models, and downgrades only when no startup or professor prospect is left. Stored values that cannot be read count as missing. | `tests/test_migrations.py`, `tests/test_models.py`, `tests/test_direct_schemas.py` | [x] |
+| 7.2 | Startup Hunter and Professor Hunter | A run needs a position, and a target role (startups) or at least one research field (professors). It asks for 5 results by default and at most 10. The task has only the profile fields the agent needs, never name, contact details, current country, work authorization or profile summary, and names the startups and groups already known. Tasks of the other agents are unchanged. | `tests/test_direct_runs.py`, `tests/test_profile_api.py`, `tests/test_claude_runner.py` | [x] |
+| 7.3 | Import of startups | Refused with a reason: no growth sign with a source, no date, older than 183 days or in the future, no website of their own, or no published way to reach them. A startup that is already stored is reported as a duplicate and only adds evidence, people and channels. Fields about an advertised job are dropped. People from LinkedIn are left out with a warning. A stated policy without a quote is dropped. A person found again under another spelling is the stored one only with the same address or page, and a newer title replaces the old one. | `tests/test_startup_import.py`, `tests/test_startup_flow.py` | [x] |
+| 7.4 | Import of professors | Refused with a reason: no research work with a source, work older than the two years before this one, no official university page, no named professor or group leader, or a name that cannot be told apart from another one. Two professors of one university stay two prospects, and the same professor is stored once. So is a university whose websites are on several subdomains. | `tests/test_professor_import.py`, `tests/test_professor_identity.py`, `tests/test_identity.py`, `tests/test_professor_flow.py` | [x] |
+| 7.5 | Who to write to | Titles in English, French and German and the kinds of address give one fixed order for startups, professors and clients. People with other roles, addresses of unknown owners and general addresses of a university are never suggested. Recruiters of other companies are not suggested either. A startup shows only the application page of its own result or the careers page that the website scan found. Clients keep their country rules, and job prospects keep their order. | `tests/test_contact_order.py`, `tests/test_direct_limits.py` | [x] |
+| 7.6 | Limits | One open message per startup or group. A waiting period (90 days by default, can be turned off) after a sent message, also in other groups for whoever leads the group and for any personal address that was written to. Advertised jobs never wait. A stated policy leaves only the application page. The do-not-contact list covers a university with its groups, and a group whose leaders are listed. The limits are checked again when a draft is finished or a late result arrives. | `tests/test_direct_limits.py`, `tests/test_professor_identity.py` | [x] |
+| 7.7 | Email text and warnings | A template for each position, a greeting without a gender or a guessed title, and warnings in three languages for sentences about an advertised job, about something read or about an attachment that is not there. Approval needs a confirmation, and every edit asks again. For every kind of prospect, a text that names or greets a listed person is refused, and their last name alone needs a confirmation. Only the version that was shown can be approved or saved. | `tests/test_direct_text.py`, `tests/test_named_in_text.py`, `tests/test_outreach.py`, `Phase5.test.tsx`, `Phase7.test.tsx` | [x] |
+| 7.8 | Email Writer task | The task has only evidence about this startup or group. It has no email address, no phone number, no name of a listed person, and nothing about an advertised job or another group. In tasks for job, client and research prospects the names of listed people, email addresses and phone numbers are taken out of every text too. Dates and reference numbers stay. | `tests/test_direct_email_task.py`, `tests/test_dates_and_references.py`, `tests/test_listed_people.py` | [x] |
+| 7.9 | Résumé in the email file | The newest prepared résumé that still fits the approved facts is selected, and others are not offered. The file carries the PDF and one line in the language of the draft. The export stops when the résumé changed, no longer fits the facts or was built again after the email was approved, or when its PDF is missing, damaged or larger than 5 MB. Drafts for jobs never get an attachment. The timeline records the résumé sent. | `tests/test_draft_attachments.py`, `tests/test_attached_resume.py` | [x] |
+| 7.10 | Résumé without a posting | At most 4 pages of the startup or group are read, robots.txt and denied hosts are respected, and pages of other groups and lists of people are never used. With too little text the stored text is used, then the résumé is refused. Topics pre-select matching facts and are never facts themselves. The task has no email address, no phone number and no name of a listed person. | `tests/test_organization_copy.py`, `tests/test_direct_resumes.py` | [x] |
+| 7.11 | Website scan and register | Contact pages with a message form are stored and used only for startups and professors. Research groups and startups on a shared site are not scanned. The register lookup of a group uses its university. | `tests/test_websites.py`, `tests/test_professor_import.py` | [x] |
+| 7.12 | Scoring | Startups and professors have their own rules for relevance and freshness. Scores of job, client and research prospects are unchanged. | `tests/test_scoring.py` | [x] |
+| 7.13 | Demo | One demo startup and one demo professor, and one refused item in each set, with a reason. Loading works without a target role and on the first day of a year. Starting a résumé or an email from them makes no network request. Removing the demo leaves no row in any table and no file. | `tests/test_demo_and_prospects.py` | [x] |
+| 7.14 | Frontend | Search form with position and fields, the number of Claude runs of a full round, "Who to write to", growth sign and research, confirmation of marked sentences, choice of the résumé, waiting period in Settings, and both kinds in lists, filters and targets. | `npm test` (`Phase7.test.tsx`), `npm run build` | [x] |
+| 7.15 | People on the do-not-contact list | For every kind of prospect: a listed person is blocked with all addresses, also under another spelling, a short form or any title, in an address stored without a name, and in one stored with the wrong person. No email greets or names them. Somebody with the same last name and another first name stays usable. A relative or namesake whose name can be the same is blocked until the entry is removed, which frees everything. Checked up to the email file, with the entry made before and after the import. | `tests/test_listed_people.py`, `tests/test_listed_names.py`, `tests/test_listed_addresses.py`, `tests/test_named_in_text.py`, `tests/test_identity.py` | [x] |
+| 7.16 | Links in results | A link that a browser could read in another way than ProspectAI (backslash, spaces, invisible signs, user information, a host in disguise) is refused for every agent. Links stored before that break no page, list, draft, email file or export. | `tests/test_normalize.py`, `tests/test_stored_links.py` | [x] |
+| 7.17 | Docs | OUTREACH, RESUME, PRIVACY, CLAUDE_SETUP, DATABASE, SCORING, SOURCES, ARCHITECTURE, ROADMAP and README updated. | Files present; `python scripts/privacy_audit.py` | [x] |
+
+Backend: 5516 tests pass, ruff clean. Frontend: 195 tests pass, build succeeds.
+
+Check in the running app (2026-12-24 and 2026-12-25): done by hand in a browser, on a test copy
+with fictional data and prepared results instead of Claude. Seen to work: the search forms with
+position and research fields, the order in "Who to write to", a draft from a template, the task for
+Claude without the user's name or any address, a résumé built with pdflatex and attached to the
+email file, the stop after a fact was corrected or the résumé was built again, the warning about a
+missing attachment, the text for an application page, the waiting period after "I sent it", the
+do-not-contact list with other spellings of a listed name, and the pages at phone width.
+
+### Not verified in Phase 7
+
+* No real search with Claude was run for startups or professors. The agents were tested with
+  fixed results and a fake CLI only, so how many good results a run finds is not known.
+* No real email and no real résumé was written by Claude for a startup or professor.
+* The email file with the résumé was not opened in a mail program. Tests read it with Python's
+  email parser only.
+* Reading pages of startups and groups, for the website scan and for the copy a résumé is
+  tailored to, was tested with a fake web only.
+* Only what "Check in the running app" above names was looked at in a browser.
+* That a startup is at most 10 years old and has fewer than 250 employees is asked of Claude. The
+  import does not check it.
+* The patterns that mark doubtful sentences were tested with example sentences. They can miss a
+  sentence or mark a harmless one.
+* The word lists for roles cover English, French and German. Other titles are listed as "Other".
+* The legal basis in [OUTREACH.md](OUTREACH.md#why-the-country-rules-do-not-apply) is an
+  interpretation and was not checked by a lawyer.
 
 ## Security review before the first public release (2026-12-16)
 

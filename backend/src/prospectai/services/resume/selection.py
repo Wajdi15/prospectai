@@ -1,7 +1,8 @@
 """Pre-select the approved fact statements most relevant to a posting (spec 3.3).
 
 Purely local and deterministic: statements are ranked by overlap with the posting's
-requirements, then capped. The user can change the selection before anything is written.
+requirements (or, without a posting, the organization's topics), then capped. The user can
+change the selection before anything is written.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ MAX_STATEMENTS = 40
 MAX_ENTRIES = 12
 MIN_WORD_CHARS = 4
 TECHNOLOGY_POINTS = 2
-WEIGHTS = {"required": 3, "responsibility": 2, "preferred": 1, "other": 0}
+WEIGHTS = {"required": 3, "responsibility": 2, "preferred": 1, "other": 0, "topic": 2}
 
 _WORDS = re.compile(r"[^\W\d_]+")
 

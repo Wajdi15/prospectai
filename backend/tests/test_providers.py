@@ -13,6 +13,7 @@ from prospectai.db.models import Contact, ContactChannel, Organization
 from prospectai.services.normalize import normalize_email
 from prospectai.services.sources.verifalia import parse_job
 from tests.conftest import FakeWeb
+from tests.direct_data import make_startup
 from tests.source_data import add_organization, enable
 
 HUNTER = "https://api.hunter.io/v2"
@@ -107,6 +108,19 @@ def test_hunter_keeps_found_addresses_and_confirms_them_on_the_page(
     reported = channels["hello@acme.example.com"]
     assert reported.channel_type == ChannelType.UNVERIFIED_EMAIL
     assert reported.organization_id == org
+
+
+def test_hunter_searches_for_a_startup_with_its_own_site(
+    onboarded: TestClient, session: Session, fake_web: FakeWeb
+) -> None:
+    """One on a site shared with others is refused, see tests/test_websites.py."""
+    fake_web.add(f"{HUNTER}/account", json_body=hunter_account(15))
+    fake_web.add(f"{HUNTER}/domain-search", json_body=DOMAIN_SEARCH)
+    enable(onboarded, "hunter", api_key=FAKE_KEY)
+    startup = make_startup(session, website_url="https://acme.example.com/product")
+    response = onboarded.post(f"/api/organizations/{startup.organization_id}/hunter")
+    assert response.status_code == 200, response.text
+    assert response.json()["created"] == 2
 
 
 def test_hunter_stops_before_searching_when_the_allowance_is_used_up(

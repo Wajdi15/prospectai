@@ -31,8 +31,11 @@ no telemetry.
    sources/: job_boards · registries · cordis · websites · hunter · verifalia · quota
    scoring · prospect_service · evidence_queries · exports
    outreach_rules · eligibility · suppression · drafts · draft_tasks · tracking
+   contact_order · direct · direct_import · direct_text · draft_attachments
+   identity · listed_people · page_address · research_fields
    resume/: facts · import_cv · import_github · import_portfolio · template · latex · build
-            postings · requirements · selection · writer · checks · resumes · review
+            postings · organization_copy · requirements · selection · writer · checks
+            resumes · review · contact
         │
         ▼
  Persistence: SQLAlchemy 2 + SQLite + Alembic             backend/src/prospectai/db/
@@ -87,7 +90,7 @@ backend/src/prospectai/
   cv/                     Uploaded CVs, stored under random names
   campaigns/  drafts/  reports/  backups/  logs/  config/
   resume/template/        Your LaTeX template files
-  resume/output/<id>/     resume.tex, resume.pdf and build.log of each résumé
+  resume/output/<id>/     resume.tex, resume.pdf, build.log and facts.json of each résumé
   imports/                Files you download in a browser for ProspectAI to read (CORDIS)
   cache/                  Rebuildable indexes (CORDIS search index) and temporary résumé build folders
 <exchange root>/
@@ -122,7 +125,7 @@ and result files, never to the database or the CV.
   `keyring`. They are never written to the database, logs or API responses.
 * Logs pass through a redaction filter (emails, phone numbers, tokens, keys).
 * Known limitation: other programs running as the same OS user can reach the
-  API on localhost. A per-launch token is planned for Phase 7
+  API on localhost. A per-launch token is planned for Phase 8
   ([ROADMAP](ROADMAP.md)).
 
 ## 6. Research engine (Phase 2)
@@ -286,9 +289,65 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
   sent" entry can name the résumé version (`activities.resume_id`).
 * **Demo**: loading the demo adds fictional facts, a posting copy, one draft résumé and a
   demo template, but a template you already stored is left alone; removing the demo removes
-  the demo template only if it is the one in place.
+  the demo template only if it is the one in place. Campaigns that loading the demo created are
+  removed too, unless the user edited them or has other prospects or runs in them.
 
-## 11. Decisions
+## 11. Direct applications (Phase 7)
+
+Startups and professors to write to although no job is advertised. The rules are described for
+users in [OUTREACH.md](OUTREACH.md#startups-and-professors); this section covers the design.
+
+* **Two kinds, one importer.** `startup` and `professor` are prospect kinds with their own
+  agents (`startup_hunter`, `professor_hunter`). Their results go through the normal importer.
+  `direct_import.py` adds the rules of these kinds: a dated growth sign or research work whose
+  page is in the evidence, a published way to reach them, and fields about an advertised job
+  dropped. The opportunity stores the reason to write (`signal`) and the prospect stores what
+  the user looked for (`direct_request`).
+* **Research groups are organizations** with the university as parent. Channels and evidence
+  belong to the group. The register record, the country and the do-not-contact entries of the
+  university also apply to it.
+* **Same person or not** (`identity.py`). Professors of one university share its website and
+  often a surname. Names, addresses and pages are compared by fixed rules with three answers:
+  same, different or unclear. Unclear results are refused with a reason. A university is the
+  stored one when it has the same name and both websites are below one domain of its own. The
+  do-not-contact list has a rule of its own there, see below.
+* **Titles** (`contact_titles.py`): the best title of one result counts. A later result replaces
+  it at a startup, and at a university only with another title of a professor or group leader, or
+  when the person has left.
+* **Order of contacts** (`contact_order.py`). A pure function from the published title and the
+  kind of channel to a rank, for startups, professors and clients. `eligibility.py` still
+  decides who may be contacted, and the first allowed entry with a rank is suggested. Whether an
+  address belongs to a person, an office or somebody unknown is read from its words
+  (`identity.py`, with the words for teams and subjects in `mailbox_words.py`).
+* **Limits** (`direct.py`): one open message, the waiting period, the stated application policy
+  and the do-not-contact list for groups. They are part of the contact check, so they run again at
+  approval, export and import.
+* **People on the do-not-contact list** (`listed_people.py`), for every kind of prospect. The
+  names and addresses at one company or university are compared with the listed people there by a
+  broad rule in `identity.py`: the same last name, and a first name that can be the same. An unknown
+  word never tells two people apart, so the rule needs no complete list of titles. When in doubt a
+  person counts as listed.
+* **Listed people in a text** (`named_in_text.py`), for every kind of prospect and whoever wrote the
+  text: the full name, or any name of theirs in the greeting, refuses it, and the last name alone
+  is a sentence to confirm. It runs when a result is imported, on approval and on export.
+* **Text** (`direct_text.py`, `attachment_phrases.py`): template sentences, subjects and greetings,
+  and the patterns that mark sentences about an advertised job, about something read or about a
+  file that is not there. How many words may stand between two parts of a pattern is limited, so
+  long texts stay fast.
+* **Attachment** (`draft_attachments.py`): the PDF and the facts of the résumé are checked again at
+  every download, with the same check of the facts that approving and building a résumé use. That
+  check compares numbers and technologies, so the text of each cited fact is compared too, with the
+  hashes that the build stored in `facts.json`. A résumé that changed, no longer fits the facts or
+  was built after the approval of the email stops the export, and so does a PDF that is missing,
+  damaged or too large.
+* **Versions of a draft** (`drafts.py`), for every kind of prospect: saving and approving name the
+  version that the page showed (`updated_at`). When the draft changed since, the answer is 409 and
+  nothing is stored.
+* **Organization copy** (`resume/organization_copy.py`): the public pages take the place of the
+  posting and are stored as a `posting_snapshots` row, so the rest of the résumé code is shared.
+  Topics take the place of requirements.
+
+## 12. Decisions
 
 | Decision | Reason |
 |---|---|
@@ -305,5 +364,9 @@ Its business logic is in `services/resume/`, and its routers are `api/facts.py` 
 | CSV export without contact details | The CSV is for tracking. Leaving out addresses keeps it from becoming a mail-merge list; the JSON export has everything for backup and portability. |
 | Claude never writes LaTeX | The model chooses and rewords approved facts; ProspectAI escapes the text and writes every command itself, so model output cannot run as LaTeX and the layout stays yours. |
 | Résumé results are checked locally | Every bullet must cite facts of its own entry, and its numbers and technologies must appear in them. A second Claude review is optional; it can block approval but never replaces a local check. |
+| Contact order from word lists | The order must be explainable and the same every time. A title that no list knows is "Other" and is never suggested. |
+| A research group is an organization with a parent | Contacts, channels, evidence and résumés work without a second set of tables, and the rules of the university still reach its groups. |
+| Doubtful sentences are marked, not refused | A pattern cannot know whether the user read a paper. The user confirms the sentence or changes it. |
+| An export stops when the attached résumé changed, was built again after the approval or no longer fits the facts | An email with a file the user has not seen, or with a claim they took back, is worse than no email file. |
 | Portfolio text is pasted, not fetched | Portfolio sites are often rendered by JavaScript and a fetch would add an untrusted network call for little gain. |
 | Deterministic CV skill extraction | No LLM call is needed for onboarding. Suggestions are shown with the CV line they came from, and only user-approved items are saved. |

@@ -71,7 +71,7 @@ def test_reviewer_and_writer_do_not_create_research_runs(onboarded: TestClient) 
     )
     assert response.status_code == 422
     agents = {a["id"]: a for a in onboarded.get("/api/research/agents").json()}
-    assert len(agents) == 6
+    assert len(agents) == 8
     assert agents["prospect_reviewer"]["runs_research"] is False
 
 

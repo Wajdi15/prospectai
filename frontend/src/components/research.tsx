@@ -8,7 +8,28 @@ export const KIND_LABELS: Record<ProspectKind, string> = {
   job: "Job",
   client: "Client",
   research: "Research",
+  startup: "Startup",
+  professor: "Professor",
 };
+
+/** The types in filters and for campaigns. */
+export const KIND_PLURALS: Record<ProspectKind, string> = {
+  job: "Jobs",
+  client: "Clients",
+  research: "Research",
+  startup: "Startups",
+  professor: "Professors",
+};
+
+/** A value this version does not know is shown by its own name instead of breaking the page. */
+export function labelOf(labels: Partial<Record<string, string>>, value: string): string {
+  return labels[value] ?? value.replaceAll("_", " ");
+}
+
+/** Startups and professors: the user writes to them without an advertised job. */
+export function isDirect(kind: string | null): boolean {
+  return kind === "startup" || kind === "professor";
+}
 
 export const CHANNEL_LABELS: Record<ChannelType, string> = {
   published_professional_email: "Published professional email",
@@ -17,6 +38,7 @@ export const CHANNEL_LABELS: Record<ChannelType, string> = {
   unverified_email: "Unverified email",
   application_url: "Official application or contact page",
   business_phone: "Published business phone",
+  contact_form: "Contact form",
 };
 
 export const MODE_LABELS: Record<string, string> = {
@@ -44,15 +66,17 @@ export function DemoBadge() {
   return <Badge variant="warning">Demo (fictional)</Badge>;
 }
 
+export function isWebPage(href: string): boolean {
+  try {
+    return ["http:", "https:"].includes(new URL(href).protocol);
+  } catch {
+    return false;
+  }
+}
+
 /** Links only to http(s) pages. Anything else is shown as plain text. */
 export function ExternalLink({ href, children }: { href: string; children?: React.ReactNode }) {
-  let safe = false;
-  try {
-    safe = ["http:", "https:"].includes(new URL(href).protocol);
-  } catch {
-    safe = false;
-  }
-  if (!safe) return <span className="break-all">{children ?? href}</span>;
+  if (!isWebPage(href)) return <span className="break-all">{children ?? href}</span>;
   return (
     <a
       href={href}

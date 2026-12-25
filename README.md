@@ -4,16 +4,18 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Local-first, open-source prospect research for software engineers, freelancers and
-researchers.** ProspectAI finds jobs, freelance clients, decision-makers and research
-positions, and keeps the evidence for every one of them. It runs on your own computer and
-uses your own Claude subscription: no API key, no cloud database, no paid service.
+researchers.** ProspectAI finds jobs, freelance clients, decision-makers, research positions,
+and startups and professors to write to, and keeps the evidence for every one of them. It runs
+on your own computer and uses your own Claude subscription: no API key, no cloud database, no
+paid service.
 
-> **Status: Phase 6 of 8 (tailored résumés).** Onboarding, research with Claude (Cowork,
-> Claude Code or manual chat), validated import with evidence, public sources, optional
-> free-tier providers, campaigns, explained scores, filters, evidence inspection, CSV/JSON
-> export, individual drafts with contact eligibility checks, application tracking and
-> analytics, and checked tailored résumés in your own LaTeX design work. End-to-end and
-> install tests come in Phase 7. See
+> **Status: Phase 7 of 9 (direct applications: built, live searches open).** Onboarding,
+> research with Claude (Cowork, Claude Code or manual chat), validated import with evidence,
+> public sources, optional free-tier providers, campaigns, explained scores, filters, evidence
+> inspection, CSV/JSON export, individual drafts with contact eligibility checks, application
+> tracking and analytics, and checked tailored résumés in your own LaTeX design work. The
+> search for startups and professors is built and tested with fixed data, but no real search
+> has been run yet. End-to-end and install tests come in Phase 8. See
 > [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Contents
@@ -36,10 +38,13 @@ ProspectAI helps you find and organize, with a source URL for every item:
 * software engineering **jobs**,
 * potential **freelance clients**, and the founders and technical decision-makers behind them,
 * **research positions** and PhD openings,
+* **startups** with a recent growth sign and **professors** with recent research work, to write
+  to although no job is advertised,
 * **published, professional** contact channels: official application pages, published
   business emails and business phone numbers.
 
-You set a daily goal during onboarding (30 by default: 15 jobs, 10 clients, 5 research).
+You set a daily goal during onboarding (40 by default: 15 jobs, 10 clients, 5 research, 5
+startups, 5 professors).
 **It is a target, not a promise.** What you get depends on the openings that exist, the
 sources you turn on and your Claude usage limits. ProspectAI never guarantees contacts,
 interviews or clients.
@@ -91,6 +96,9 @@ schema before it is stored. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 * **Drafts** from a template filled in with stored facts, or written by Claude (with no
   tools, and checked before they are saved). You review, copy or download an `.eml` file,
   send it yourself and mark it as sent.
+* **Startups and professors**: one ordered list of who to write to, one person at a time, and a
+  waiting period after each message. Sentences that may be untrue must be confirmed before you
+  approve, and the email file can carry your résumé.
 * **Tracker and analytics**: replies, interviews, follow-up reminders (never sent
   automatically) and how many prospects reached each stage.
 
@@ -109,6 +117,8 @@ See [docs/OUTREACH.md](docs/OUTREACH.md).
   in your Claude mode with no tools, rewrites them as bullets that each cite their facts. It
   receives only the selected facts, never your name, contact details or CV, and never
   writes LaTeX.
+* **Or to a startup or research group.** Without a posting, ProspectAI reads up to 4 of their
+  public pages and uses the topics it finds there. The same checks apply.
 * **Checked before you see it.** Numbers and technologies must come from the cited facts;
   contact details, links and placeholders are rejected. An optional second Claude run
   reviews each bullet against its facts, and "unsupported" blocks approval.
@@ -257,7 +267,7 @@ and coding agents are in [CLAUDE.md](CLAUDE.md).
 | [CLAUDE_SETUP.md](docs/CLAUDE_SETUP.md) | Connecting Cowork, Claude Code or manual chat |
 | [SOURCES.md](docs/SOURCES.md) | Every public source and provider, its limits and what it receives |
 | [SCORING.md](docs/SCORING.md) | Every scoring rule, with the default weights |
-| [OUTREACH.md](docs/OUTREACH.md) | Contact checks, country rules, drafts and tracking |
+| [OUTREACH.md](docs/OUTREACH.md) | Contact checks, who to write to, country rules, drafts and tracking |
 | [RESUME.md](docs/RESUME.md) | Fact bank, LaTeX template, tailored résumés and what Claude receives |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, data flow and design decisions |
 | [DATABASE.md](docs/DATABASE.md) | Tables and migrations |

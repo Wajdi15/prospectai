@@ -47,7 +47,7 @@ SOURCES: dict[str, SourceInfo] = {
             kind="public_source",
             purpose=(
                 "Reads an organization's own contact, imprint and careers pages for published "
-                "addresses, business phone numbers and application pages."
+                "addresses, business phone numbers, application pages and contact forms."
             ),
             sends="Requests to the organization's own website, identified as ProspectAI.",
             docs_url="https://www.rfc-editor.org/rfc/rfc9309.html",

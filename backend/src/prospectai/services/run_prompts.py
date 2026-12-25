@@ -41,6 +41,8 @@ def prompt_for_run(run: ResearchRun, mode: ResearchMode) -> RunPrompt:
                 reviewing.output.result_file,
             )
         research = run_task(run)
+        return RunPrompt(
+            render_prompt(research, mode), research.task_id, research.output.result_file
+        )
     except (TaskError, DraftTaskError, ResumeError) as exc:
         raise RunPromptError(str(exc)) from exc
-    return RunPrompt(render_prompt(research, mode), research.task_id, research.output.result_file)

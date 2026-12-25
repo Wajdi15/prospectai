@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from prospectai.db.base import utcnow
 from prospectai.db.enums import ActivityKind, DraftStatus, ProspectStatus, ResumeStatus
 from prospectai.db.models import Activity, Campaign, Draft, Opportunity, Prospect, Resume
+from prospectai.services.direct import organization_label
 from prospectai.services.prospect_service import STATUS_LABELS, set_status
 
 LOGGABLE = (
@@ -199,8 +200,8 @@ def tracker(
                 campaign_name=campaign_name,
                 title=opportunity.title
                 if opportunity
-                else (organization.name if organization else "Prospect"),
-                organization_name=organization.name if organization else None,
+                else (organization_label(organization) if organization else "Prospect"),
+                organization_name=organization_label(organization) if organization else None,
                 last_activity=latest.get(prospect.id),
                 sent_at=sent_at,
                 overdue=prospect.follow_up_at is not None and prospect.follow_up_at <= now,

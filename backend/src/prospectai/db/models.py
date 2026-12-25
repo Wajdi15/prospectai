@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from prospectai.db.base import Base, TimestampMixin, enum_type, utcnow
 from prospectai.db.enums import (
     ActivityKind,
+    ApplicationPolicy,
     CampaignKind,
     CampaignStatus,
     ChannelType,
@@ -129,6 +130,8 @@ class Organization(TimestampMixin, Base):
     __tablename__ = "organizations"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # The university a research group belongs to.
+    parent_id: Mapped[int | None] = mapped_column(_fk("organizations.id", "SET NULL"))
     name: Mapped[str] = mapped_column(sa.String(300))
     normalized_name: Mapped[str] = mapped_column(sa.String(300), index=True)
     org_type: Mapped[OrganizationType] = mapped_column(
@@ -145,12 +148,16 @@ class Organization(TimestampMixin, Base):
     description: Mapped[str | None] = mapped_column(sa.Text)
     is_demo: Mapped[bool] = mapped_column(default=False)
 
+    parent: Mapped[Organization | None] = relationship(remote_side=[id])
     contacts: Mapped[list[Contact]] = relationship(back_populates="organization")
     channels: Mapped[list[ContactChannel]] = relationship(
         back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
     )
 
-    __table_args__ = (sa.UniqueConstraint("registry_source", "registry_id"),)
+    __table_args__ = (
+        sa.UniqueConstraint("registry_source", "registry_id"),
+        sa.UniqueConstraint("parent_id", "normalized_name"),
+    )
 
 
 class Contact(TimestampMixin, Base):
@@ -237,6 +244,13 @@ class Opportunity(TimestampMixin, Base):
     fingerprint: Mapped[str] = mapped_column(sa.String(64), index=True)
     # Stated requirements (work permit, language, residence), quoted from the source.
     requirements_text: Mapped[str | None] = mapped_column(sa.Text)
+    # Startups and groups: why to write now. Read with schemas.direct.read_signal.
+    signal: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
+    application_policy: Mapped[ApplicationPolicy | None] = mapped_column(
+        enum_type(ApplicationPolicy, "application_policy")
+    )
+    # The published sentence behind the policy.
+    application_policy_quote: Mapped[str | None] = mapped_column(sa.Text)
     posted_at: Mapped[datetime | None]
     deadline_at: Mapped[datetime | None]
     first_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -306,6 +320,8 @@ class Prospect(TimestampMixin, Base):
         _fk("research_runs.id", "SET NULL"), index=True
     )
     dedupe_key: Mapped[str] = mapped_column(sa.String(128))
+    # Startups and professors: what the user asks for. Read with schemas.direct.read_request.
+    direct_request: Mapped[dict[str, Any] | None] = mapped_column(sa.JSON)
     status: Mapped[ProspectStatus] = mapped_column(
         enum_type(ProspectStatus, "prospect_status"), default=ProspectStatus.NEW, index=True
     )
@@ -427,6 +443,9 @@ class Draft(TimestampMixin, Base):
     evidence_ids: Mapped[list[int]] = mapped_column(sa.JSON, default=list)
     # What the eligibility rules required this message to contain (see services/outreach_rules).
     requirements: Mapped[list[str]] = mapped_column(sa.JSON, default=list)
+    # The résumé attached to the email file.
+    resume_id: Mapped[int | None] = mapped_column(_fk("resumes.id", "SET NULL"), index=True)
+    warnings: Mapped[list[str]] = mapped_column(sa.JSON, default=list, server_default="[]")
     approved_at: Mapped[datetime | None]
     exported_at: Mapped[datetime | None]
     # Set when the user says they sent it themselves.

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from prospectai.api.deps import HttpDep, PathsDep, RobotsDep, SessionDep
 from prospectai.db.base import utcnow
-from prospectai.db.enums import ResearchMode, ResumeLanguage, ResumeStatus, SnapshotMethod
+from prospectai.db.enums import ResearchMode, ResumeLanguage, ResumeStatus
 from prospectai.db.models import PostingSnapshot, Prospect, Resume
 from prospectai.paths import AppPaths
 from prospectai.schemas.resume import (
@@ -25,6 +25,7 @@ from prospectai.schemas.resume import (
     ResumeUpdate,
 )
 from prospectai.services import preferences as prefs_service
+from prospectai.services.direct import organization_label
 from prospectai.services.resume import build as build_service
 from prospectai.services.resume import resumes as service
 from prospectai.services.resume import template as tpl
@@ -235,16 +236,16 @@ def _out(session: SessionDep, paths: AppPaths, resume: Resume) -> ResumeOut:
     return ResumeOut(
         id=resume.id,
         prospect_id=resume.prospect_id,
+        kind=prospect.kind if prospect else None,
         title=opportunity.title if opportunity else "",
-        organization=organization.name if organization else None,
+        organization=organization_label(organization) if organization else None,
         version=resume.version,
         language=resume.language,
         status=resume.status,
         snapshot=ResumeSnapshotOut(
             method=snapshot.method,
             fetched_at=snapshot.fetched_at,
-            needs_confirmation=snapshot.method == SnapshotMethod.STORED
-            and snapshot.confirmed_open_at is None,
+            needs_confirmation=service.needs_confirmation(prospect, snapshot),
         )
         if snapshot
         else None,

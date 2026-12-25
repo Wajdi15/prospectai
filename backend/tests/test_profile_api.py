@@ -36,7 +36,10 @@ def test_full_onboarding_flow(client: TestClient) -> None:
     assert profile["current_country"] == "PT"
     assert profile["target_countries"] == ["DE", "NL"]  # normalized and deduplicated
     assert profile["skills"] == ["Python", "FastAPI"]
-    assert profile["daily_targets"] == {"job": 12, "client": 6, "research": 3}
+    assert profile["daily_targets"] == {
+        **{"job": 12, "client": 6, "research": 3},
+        **{"startup": 5, "professor": 5},
+    }
     assert profile["claude_mode"] == "cowork"
     assert profile["is_demo"] is False
     assert profile["onboarding_completed"] is False
@@ -52,9 +55,15 @@ def test_work_authorization_is_never_assumed(client: TestClient) -> None:
     assert profile["work_authorization"] == {"DE": "requires_sponsorship", "NL": "unknown"}
 
 
-def test_default_daily_targets_are_15_10_5(client: TestClient) -> None:
+def test_default_daily_targets(client: TestClient) -> None:
     profile = client.put("/api/profile", json={"display_name": "Alex Example"}).json()
-    assert profile["daily_targets"] == {"job": 15, "client": 10, "research": 5}
+    assert profile["daily_targets"] == {
+        "job": 15,
+        "client": 10,
+        "research": 5,
+        "startup": 5,
+        "professor": 5,
+    }
     assert profile["claude_mode"] == "manual"
     assert profile["current_country"] is None
 

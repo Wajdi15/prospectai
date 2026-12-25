@@ -1,7 +1,8 @@
 # Tailored résumés
 
-For a job or research prospect you choose, ProspectAI helps you produce a résumé in **your own
-LaTeX design** that puts forward what the posting asks for. Every line comes from facts you
+For a job, research, startup or professor prospect you choose, ProspectAI helps you produce a
+résumé in **your own LaTeX design** that puts forward what the posting asks for or, when no job
+is advertised, what the startup or research group works on. Every line comes from facts you
 approved: your CV, your public GitHub repositories, your portfolio text and entries you type.
 You review, edit, build and export the résumé, and you submit the application yourself.
 
@@ -15,15 +16,18 @@ writes all the LaTeX itself.
    GitHub or a pasted portfolio page, or add entries by hand. Approve what is true.
 2. **Add your template** (Settings → Résumé): your own `.tex` file with marked blocks, and
    the seven commands it must define. The check lists problems with line numbers.
-3. Open a job or research prospect and choose **Tailor résumé**. ProspectAI re-checks the
-   posting, picks the language, lists the requirements and pre-selects the facts that match.
+3. Open the prospect and choose **Tailor résumé**. ProspectAI re-checks the posting, picks the
+   language, lists the requirements and pre-selects the facts that match. For a startup or
+   professor it reads a few of their own pages instead
+   (see [Startups and research groups](#startups-and-research-groups)).
 4. Adjust the selection, then **Write with Claude**. This creates a Résumé Writer run in your
    Claude mode. Import its result (or let Claude Code return it).
 5. Read the summary, each bullet and the facts behind them. Edit, reorder, remove or add
    bullets, and edit or remove the summary. Optionally run **Review with Claude**.
 6. **Approve**, then **Build**. Download the `.tex`, the `.pdf` and a ZIP of the sources.
 7. Send the application yourself. When you log "Application sent" on the prospect page, pick
-   the résumé version you sent.
+   the résumé version you sent. An email file for a startup or professor can contain the PDF
+   ([OUTREACH.md](OUTREACH.md#the-attachment)).
 
 ## Facts
 
@@ -131,7 +135,8 @@ Settings shows this starter snippet. Adapt each definition to your own macros, f
 ```tex
 \newcommand{\paSection}[1]{\section*{#1}}
 \newcommand{\paSummary}[1]{#1\par}
-\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}, #2 \hfill #3, #4\par}
+\newcommand{\paComma}[2]{\ifx\relax#1\relax\else\ifx\relax#2\relax\else, \fi\fi}
+\newcommand{\paEntry}[4]{\par\noindent\textbf{#1}\paComma{#1}{#2}#2 \hfill #3\paComma{#3}{#4}#4\par}
 \newcommand{\paItemsBegin}{\begin{itemize}}
 \newcommand{\paItem}[1]{\item #1}
 \newcommand{\paItemsEnd}{\end{itemize}}
@@ -193,9 +198,11 @@ The page count is read with pypdf. The **page limit** is 1 by default and can be
 A résumé over the limit, a template problem, a timeout or a failed compile leaves it
 `approved`, with the reason shown on the résumé page and the end of the engine's log under
 **Build log** (redacted like other logs). Outputs are written to
-`<data root>/resume/output/<résumé id>/` as `resume.tex`, `resume.pdf` and `build.log`. The
-`.tex` and a ZIP of the sources can be downloaded whenever a `.tex` was written, also after a
-failed build, so you can fix and compile it yourself. The PDF is offered only while the
+`<data root>/resume/output/<résumé id>/` as `resume.tex`, `resume.pdf` and `build.log`, with
+`facts.json`: a hash of each fact as it was, so that an email never carries a PDF with a fact you
+reworded since. For a PDF from before this file existed, any later change of a cited fact counts.
+The `.tex` and a ZIP of the sources can be downloaded whenever a `.tex` was written, also after
+a failed build, so you can fix and compile it yourself. The PDF is offered only while the
 résumé is `prepared` (the download answers 409 otherwise). Downloads need the request header
 and are not cached. Characters the engine cannot typeset (for example some symbols with
 `pdflatex`) make the build fail; the log shows where.
@@ -209,7 +216,7 @@ stored and you are asked to build again.
 
 ## Starting a résumé: the posting re-check
 
-**Tailor résumé** (job and research prospects only) re-checks the opportunity:
+For a job or research prospect, **Tailor résumé** re-checks the opportunity:
 
 * A deadline in the past refuses the résumé.
 * The posting URL is read again with the same safe client, robots.txt rules and page parser
@@ -236,6 +243,45 @@ selection and can change it before the run: tick any other approved fact, or unt
 education entry. Only approved facts of the same kind as the résumé (demo or real) are
 offered.
 
+## Startups and research groups
+
+A startup or professor prospect has no posting. **Tailor résumé** makes an **organization
+copy** instead: the text of a few public pages, stored like a posting copy.
+
+| | Startup | Professor |
+|---|---|---|
+| First page | Its website | The page of the group |
+| More pages | Pages of its own site about the product, technology, company or careers | The professor's official profile, then pages below the group page about research, projects, publications or theses |
+| Never read | Other sites, login pages, news, legal and privacy pages | Pages of other groups and colleagues, lists of people such as `/team`, other sites, login pages |
+
+* At most 4 pages are used, each cut at 8,000 characters. After the first page (and the
+  profile) at most 6 links are tried, and no new page is started after 60 seconds.
+* When a startup's website is one page on a site shared with others, such as an incubator,
+  only that page is read. The address of the group page decides which pages are its own: those
+  below it. When the address cannot tell them apart from those of others, for example
+  `/index.php?id=12`, only the group page and the profile are read. When it is the address of a
+  list of people, such as `/team` or `/people?id=12`, only the profile is read.
+* The same reader is used as for the website source: robots.txt, crawl delay, HTML only, and
+  never social networks. It runs only when you click **Tailor résumé**, or **Ask Claude to
+  write it** when there is no copy yet. The switch for the source **Official websites** does
+  not change this.
+* When all pages together have fewer than 200 characters, the stored description, the growth
+  sign or research work and the excerpts are used. If these are also under 200 characters, the
+  résumé is refused: "Too little is published about … to tailor a résumé."
+* There is no question whether a job is still open. Demo organizations are never fetched.
+
+**Topics** take the place of requirements. They are at most 15 parts of the copy, of at most
+300 characters, that name a known technology or, for a professor, a term of your research
+fields or a telling word of the research title. 8 places are kept for full sentences, so that
+menus and publication lists cannot take them all. Topics have the weight 2 in the fact
+selection. The page lists them under **What they work on**. With fewer than 3 it says that the
+résumé is less specific, because the site says little about their work.
+
+A topic without a matching fact is a gap and stays out of the résumé. A topic is never a fact
+about you: numbers, technologies and claims are checked against your approved facts exactly as
+for a posting. The editor, the review, the approval, the template and the build are the same
+too.
+
 ## What Claude receives
 
 The Résumé Writer runs as a research run in your Claude mode: Cowork through the exchange
@@ -250,6 +296,12 @@ and paste. The task (`prospectai.resume_task.v1`) contains:
 * the requirements (`R1`, `R2`, ...), the selected entries (`E1`, ...) with kind, title,
   organization, dates, location and technologies, the selected approved statements (`F1`,
   ...) and your approved profile skills with the technologies of the selected facts.
+
+For a startup or professor, the excerpt comes from the organization copy and the requirements
+are its topics. The task also says that it is about a startup or a research group, and which
+position you look for. Email addresses, phone numbers and the names of people on your
+do-not-contact list are taken out of the title, the organization, the excerpt and the topics. The
+stored copy keeps them. Names of other people that the pages show can be in the excerpt.
 
 It does **not** contain your name, contact details, country, work authorization, CV file or
 CV text, nor facts you did not select, nor facts that are not approved, nor demo facts for a
@@ -340,7 +392,8 @@ returns the résumé to `draft`. Any change to the content clears the review.
 
 ## Never done
 
-* Applications are never submitted, and nothing is emailed or uploaded.
+* Applications are never submitted, and nothing is emailed or uploaded. The PDF is only added to
+  an email file that you download and send yourself.
 * The whole fact bank, your CV file and your contact details are never sent to Claude: only
   the approved facts selected for that résumé, without contact details, and never demo facts
   for a real résumé.
@@ -355,9 +408,9 @@ returns the résumé to `draft`. Any change to the content clears the review.
 
 ## Data
 
-Facts, posting copies and résumés are in the local database, with the template under
-`<data root>/resume/template/` and the builds under `<data root>/resume/output/`. Engine,
+Facts, posting and organization copies and résumés are in the local database, with the template
+under `<data root>/resume/template/` and the builds under `<data root>/resume/output/`. Engine,
 engine path, page limit and section titles are in `preferences.json`. Deleting your profile
-removes facts, résumés, posting copies, the template folder and all outputs. Removing the demo
-data removes the demo facts, résumé and posting copy, and the demo template if the template
+removes facts, résumés, all these copies, the template folder and all outputs. Removing the demo
+data removes the demo facts, résumé and copies, and the demo template if the template
 in place is the demo's (a template you uploaded yourself is never touched).

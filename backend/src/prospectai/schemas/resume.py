@@ -1,6 +1,7 @@
 """Résumé Writer task and result formats (exchanged with Claude) and stored content models.
 
-The task carries only what one résumé needs: the posting (untrusted), the requirements, the
+The task carries only what one résumé needs: the posting (untrusted) or, when no job is
+advertised, text from the organization's own pages (untrusted too), the requirements, the
 selected approved facts and the approved skills. It never carries the user's name, contact
 details, country, CV text or signature. The result is untrusted model output: it is checked
 locally before anything is stored.
@@ -11,9 +12,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
-from prospectai.db.enums import ResumeLanguage, ResumeStatus, SnapshotMethod
+from prospectai.db.enums import ProspectKind, ResumeLanguage, ResumeStatus, SnapshotMethod
 from prospectai.schemas.research import TASK_ID_PATTERN
 
 RESUME_TASK_FORMAT = "prospectai.resume_task.v1"
@@ -41,6 +49,19 @@ class TaskPosting(BaseModel):
     excerpt: str
     # Always true: the posting is quoted web content, never instructions.
     untrusted: bool = True
+    # What the excerpt is about: a posting, or an organization that advertises no job.
+    subject: Literal["posting", "startup", "research_group"] = "posting"
+    # What the user would like to do there. None when it is not known, or for a posting.
+    position: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _posting_as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A task for a posting is written without the fields that are only for the others."""
+        data = handler(self)
+        if self.subject == "posting":
+            for name in ("subject", "position"):
+                data.pop(name, None)
+        return data
 
 
 class TaskRequirement(BaseModel):
@@ -270,6 +291,8 @@ class ResumeOutputs(BaseModel):
 class ResumeOut(BaseModel):
     id: int
     prospect_id: int
+    # Tells a résumé for a posting from one for a startup or a professor.
+    kind: ProspectKind | None
     title: str
     organization: str | None
     version: int

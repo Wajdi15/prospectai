@@ -17,8 +17,10 @@ from sqlalchemy.orm import Session
 from prospectai.agents import read_text
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     FactKind,
     FactStatus,
+    ProspectKind,
     ResearchAgent,
     ResearchMode,
     ResearchRunStatus,
@@ -27,12 +29,14 @@ from prospectai.db.enums import (
 from prospectai.db.models import (
     FactEntry,
     FactStatement,
+    Organization,
     PostingSnapshot,
     Prospect,
     ResearchRun,
     Resume,
 )
 from prospectai.paths import AppPaths
+from prospectai.schemas.direct import read_request
 from prospectai.schemas.resume import (
     RESUME_RESULT_FORMAT,
     ResumeTask,
@@ -43,8 +47,11 @@ from prospectai.schemas.resume import (
     TaskPosting,
     TaskRequirement,
 )
+from prospectai.services.direct import known_addresses
+from prospectai.services.direct_text import POSITION_LABELS
+from prospectai.services.listed_people import listed_names
 from prospectai.services.profile_service import ProfileService
-from prospectai.services.resume.contact import has_email_or_phone
+from prospectai.services.resume.contact import has_email_or_phone, without_contact_details
 from prospectai.services.resume.facts import approved_skills
 from prospectai.services.resume.template import (
     TEMPLATE_BLOCKS,
@@ -71,6 +78,11 @@ RESUME_RULES = [
     "it. Never fill a gap with an invented claim.",
     "Skills may only be skills listed in the task or technologies of the facts.",
     "If the facts are too thin for an honest résumé, return status declined with the reason.",
+]
+# Added when no job is advertised.
+DIRECT_RULES = [
+    "No job is advertised. Never write that the user applies for an advertised job.",
+    "A topic that no fact supports is a gap. Leave it out of the résumé.",
 ]
 CLOSING = {
     ResearchMode.MANUAL: "Reply with the JSON result object only, in one ```json code block.",
@@ -126,6 +138,50 @@ def _blocks(paths: AppPaths) -> list[str]:
     return [block for block in TEMPLATE_BLOCKS if block in found] or list(TEMPLATE_BLOCKS)
 
 
+def _organization(prospect: Prospect) -> Organization | None:
+    opportunity = prospect.opportunity
+    return prospect.organization or (opportunity.organization if opportunity else None)
+
+
+class _PageTexts:
+    """Texts about a startup or research group: no contact details, and nobody who is on the
+    do-not-contact list, as in the task for an email. What is stored stays as it is."""
+
+    def __init__(self, session: Session, prospect: Prospect) -> None:
+        self._known = known_addresses(session, prospect)
+        self._names = listed_names(session, prospect)
+
+    def clean(self, text: str) -> str:
+        # The names last: the part before the "@" is often one, and the host would stay.
+        return self._names.removed_from(without_contact_details(text, self._known))
+
+    def excerpt(self, text: str) -> str:
+        # Cut last: half an address would not be recognized. But half of somebody else's name
+        # can be that of a listed person.
+        return _cut(self._names.removed_from(_cut(self.clean(text), EXCERPT_LIMIT)), EXCERPT_LIMIT)
+
+
+def _task_posting(
+    prospect: Prospect, snapshot: PostingSnapshot, texts: _PageTexts | None
+) -> TaskPosting:
+    opportunity = prospect.opportunity
+    organization = _organization(prospect)
+    title = opportunity.title if opportunity else (organization.name if organization else "")
+    name = organization.name if organization else None
+    if texts is None:
+        return TaskPosting(
+            title=title, organization=name, excerpt=_cut(snapshot.text, EXCERPT_LIMIT)
+        )
+    request = read_request(prospect)
+    return TaskPosting(
+        title=texts.clean(title),
+        organization=texts.clean(name) if name else None,
+        excerpt=texts.excerpt(snapshot.text),
+        subject="startup" if prospect.kind == ProspectKind.STARTUP else "research_group",
+        position=POSITION_LABELS[request.position] if request else None,
+    )
+
+
 def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> ResumeTask:
     profile = ProfileService(session).get()
     if profile is None:
@@ -134,8 +190,8 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     snapshot = session.get(PostingSnapshot, resume.snapshot_id)
     if prospect is None or snapshot is None:
         raise ResumeError("The résumé's prospect or posting copy is missing.")
-    opportunity = prospect.opportunity
-    organization = prospect.organization or (opportunity.organization if opportunity else None)
+    is_direct = prospect.kind in DIRECT_KINDS
+    texts = _PageTexts(session, prospect) if is_direct else None
     selection = resume.selection or {}
 
     id_map: dict[str, int] = {}
@@ -202,8 +258,9 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
     for index, item in enumerate(resume.requirements or []):
         local = f"R{index + 1}"
         id_map[local] = index
+        text = texts.clean(item["text"]) if texts else item["text"]
         requirements.append(
-            TaskRequirement(id=local, kind=str(item.get("kind", "other")), text=item["text"])
+            TaskRequirement(id=local, kind=str(item.get("kind", "other")), text=text)
         )
 
     approved = approved_skills(session, profile, demo=resume.is_demo)
@@ -225,16 +282,12 @@ def build_resume_task(session: Session, paths: AppPaths, resume: Resume) -> Resu
         language=resume.language.value,
         blocks=_blocks(paths),
         limits=TaskLimits(),
-        posting=TaskPosting(
-            title=opportunity.title if opportunity else (organization.name if organization else ""),
-            organization=organization.name if organization else None,
-            excerpt=_cut(snapshot.text, EXCERPT_LIMIT),
-        ),
+        posting=_task_posting(prospect, snapshot, texts),
         requirements=requirements,
         entries=entries,
         facts=facts,
         skills=list(skills.values()),
-        rules=RESUME_RULES,
+        rules=[*RESUME_RULES, *DIRECT_RULES] if is_direct else RESUME_RULES,
         id_map=id_map,
         output=ResumeTaskOutput(result_file=f"results/{task_id}.json"),
     )

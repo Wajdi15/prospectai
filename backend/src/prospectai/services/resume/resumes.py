@@ -8,16 +8,20 @@ stale. Claude's result and the user's edits are untrusted until they pass the ch
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ActivityKind,
     FactKind,
     ProspectKind,
@@ -37,6 +41,7 @@ from prospectai.db.models import (
 )
 from prospectai.logging_setup import redact
 from prospectai.paths import AppPaths
+from prospectai.schemas.direct import read_request, read_signal
 from prospectai.schemas.resume import (
     ResumeContent,
     ResumeResult,
@@ -48,6 +53,7 @@ from prospectai.services.http_client import SafeHttpClient
 from prospectai.services.normalize import sha256_text
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.profile_service import ProfileService
+from prospectai.services.research_fields import field_terms
 from prospectai.services.research_import import mark_failed
 from prospectai.services.resume import build
 from prospectai.services.resume.checks import (
@@ -61,9 +67,16 @@ from prospectai.services.resume.facts import (
     approved_skills,
     approved_statements,
 )
-from prospectai.services.resume.latex import fill_template, render_blocks
+from prospectai.services.resume.latex import entry_line, fill_template, render_blocks
+from prospectai.services.resume.organization_copy import organization_copy
 from prospectai.services.resume.postings import PostingError, confirm_open, recheck_posting
-from prospectai.services.resume.requirements import detect_language, extract_requirements
+from prospectai.services.resume.requirements import (
+    Requirement,
+    detect_language,
+    extract_requirements,
+    organization_topics,
+    title_terms,
+)
 from prospectai.services.resume.review import STALE_MESSAGE, blocks_approval
 from prospectai.services.resume.selection import select_facts
 from prospectai.services.resume.template import (
@@ -76,12 +89,14 @@ from prospectai.services.resume.writer import (
     ResumeError,
     _blocks,
     back_to_draft,
+    known_addresses,
     open_run,
     resume_task,
 )
 from prospectai.services.robots import RobotsCache
 
 __all__ = [
+    "REWORDED_MESSAGE",
     "ResumeError",
     "ResumeNotFoundError",
     "approve_resume",
@@ -89,6 +104,8 @@ __all__ = [
     "discard_resume",
     "get_resume",
     "import_writer_result",
+    "needs_confirmation",
+    "outdated_facts",
     "start_resume",
     "update_resume",
 ]
@@ -117,6 +134,65 @@ def _editable(resume: Resume) -> None:
         raise ResumeError("This résumé was discarded.")
 
 
+def needs_confirmation(prospect: Prospect | None, snapshot: PostingSnapshot) -> bool:
+    """Whether the user must first say that the posting is still open.
+
+    Startups and professors advertise no job, so there is nothing that could be closed.
+    """
+    if prospect is not None and prospect.kind in DIRECT_KINDS:
+        return False
+    return snapshot.method == SnapshotMethod.STORED and snapshot.confirmed_open_at is None
+
+
+DELETED_MESSAGE = "This prospect was deleted while its pages were read."
+
+
+def _refuse_deleted(session: Session, prospect_id: int, opportunity_id: int | None) -> None:
+    current = sa.select(Prospect.opportunity_id).where(Prospect.id == prospect_id)
+    if session.execute(current).first() != (opportunity_id,):
+        raise ResumeNotFoundError(DELETED_MESSAGE)
+
+
+def _topic_terms(prospect: Prospect) -> list[str]:
+    """What to look for on a group's pages: many of them name no technology at all."""
+    if prospect.kind != ProspectKind.PROFESSOR or prospect.opportunity is None:
+        return []
+    request, work = read_request(prospect), read_signal(prospect.opportunity)
+    title = work.title if work else prospect.opportunity.title
+    return [*field_terms(request.fields if request else []), *title_terms(title)]
+
+
+def _read_source(
+    session: Session, http: SafeHttpClient, robots: RobotsCache, prospect: Prospect, now: datetime
+) -> tuple[PostingSnapshot, list[Requirement]]:
+    """The text the résumé is tailored to, and what it asks for or is about.
+
+    Reading pages takes seconds. Nothing may be changed before, or the database would be locked
+    for that long, and the prospect may be gone afterwards.
+    """
+    prospect_id, opportunity_id = prospect.id, prospect.opportunity_id
+    try:
+        if prospect.kind in DIRECT_KINDS:
+            terms, known = _topic_terms(prospect), known_addresses(session, prospect)
+            snapshot = organization_copy(session, http, robots, prospect, now=now)
+            found = organization_topics(snapshot.text, terms, known)
+        else:
+            if prospect.opportunity is None:
+                raise ResumeError("This prospect has no posting to tailor a résumé to.")
+            snapshot = recheck_posting(
+                session, http, robots, prospect.opportunity, now=now
+            ).snapshot
+            found = extract_requirements(snapshot.text)
+    except PostingError as exc:
+        raise ResumeError(str(exc)) from exc
+    except (IntegrityError, StaleDataError):
+        session.rollback()
+        _refuse_deleted(session, prospect_id, opportunity_id)
+        raise
+    _refuse_deleted(session, prospect_id, opportunity_id)
+    return snapshot, found
+
+
 def start_resume(
     session: Session,
     paths: AppPaths,
@@ -130,18 +206,11 @@ def start_resume(
     if prospect is None:
         raise ResumeNotFoundError("Prospect not found.")
     if prospect.kind == ProspectKind.CLIENT:
-        raise ResumeError("Résumés are only written for job and research prospects.")
-    opportunity = prospect.opportunity
-    if opportunity is None:
-        raise ResumeError("This prospect has no posting to tailor a résumé to.")
+        raise ResumeError(
+            "Résumés are only written for job, research, startup and professor prospects."
+        )
     profile = _profile(session)
-
-    try:
-        check = recheck_posting(session, http, robots, opportunity, now=now)
-    except PostingError as exc:
-        raise ResumeError(str(exc)) from exc
-    snapshot = check.snapshot
-    requirements = extract_requirements(snapshot.text)
+    snapshot, requirements = _read_source(session, http, robots, prospect, now)
     language = detect_language(snapshot.text)
     snapshot.language = language
     # A demo résumé uses only demo facts, a real one only real facts.
@@ -322,6 +391,17 @@ def update_resume(
     return resume
 
 
+def _compared(
+    session: Session, content: ResumeContent, facts: _Facts, blocks: list[str]
+) -> ContentReview:
+    ids = [item.entry_id for item in content.entries]
+    names = {
+        entry.id: entry.title
+        for entry in session.scalars(sa.select(FactEntry).where(FactEntry.id.in_(ids)))
+    }
+    return review_content(content, facts.entries, facts.statements, names=names, blocks=blocks)
+
+
 def _review(
     session: Session,
     profile: UserProfile,
@@ -331,12 +411,7 @@ def _review(
     blocks: list[str],
 ) -> ContentReview:
     """Content checked against the current facts; flags include skills that are not known."""
-    ids = [item.entry_id for item in content.entries]
-    names = {
-        entry.id: entry.title
-        for entry in session.scalars(sa.select(FactEntry).where(FactEntry.id.in_(ids)))
-    }
-    review = review_content(content, facts.entries, facts.statements, names=names, blocks=blocks)
+    review = _compared(session, content, facts, blocks)
     known = approved_skills(session, profile, demo=resume.is_demo)
     review.flags += [
         {"kind": "skill", "value": skill}
@@ -453,6 +528,12 @@ def _refuse_problems(session: Session, resume: Resume, review: ContentReview, ve
 
 
 BUILD_CHANGED_MESSAGE = "The résumé changed while it was being built. Build it again."
+REWORDED_MESSAGE = (
+    "A fact used in this résumé changed after it was built. Check the résumé and build it again."
+)
+FILES_NOT_SAVED_MESSAGE = (
+    "The résumé files could not be saved. Close any program that has them open and build again."
+)
 
 
 def _refuse_open_run(session: Session, resume: Resume, verb: str) -> None:
@@ -474,10 +555,8 @@ def approve_resume(session: Session, resume: Resume, *, paths: AppPaths | None =
     if not resume.content:
         raise ResumeError("There is no content to approve yet. Write the résumé first.")
     snapshot = session.get(PostingSnapshot, resume.snapshot_id)
-    if (
-        snapshot is not None
-        and snapshot.method == SnapshotMethod.STORED
-        and snapshot.confirmed_open_at is None
+    if snapshot is not None and needs_confirmation(
+        session.get(Prospect, resume.prospect_id), snapshot
     ):
         raise ResumeError("Confirm that the posting is still open before you approve.")
     _refuse_open_run(session, resume, "approve")
@@ -543,6 +622,7 @@ def build_resume(
     facts = _facts(session, profile.id, demo=resume.is_demo)
     review = _review(session, profile, resume, content, facts, checked.blocks)
     content_flags = review.flags
+    last_build = [flag for flag in resume.flags or [] if flag.get("kind") == "build"]
     resume.flags = content_flags
     _refuse_problems(session, resume, review, "build")
 
@@ -552,8 +632,13 @@ def build_resume(
 
     # The engine can run for a minute. Hold no write lock meanwhile, and afterwards store the
     # outcome only if nobody edited, approved or discarded the résumé in the meantime.
+    # The problems of the last build stay until this one is stored.
+    resume.flags = [*content_flags, *last_build]
     seen = (resume.id, resume.content_version, resume.status)
     version, language = resume.version, resume.language
+    # As they were checked above: one that changes from here on makes the PDF outdated.
+    _, cited = _cited(content)
+    texts = {id_: facts.statements[id_].text for id_ in sorted(cited)}
     session.commit()
     result = build.compile_tex(paths, tex, prefs, runner=runner)
 
@@ -575,6 +660,7 @@ def build_resume(
     else:
         values = {"status": ResumeStatus.PREPARED, "prepared_at": utcnow()}
         values |= {"tex_sha256": sha256_text(tex), "pdf_pages": result.pages}
+    stored_tex = session.scalar(sa.select(Resume.tex_sha256).where(Resume.id == seen[0]))
     stored = session.execute(
         sa.update(Resume)
         .where(Resume.id == seen[0], Resume.content_version == seen[1], Resume.status == seen[2])
@@ -585,9 +671,8 @@ def build_resume(
         session.rollback()
         session.refresh(resume)
         raise ResumeError(BUILD_CHANGED_MESSAGE)
-    try:
-        # The row stays locked until the commit, so the files match what is stored.
-        build.write_output(paths, seen[0], result)
+
+    def store() -> None:
         if not problems and seen[2] != ResumeStatus.PREPARED:
             prospect = session.get(Prospect, resume.prospect_id)
             session.add(
@@ -600,6 +685,14 @@ def build_resume(
                 )
             )
         session.commit()
+
+    try:
+        # The row stays locked until the commit, so the files match what is stored.
+        build.write_output(paths, seen[0], result, store, stored_tex, texts)
+    except OSError as exc:
+        # On Windows a PDF that is open in a viewer cannot be replaced.
+        session.rollback()
+        raise ResumeError(FILES_NOT_SAVED_MESSAGE) from exc
     except Exception:
         session.rollback()
         raise
@@ -614,6 +707,76 @@ def resume_outputs(paths: AppPaths, resume: Resume) -> dict[str, bool]:
         "tex": (folder / build.TEX_NAME).is_file(),
         "pdf": resume.status == ResumeStatus.PREPARED and (folder / build.PDF_NAME).is_file(),
     }
+
+
+def _changed_headings(
+    paths: AppPaths, resume: Resume, content: ResumeContent, facts: _Facts
+) -> list[str]:
+    """Entries that the built résumé shows with another title, organization, date or place.
+
+    They are not part of the content. A new build would take them from the facts, so this
+    concerns only a PDF that exists already.
+    """
+    try:
+        file = paths.resume_output_dir / str(int(resume.id)) / build.TEX_NAME
+        printed = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    entries = (facts.entries.get(item.entry_id) for item in content.entries)
+    return [
+        f"'{entry.title}': its title, organization, dates or place changed after the build."
+        for entry in entries
+        if entry is not None and entry_line(entry) not in printed
+    ]
+
+
+def _is_reworded(paths: AppPaths, resume: Resume, content: ResumeContent, facts: _Facts) -> bool:
+    """Whether the text of a cited fact is not the one that the PDF was built from.
+
+    A PDF from before the texts were kept goes by the times. The time of a fact also changes with
+    its order or status, so this can ask for a build that was not needed.
+    """
+    built_from = build.built_from(paths, resume.id)
+    for id_ in _cited(content)[1]:
+        statement = facts.statements.get(id_)
+        if statement is None:
+            continue  # removed or rejected, which the shared check says
+        kept = built_from.get(str(id_))
+        if isinstance(kept, str):
+            if kept != sha256_text(statement.text):
+                return True
+        elif resume.prepared_at is not None and statement.updated_at > resume.prepared_at:
+            return True
+    return False
+
+
+def outdated_facts(
+    session: Session, paths: AppPaths, resumes: Iterable[Resume]
+) -> dict[int, list[str]]:
+    """What each of these built résumés says that the facts do not say any more, by its id.
+
+    The same check as before an approval or a build. It compares only numbers and technologies, so
+    a PDF is outdated as well when the text of a cited fact has changed since. The template does
+    not matter here: it may have changed, but the PDF was made with the blocks it had then.
+    """
+    profile = ProfileService(session).get()
+    facts: dict[bool, _Facts] = {}
+    found: dict[int, list[str]] = {}
+    for resume in resumes:
+        if not resume.content:
+            continue
+        if resume.is_demo not in facts:
+            facts[resume.is_demo] = (
+                _facts(session, profile.id, demo=resume.is_demo) if profile else _Facts({}, {})
+            )
+        now, content = facts[resume.is_demo], ResumeContent.model_validate(resume.content)
+        problems = _compared(session, content, now, list(TEMPLATE_BLOCKS)).problems
+        problems += _changed_headings(paths, resume, content, now)
+        if not problems and _is_reworded(paths, resume, content, now):
+            problems = [REWORDED_MESSAGE]
+        if problems:
+            found[resume.id] = problems
+    return found
 
 
 def discard_resume(session: Session, resume: Resume) -> Resume:

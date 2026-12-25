@@ -22,6 +22,11 @@ class AgentSpec:
     tools: tuple[str, ...]
     returns_prospects: bool
 
+    @property
+    def description_for_user(self) -> str:
+        """`description` also stands in the files that Claude reads. The pages speak to the user."""
+        return self.description.replace("the user's", "your").replace("the user", "you")
+
 
 AGENTS: dict[str, AgentSpec] = {
     spec.id: spec
@@ -50,6 +55,24 @@ AGENTS: dict[str, AgentSpec] = {
             "Research Hunter",
             "Finds PhD positions, research posts and research groups that match a "
             "ProspectAI research task, with source evidence for every item.",
+            ("WebSearch", "WebFetch"),
+            True,
+        ),
+        AgentSpec(
+            "startup_hunter",
+            "startup-hunter",
+            "Startup Hunter",
+            "Finds young, growing companies the user can write to although no job is "
+            "advertised, for a ProspectAI research task, with source evidence for every item.",
+            ("WebSearch", "WebFetch"),
+            True,
+        ),
+        AgentSpec(
+            "professor_hunter",
+            "professor-hunter",
+            "Professor Hunter",
+            "Finds professors and research groups the user can write to although no position is "
+            "advertised, for a ProspectAI research task, with source evidence for every item.",
             ("WebSearch", "WebFetch"),
             True,
         ),

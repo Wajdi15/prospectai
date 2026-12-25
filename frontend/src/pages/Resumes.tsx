@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { DemoBadge, formatDate } from "@/components/research";
+import { DemoBadge, formatDate, isDirect } from "@/components/research";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, Badge, Label, Select } from "@/components/ui/form";
@@ -53,8 +53,8 @@ export function ResumesPage() {
       <div className="space-y-1">
         <h1 className="text-2xl font-semibold">Résumés</h1>
         <p className="text-sm text-muted-foreground">
-          One tailored résumé per job, built only from your approved facts. Start one from a
-          prospect page.
+          One tailored résumé per job, startup or professor, built only from your approved facts.
+          Start one from a prospect page.
         </p>
       </div>
       {error && <Alert variant="error">{error}</Alert>}
@@ -425,16 +425,25 @@ function SummaryCard({
   );
 }
 
+const FEW_TOPICS = 3;
+
+/** What the résumé is tailored to: a posting's requirements, or the work of a startup or group. */
 function Requirements({ resume }: { resume: Resume }) {
+  const direct = isDirect(resume.kind);
   const rows = resume.content?.coverage ?? [];
   const statusOf = (i: number) => rows.find((r) => Number(r.requirement_id) === i)?.status;
   const gaps = resume.requirements.filter((_, i) => statusOf(i) === "gap");
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Requirements</CardTitle>
+        <CardTitle>{direct ? "What they work on" : "Requirements"}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        {direct && resume.requirements.length < FEW_TOPICS && (
+          <p className="text-muted-foreground">
+            This résumé is less specific, because the site says little about their work.
+          </p>
+        )}
         <ul className="space-y-2">
           {resume.requirements.map((r, i) => {
             const status = statusOf(i);
@@ -633,7 +642,7 @@ export function ResumePage({ profile }: { profile?: Profile }) {
         </p>
       )}
 
-      {resume.snapshot?.needs_confirmation && (
+      {resume.snapshot?.needs_confirmation && !isDirect(resume.kind) && (
         <Alert variant="warning" className="space-y-2">
           <p>
             The posting could not be re-read, so a copy stored on {formatDate(resume.snapshot.fetched_at)}{" "}

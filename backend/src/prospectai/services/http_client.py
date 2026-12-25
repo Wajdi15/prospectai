@@ -24,6 +24,7 @@ import functools
 import ipaddress
 import json
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -267,6 +268,38 @@ SAFE_CHARSETS = frozenset(
 )
 
 
+HTML_TYPES = ("text/html", "application/xhtml+xml")
+# Where browsers look for the character set that a page declares itself.
+_DECLARED_WITHIN = 1024
+_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
+_META_TAG = re.compile(r"<meta[\s/]([^>]*)>", re.IGNORECASE)
+_ATTRIBUTE = re.compile(r"""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
+_IN_CONTENT = re.compile(r"charset\s*=\s*[\"']?([^\s\"';]+)", re.IGNORECASE)
+
+
+def _declared_charset(content: bytes) -> str:
+    """The label in `<meta charset>` or `<meta http-equiv>`, or an empty text."""
+    if content.startswith(codecs.BOM_UTF8):
+        return "utf-8"
+    head = _COMMENT.sub("", content[:_DECLARED_WITHIN].decode("latin-1"))
+    for tag in _META_TAG.finditer(head):
+        values = {
+            name.lower(): next(filter(None, value), "")
+            for name, *value in _ATTRIBUTE.findall(tag[1])
+        }
+        label = values.get("charset", "")
+        if values.get("http-equiv", "").lower() == "content-type":
+            found = _IN_CONTENT.search(values.get("content", ""))
+            label = label or (found[1] if found else "")
+        if label:
+            # Then the tag itself could not be read like this. Browsers take UTF-8 as well.
+            is_wrong = (_codec_name(label[:MAX_CHARSET_LABEL]) or "").startswith(
+                ("utf-16", "utf-32")
+            )
+            return "utf-8" if is_wrong else label
+    return ""
+
+
 def safe_charset(label: str) -> str:
     """The codec to decode a response with: the declared one if it is on the allowlist of
     character sets that decode in linear time, otherwise UTF-8."""
@@ -291,11 +324,13 @@ class FetchResult:
         return self.headers.get("content-type", "").split(";", 1)[0].strip().lower()
 
     def text(self) -> str:
-        charset = "utf-8"
+        charset = ""
         for part in self.headers.get("content-type", "").split(";")[1:]:
             key, _, value = part.strip().partition("=")
             if key.lower() == "charset" and value:
                 charset = value.strip("\"'")
+        if not charset and self.content_type in HTML_TYPES:
+            charset = _declared_charset(self.content)
         try:
             return self.content.decode(safe_charset(charset), errors="replace")
         except (LookupError, UnicodeError):

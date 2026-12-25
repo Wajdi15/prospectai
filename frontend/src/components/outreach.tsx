@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ExternalLink, formatDate, formatDateTime } from "@/components/research";
 import { Button } from "@/components/ui/button";
-import { Alert, Badge, Input, Label, Select } from "@/components/ui/form";
+import { Alert, Badge, Input, Label, LiveText, Select } from "@/components/ui/form";
 import {
   api,
   type ActivityKind,
+  type ChannelEligibility,
   type ClaudeMode,
   type DraftStatus,
   type Eligibility,
@@ -108,22 +109,28 @@ export function isoToInput(value: string | null): string {
   return local.toISOString().slice(0, 10);
 }
 
-/** Per-channel contact check and draft actions for one prospect. */
-export function OutreachPanel({
-  prospectId,
-  organizationId,
-  claudeMode,
-  onChanged,
-}: {
+interface OutreachProps {
   prospectId: number;
   organizationId: number | null;
   claudeMode: ClaudeMode;
   onChanged: () => void;
-}) {
+  /** Before Claude's task is made, the pages of the organization may be read. */
+  readsPages?: boolean;
+}
+
+/** The contact check of one prospect, and what the user can do with each channel. */
+export function useOutreach({
+  prospectId,
+  claudeMode,
+  onChanged,
+  readsPages = false,
+}: Omit<OutreachProps, "organizationId">) {
   const navigate = useNavigate();
   const [result, setResult] = useState<Eligibility | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  /** The channel whose task for Claude is being made. */
+  const [asked, setAsked] = useState<number | null>(null);
 
   const load = useCallback(
     () =>
@@ -141,26 +148,176 @@ export function OutreachPanel({
     load();
   }, [load]);
 
-  const act = async (key: string, action: () => Promise<void>) => {
-    setBusy(key);
+  // The open message may be finished or discarded in another tab. The page listens from the moment
+  // the message is shown.
+  const waiting = Boolean(result?.open_message);
+  useLayoutEffect(() => {
+    if (!waiting) return;
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [waiting, load]);
+
+  const act = async (action: () => Promise<void>) => {
+    setBusy(true);
     setError(null);
     try {
       await action();
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(null);
+      setBusy(false);
+      setAsked(null);
     }
   };
 
-  const block = (kind: "email" | "organization", value: string, label: string) =>
-    act(`block-${value}`, async () => {
-      if (!window.confirm(`Add ${label} to your do-not-contact list? No draft will be made for it.`))
-        return;
-      await api.addSuppression({ kind, value });
-      await load();
-      onChanged();
-    });
+  return {
+    result,
+    error,
+    busy,
+    readingFor: readsPages ? asked : null,
+    load,
+    write: (channelId: number) =>
+      act(async () => {
+        const draft = await api.createDraft(prospectId, channelId);
+        navigate(`/drafts/${draft.id}`);
+      }),
+    askClaude: (channelId: number) =>
+      act(async () => {
+        setAsked(channelId);
+        const { run_id } = await api.createClaudeDraft(prospectId, channelId, claudeMode);
+        navigate(`/research/${run_id}`);
+      }),
+    block: (kind: "email" | "organization", value: string, label: string) =>
+      act(async () => {
+        if (!window.confirm(`Add ${label} to your do-not-contact list? No draft will be made for it.`))
+          return;
+        await api.addSuppression({ kind, value });
+        await load();
+        onChanged();
+      }),
+  };
+}
+
+type Outreach = ReturnType<typeof useOutreach>;
+
+export function ChannelStatusBadge({ status }: { status: EligibilityStatus }) {
+  return (
+    <Badge variant={status === "eligible" ? "default" : status === "ineligible" ? "warning" : "outline"}>
+      {CHANNEL_STATUS_TEXT[status]}
+    </Badge>
+  );
+}
+
+/** Why a channel can or cannot be used, where it was published, and the buttons for it. */
+export function ChannelDetails({
+  channel: c,
+  outreach,
+  secondary = false,
+}: {
+  channel: ChannelEligibility;
+  outreach: Outreach;
+  /** Something else is the main action, so writing a draft steps back. */
+  secondary?: boolean;
+}) {
+  const writable = c.status === "eligible" && !outreach.result?.open_message;
+  return (
+    <>
+      {c.reasons.length > 0 && (
+        <ul className="list-disc pl-5 text-muted-foreground">
+          {c.reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      )}
+      {writable && c.requirements.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          The draft will include: {c.requirements.map((r) => REQUIREMENT_TEXT[r]).join(", ")}.
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Source: <ExternalLink href={c.source_url} />
+      </p>
+      <div className="flex flex-wrap gap-2 pt-1">
+        {c.open_draft_id ? (
+          <Button asChild size="sm" variant="outline">
+            <Link to={`/drafts/${c.open_draft_id}`}>Open draft</Link>
+          </Button>
+        ) : (
+          writable && (
+            <>
+              <Button
+                size="sm"
+                variant={secondary ? "outline" : "default"}
+                disabled={outreach.busy}
+                onClick={() => outreach.write(c.channel_id)}
+              >
+                Write a draft
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={outreach.busy}
+                onClick={() => outreach.askClaude(c.channel_id)}
+              >
+                Ask Claude to write it
+              </Button>
+            </>
+          )
+        )}
+        {c.form === "email" && !c.is_demo && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={outreach.busy}
+            onClick={() => outreach.block("email", c.value, c.value)}
+          >
+            Do not contact this address
+          </Button>
+        )}
+      </div>
+      {writable && (
+        <LiveText>
+          {outreach.readingFor === c.channel_id &&
+            "Preparing the task. Their pages are read first if needed. This can take a minute."}
+        </LiveText>
+      )}
+    </>
+  );
+}
+
+export function OutreachFooter({
+  outreach,
+  organizationId,
+}: {
+  outreach: Outreach;
+  organizationId: number | null;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={outreach.busy} onClick={() => outreach.load()}>
+        Check again
+      </Button>
+      {organizationId !== null && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={outreach.busy}
+          onClick={() => outreach.block("organization", String(organizationId), "this organization")}
+        >
+          Do not contact this organization
+        </Button>
+      )}
+      <Button asChild size="sm" variant="ghost">
+        <Link to="/settings#outreach">Outreach rules</Link>
+      </Button>
+    </div>
+  );
+}
+
+/** Per-channel contact check and draft actions for an advertised job or research opening. */
+export function OutreachPanel({ organizationId, ...props }: OutreachProps) {
+  const outreach = useOutreach(props);
+  const { result, error } = outreach;
 
   if (error && !result) return <Alert variant="error">{error}</Alert>;
   if (!result) return <p className="text-sm text-muted-foreground">Checking…</p>;
@@ -168,10 +325,8 @@ export function OutreachPanel({
   return (
     <div className="space-y-4 text-sm">
       <p className="text-muted-foreground">
-        {result.purpose === "application"
-          ? "An application or inquiry about a published opening."
-          : "A client message offering your services: country rules apply."}{" "}
-        Checked {formatDateTime(result.checked_at)}. A high score never overrides this check.
+        An application or inquiry about a published opening. Checked{" "}
+        {formatDateTime(result.checked_at)}. A high score never overrides this check.
       </p>
       {error && <Alert variant="error">{error}</Alert>}
       {result.channels.length === 0 && (
@@ -183,11 +338,7 @@ export function OutreachPanel({
         {result.channels.map((c) => (
           <li key={c.channel_id} className="space-y-1 rounded-md border p-3">
             <p className="flex flex-wrap items-center gap-2">
-              <Badge
-                variant={c.status === "eligible" ? "default" : c.status === "ineligible" ? "warning" : "outline"}
-              >
-                {CHANNEL_STATUS_TEXT[c.status]}
-              </Badge>
+              <ChannelStatusBadge status={c.status} />
               {c.form === "application_page" ? (
                 <ExternalLink href={c.value}>Application page</ExternalLink>
               ) : (
@@ -200,93 +351,11 @@ export function OutreachPanel({
                 </span>
               )}
             </p>
-            {c.reasons.length > 0 && (
-              <ul className="list-disc pl-5 text-muted-foreground">
-                {c.reasons.map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
-            )}
-            {c.status === "eligible" && c.requirements.length > 0 && (
-              <p className="text-xs text-muted-foreground">
-                The draft will include: {c.requirements.map((r) => REQUIREMENT_TEXT[r]).join(", ")}.
-              </p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Source: <ExternalLink href={c.source_url} />
-            </p>
-            <div className="flex flex-wrap gap-2 pt-1">
-              {c.open_draft_id ? (
-                <Button asChild size="sm" variant="outline">
-                  <Link to={`/drafts/${c.open_draft_id}`}>Open draft</Link>
-                </Button>
-              ) : (
-                c.status === "eligible" && (
-                  <>
-                    <Button
-                      size="sm"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        act(`t-${c.channel_id}`, async () => {
-                          const draft = await api.createDraft(prospectId, c.channel_id);
-                          navigate(`/drafts/${draft.id}`);
-                        })
-                      }
-                    >
-                      Write a draft
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        act(`c-${c.channel_id}`, async () => {
-                          const { run_id } = await api.createClaudeDraft(
-                            prospectId,
-                            c.channel_id,
-                            claudeMode,
-                          );
-                          navigate(`/research/${run_id}`);
-                        })
-                      }
-                    >
-                      Ask Claude to write it
-                    </Button>
-                  </>
-                )
-              )}
-              {c.form === "email" && !c.is_demo && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy !== null}
-                  onClick={() => block("email", c.value, c.value)}
-                >
-                  Do not contact this address
-                </Button>
-              )}
-            </div>
+            <ChannelDetails channel={c} outreach={outreach} />
           </li>
         ))}
       </ul>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => load()}>
-          Check again
-        </Button>
-        {organizationId !== null && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy !== null}
-            onClick={() => block("organization", String(organizationId), "this organization")}
-          >
-            Do not contact this organization
-          </Button>
-        )}
-        <Button asChild size="sm" variant="ghost">
-          <Link to="/settings#outreach">Outreach rules</Link>
-        </Button>
-      </div>
+      <OutreachFooter outreach={outreach} organizationId={organizationId} />
     </div>
   );
 }

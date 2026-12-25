@@ -9,6 +9,7 @@ Format identifiers are part of the file and change when the format changes.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -19,12 +20,22 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
 from prospectai.countries import COUNTRIES
-from prospectai.db.enums import OrganizationType, ProspectKind, RemotePolicy, ResearchAgent
+from prospectai.db.enums import (
+    DIRECT_KINDS,
+    ApplicationPolicy,
+    ProspectKind,
+    RemotePolicy,
+    ResearchAgent,
+    SignalType,
+    WantedPosition,
+)
 from prospectai.services.normalize import (
     InvalidUrlError,
     clean_text,
@@ -49,6 +60,8 @@ AGENT_KIND: dict[ResearchAgent, ProspectKind] = {
     ResearchAgent.CLIENT_HUNTER: ProspectKind.CLIENT,
     ResearchAgent.RESEARCH_HUNTER: ProspectKind.RESEARCH,
     ResearchAgent.COMPANY_RESEARCHER: ProspectKind.CLIENT,
+    ResearchAgent.STARTUP_HUNTER: ProspectKind.STARTUP,
+    ResearchAgent.PROFESSOR_HUNTER: ProspectKind.PROFESSOR,
 }
 
 _COUNTRY_BY_NAME = {name.casefold(): code for code, name in COUNTRIES.items()}
@@ -91,23 +104,46 @@ def _country(value: Any) -> Any:
     return code
 
 
-def _aware_datetime(value: Any) -> Any:
-    """Accept a date or a datetime. Naive values are read as UTC."""
+def _date_as_time(value: Any) -> Any:
+    """Accept a date where a time is expected. It means the start of the day."""
     if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
         value = date.fromisoformat(value.strip())
     if isinstance(value, date) and not isinstance(value, datetime):
         return datetime(value.year, value.month, value.day, tzinfo=UTC)
-    if isinstance(value, datetime) and value.tzinfo is None:
+    return value
+
+
+def _in_utc(value: datetime) -> datetime:
+    """The database refuses a time without a zone, and that would undo the whole import."""
+    if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("This time is outside the calendar.") from exc
+
+
+def _not_in_future(value: datetime) -> datetime:
+    if value > datetime.now(UTC) + timedelta(days=1):
+        raise ValueError("Retrieval date is in the future.")
     return value
 
 
-def _not_in_future(value: datetime | None) -> datetime | None:
-    if value is not None:
-        aware = value if value.tzinfo else value.replace(tzinfo=UTC)
-        if aware > datetime.now(UTC) + timedelta(days=1):
-            raise ValueError("Retrieval date is in the future.")
-    return value
+def _day(value: Any) -> Any:
+    """Accept a time where a day is expected, and read less than a day as no date.
+
+    The day is the one that is written there: a page says when something happened in its own
+    zone. Anything else is left for the normal check to refuse.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or re.fullmatch(r"\d{4}(-\d{2})?", text):
+        return None
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        return value
 
 
 def _source_type(value: Any) -> Any:
@@ -120,8 +156,10 @@ PublicUrl = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=2048), AfterValidator(_public_url)
 ]
 Country = Annotated[str | None, BeforeValidator(_country)]
-When = Annotated[datetime, BeforeValidator(_aware_datetime)]
-RetrievedAt = Annotated[datetime, BeforeValidator(_aware_datetime), AfterValidator(_not_in_future)]
+# Always in UTC, whatever zone the result gives. Without one it is read as UTC.
+When = Annotated[datetime, BeforeValidator(_date_as_time), AfterValidator(_in_utc)]
+RetrievedAt = Annotated[When, AfterValidator(_not_in_future)]
+Year = Annotated[int, Field(ge=1900, le=2100)]
 
 
 EVIDENCE_SOURCE_TYPES = (
@@ -149,6 +187,16 @@ ResultChannelType = Literal[
     "unverified_email",
     "application_url",
     "business_phone",
+    "contact_form",
+]
+# `research_group` is not offered: a group needs a parent university and no domain.
+ResultOrganizationType = Literal[
+    "company",
+    "university",
+    "research_institute",
+    "public_body",
+    "nonprofit",
+    "other",
 ]
 EMAIL_CHANNEL_TYPES = frozenset(
     {"published_professional_email", "published_organizational_email", "unverified_email"}
@@ -189,7 +237,7 @@ class ResultChannel(_ResultModel):
                 raise ValueError("Personal mailbox providers are not collected.")
             if self.value.casefold() not in excerpt:
                 raise ValueError("An email needs an excerpt from the source page that contains it.")
-        elif self.type == "application_url":
+        elif self.type in ("application_url", "contact_form"):
             self.value = _public_url(self.value)
         elif self.type == "business_phone":
             digits = phone_digits(self.value)
@@ -231,7 +279,7 @@ class ResultOrganization(_ResultModel):
     name: Name
     website: PublicUrl | None = None
     country: Country = None
-    org_type: OrganizationType = OrganizationType.COMPANY
+    org_type: ResultOrganizationType = "company"
     description: Annotated[str, BeforeValidator(_truncate(1000))] | None = None
 
     @property
@@ -239,8 +287,42 @@ class ResultOrganization(_ResultModel):
         return domain_of(self.website) if self.website else None
 
 
+# The signals of a startup, and those of a professor.
+GROWTH_SIGNS = (SignalType.FUNDING, SignalType.LAUNCH, SignalType.GROWING_TEAM)
+RESEARCH_WORK = (SignalType.PUBLICATION, SignalType.PROJECT)
+
+
+class ResultSignal(_ResultModel):
+    """The published growth sign of a startup, or the publication or project of a professor."""
+
+    type: SignalType
+    title: Name
+    url: PublicUrl
+    # Both are optional here, so that the import can say what is missing in plain words.
+    date: Annotated[dt.date | None, BeforeValidator(_day)] = None
+    year: Year | None = None
+
+
+class ResultGroup(_ResultModel):
+    """The research group of a professor, as the university names it."""
+
+    name: Name
+    url: PublicUrl
+
+
+# The fields of an item that only exist where no job is advertised.
+DIRECT_ITEM_FIELDS = (
+    "signal",
+    "group",
+    "application_policy",
+    "application_policy_quote",
+    "application_policy_url",
+)
+
+
 class ResultItem(_ResultModel):
-    """One opportunity: a job posting, a client need or a research position."""
+    """One opportunity: a job posting, a client need, a research position, or a startup or
+    professor to write to although no job is advertised."""
 
     kind: ProspectKind
     title: Name
@@ -259,6 +341,31 @@ class ResultItem(_ResultModel):
     evidence: Annotated[list[ResultEvidence], Field(min_length=1, max_length=10)]
     contacts: Annotated[list[ResultContact], Field(max_length=10)] = []
     channels: Annotated[list[ResultChannel], Field(max_length=10)] = []
+    # Only for startups and professors.
+    signal: ResultSignal | None = None
+    group: ResultGroup | None = None
+    # What they publish about applications without an advertised job, with the sentence.
+    application_policy: ApplicationPolicy | None = None
+    application_policy_quote: Annotated[str, BeforeValidator(_truncate(1000))] | None = None
+    application_policy_url: PublicUrl | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_direct_fields_elsewhere(cls, data: Any) -> Any:
+        """In any other item these names are unknown keys, which are ignored whatever they hold."""
+        if not isinstance(data, dict):
+            return data
+        kind = data.get("kind")
+        if isinstance(kind, str) and kind in DIRECT_KINDS:
+            return data
+        return {key: value for key, value in data.items() if key not in DIRECT_ITEM_FIELDS}
+
+    @model_validator(mode="after")
+    def _contact_forms_only_for_direct_kinds(self) -> ResultItem:
+        channels = [*self.channels, *(c for person in self.contacts for c in person.channels)]
+        if self.kind not in DIRECT_KINDS and any(c.type == "contact_form" for c in channels):
+            raise ValueError("Contact forms are only collected for startups and professors.")
+        return self
 
 
 class ResultEnvelope(_ResultModel):
@@ -294,6 +401,9 @@ class TaskProfile(BaseModel):
     qualifications: list[str] = []
 
 
+DIRECT_SEARCH_FIELDS = ("position", "position_id", "fields", "exclude_organizations")
+
+
 class TaskSearch(BaseModel):
     kind: ProspectKind
     countries: list[str] = []
@@ -301,6 +411,24 @@ class TaskSearch(BaseModel):
     organizations: list[str] = []
     # Already known opportunity URLs, so Claude can skip them.
     exclude_urls: list[str] = []
+    # The rest is only for agents that look for people to write to without an advertised job.
+    # The position in words for Claude, and its id: the import reads the id back from the stored
+    # task, so the words may change without making older runs unreadable.
+    position: str | None = None
+    position_id: WantedPosition | None = None
+    # The research fields the user chose, for professors.
+    fields: list[str] = []
+    # Names of organizations that are already known, so that Claude can skip them.
+    exclude_organizations: list[str] = []
+
+    @model_serializer(mode="wrap")
+    def _without_unused_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Written out, a task for any other agent looks the same as before these fields."""
+        data = handler(self)
+        if self.kind not in DIRECT_KINDS:
+            for name in DIRECT_SEARCH_FIELDS:
+                data.pop(name, None)
+        return data
 
 
 class TaskOutput(BaseModel):

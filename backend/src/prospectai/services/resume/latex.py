@@ -80,6 +80,14 @@ def _optional(value: str | None) -> str:
     return escape(value) if value else ""
 
 
+def entry_line(fact: FactEntry) -> str:
+    """The heading of a job, project or degree. All of it comes from the fact."""
+    return (
+        rf"\paEntry{{{escape(fact.title)}}}{{{_optional(fact.organization)}}}"
+        rf"{{{_optional(fact.dates_text)}}}{{{_optional(fact.location)}}}"
+    )
+
+
 def render_blocks(
     content: ResumeContent,
     entries: dict[int, FactEntry],
@@ -106,10 +114,7 @@ def render_blocks(
                 fact = entries.get(item.entry_id)
                 if fact is None or _KIND_BLOCK.get(fact.kind) != block:
                     continue
-                body.append(
-                    rf"\paEntry{{{escape(fact.title)}}}{{{_optional(fact.organization)}}}"
-                    rf"{{{_optional(fact.dates_text)}}}{{{_optional(fact.location)}}}"
-                )
+                body.append(entry_line(fact))
                 if item.bullets:
                     body.append(r"\paItemsBegin")
                     body.extend(rf"\paItem{{{escape(b.text)}}}" for b in item.bullets)

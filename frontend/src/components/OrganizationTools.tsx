@@ -121,6 +121,9 @@ export function OrganizationTools({
     });
 
   const websiteChanged = website.trim() !== (organization.website_url ?? "");
+  // A group's site is its university's, so the backend refuses to read it. Its register lookup
+  // goes to the university.
+  const isGroup = organization.org_type === "research_group";
 
   return (
     <div className="space-y-4 border-t pt-4">
@@ -131,31 +134,38 @@ export function OrganizationTools({
       {error && <Alert variant="error">{error}</Alert>}
       {outcome && <OutcomeView outcome={outcome} />}
 
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-64 flex-1 space-y-1">
-          <Label htmlFor="org-website">Official website</Label>
-          <Input
-            id="org-website"
-            type="url"
-            placeholder="https://www.example.com"
-            value={website}
-            onChange={(e) => setWebsite(e.target.value)}
-          />
-        </div>
-        {websiteChanged && (
-          <Button variant="outline" onClick={saveWebsite} disabled={busy || website.trim().length < 4}>
-            Save website
+      {!isGroup && (
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-64 flex-1 space-y-1">
+            <Label htmlFor="org-website">Official website</Label>
+            <Input
+              id="org-website"
+              type="url"
+              placeholder="https://www.example.com"
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+            />
+          </div>
+          {websiteChanged && (
+            <Button variant="outline" onClick={saveWebsite} disabled={busy || website.trim().length < 4}>
+              Save website
+            </Button>
+          )}
+          <Button variant="outline" onClick={scan} disabled={busy || !organization.website_url || websiteChanged}>
+            Read contact pages
           </Button>
-        )}
-        <Button variant="outline" onClick={scan} disabled={busy || !organization.website_url || websiteChanged}>
-          Read contact pages
-        </Button>
-        <Button variant="outline" onClick={hunter} disabled={busy || !organization.domain || websiteChanged}>
-          Ask Hunter
-        </Button>
-      </div>
+          <Button variant="outline" onClick={hunter} disabled={busy || !organization.domain || websiteChanged}>
+            Ask Hunter
+          </Button>
+        </div>
+      )}
 
       <div className="space-y-2">
+        {isGroup && (
+          <p className="text-xs text-muted-foreground">
+            Registers list the university, not the group.
+          </p>
+        )}
         <div className="flex flex-wrap items-end gap-2">
           <div className="space-y-1">
             <Label htmlFor="org-registry">Official register</Label>
@@ -178,7 +188,7 @@ export function OrganizationTools({
             <Label htmlFor="org-query">Search for (optional)</Label>
             <Input
               id="org-query"
-              placeholder={organization.name}
+              placeholder={organization.parent_name ?? organization.name}
               value={query}
               maxLength={160}
               onChange={(e) => setQuery(e.target.value)}

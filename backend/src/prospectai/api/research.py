@@ -18,6 +18,7 @@ from prospectai.schemas.research_api import (
     FolderImportOut,
     ImportIn,
     ImportOut,
+    PositionOut,
     PromptOut,
     RunCreate,
     RunOut,
@@ -30,6 +31,7 @@ from prospectai.services.preferences import (
     load_preferences,
     save_preferences,
 )
+from prospectai.services.profile_service import ProfileService
 from prospectai.services.research_import import (
     AlreadyImportedError,
     ResultFileError,
@@ -38,10 +40,17 @@ from prospectai.services.research_import import (
     parse_result_text,
 )
 from prospectai.services.research_tasks import (
+    AGENT_FIELDS,
+    AGENT_POSITIONS,
+    POSITION_LABELS,
     RunRequest,
     TaskError,
     cowork_instruction,
     create_run,
+    max_count,
+    run_defaults,
+    run_fields,
+    run_position,
 )
 from prospectai.services.run_prompts import RunPromptError, prompt_for_run
 
@@ -84,6 +93,8 @@ def _run_out(
         task_id=run.task_uuid,
         task_file=run.task_file,
         result_file=run.result_file,
+        position=run_position(run),
+        fields=run_fields(run),
         requested_count=run.requested_count,
         imported_count=run.imported_count,
         duplicate_count=run.duplicate_count,
@@ -109,17 +120,31 @@ def _runner(request: Request) -> ClaudeRunner:
 
 
 @router.get("/agents", response_model=list[AgentOut])
-def list_agents() -> list[AgentOut]:
-    return [
-        AgentOut(
-            id=spec.id,
-            title=spec.title,
-            description=spec.description,
-            kind=AGENT_KIND.get(ResearchAgent(spec.id)) if spec.returns_prospects else None,
-            runs_research=spec.returns_prospects,
+def list_agents(session: SessionDep) -> list[AgentOut]:
+    profile = ProfileService(session).get()
+    listed = []
+    for spec in AGENTS.values():
+        agent = ResearchAgent(spec.id)
+        defaults = run_defaults(session, profile, agent)
+        listed.append(
+            AgentOut(
+                id=spec.id,
+                title=spec.title,
+                description=spec.description_for_user,
+                kind=AGENT_KIND.get(agent) if spec.returns_prospects else None,
+                runs_research=spec.returns_prospects,
+                positions=[
+                    PositionOut(id=position, label=POSITION_LABELS[position])
+                    for position in AGENT_POSITIONS.get(agent, ())
+                ],
+                fields=list(AGENT_FIELDS.get(agent, ())),
+                max_count=max_count(agent),
+                default_campaign_id=defaults.campaign_id,
+                default_count=defaults.count,
+                campaign_counts=defaults.campaign_counts,
+            )
         )
-        for spec in AGENTS.values()
-    ]
+    return listed
 
 
 @router.post("/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)
@@ -132,6 +157,8 @@ def create_research_run(body: RunCreate, session: SessionDep, paths: PathsDep) -
         countries=body.countries,
         organizations=body.organizations,
         campaign_id=body.campaign_id,
+        position=body.position,
+        fields=body.fields,
     )
     try:
         run = create_run(session, paths, request)
@@ -215,7 +242,7 @@ def import_pasted_result(
     run = _get_run(session, run_id)
     try:
         data = parse_result_text(body.content)
-        summary = import_run_result(session, run, data, load_preferences(paths).outreach)
+        summary = import_run_result(session, paths, run, data, load_preferences(paths).outreach)
     except AlreadyImportedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except ResultFileError as exc:

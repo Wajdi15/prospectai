@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from prospectai.db.enums import (
     ActivityKind,
+    ApplicationPolicy,
     ChannelType,
     EligibilityStatus,
     OrganizationType,
@@ -19,7 +20,9 @@ from prospectai.db.enums import (
     ResearchRunStatus,
     SourceType,
     VerificationStatus,
+    WantedPosition,
 )
+from prospectai.schemas.direct import DirectSignal
 from prospectai.schemas.profile import CountryList, ShortTextList
 from prospectai.schemas.research import MAX_RESULT_BYTES
 
@@ -29,12 +32,26 @@ OrganizationName = Annotated[
 ]
 
 
+class PositionOut(BaseModel):
+    id: WantedPosition
+    label: str
+
+
 class AgentOut(BaseModel):
     id: str
     title: str
     description: str
     kind: ProspectKind | None
     runs_research: bool
+    # What the user must choose from before a run. Empty: the agent does not ask for it.
+    positions: list[PositionOut]
+    fields: list[str]
+    max_count: int
+    # What a run gets when the user chooses no campaign or number: see RunDefaults in
+    # services/research_tasks.py.
+    default_campaign_id: int | None
+    default_count: int | None
+    campaign_counts: dict[int, int]
 
 
 class RunCreate(BaseModel):
@@ -42,11 +59,14 @@ class RunCreate(BaseModel):
 
     agent: ResearchAgent
     mode: RunMode
-    count: Annotated[int, Field(ge=1, le=100)] | None = None
+    # The upper limit depends on the agent, so services/research_tasks.py checks it.
+    count: Annotated[int, Field(ge=1)] | None = None
     keywords: ShortTextList = []
     countries: CountryList = []
     organizations: Annotated[list[OrganizationName], Field(max_length=20)] = []
     campaign_id: int | None = None
+    position: WantedPosition | None = None
+    fields: ShortTextList = []
 
 
 class ItemReport(BaseModel):
@@ -68,6 +88,9 @@ class RunOut(BaseModel):
     task_id: str | None
     task_file: str | None
     result_file: str | None
+    # What the user looked for, in words. Only for the agents that ask for it.
+    position: str | None
+    fields: list[str]
     requested_count: int
     imported_count: int
     duplicate_count: int
@@ -115,6 +138,8 @@ class KindCounts(BaseModel):
     job: int = 0
     client: int = 0
     research: int = 0
+    startup: int = 0
+    professor: int = 0
 
 
 class SummaryOut(BaseModel):
@@ -162,6 +187,8 @@ class ContactOut(BaseModel):
 class OrganizationOut(BaseModel):
     id: int
     name: str
+    # The university of a research group. The register data and its evidence are the university's.
+    parent_name: str | None = None
     org_type: OrganizationType
     country: str | None
     domain: str | None
@@ -254,6 +281,15 @@ class ProspectDetail(ProspectRow):
     evidence: list[EvidenceOut]
     contacts: list[ContactOut]
     channels: list[ChannelOut]
+    # The rest is for startups and professors, where no job is advertised. None and empty for
+    # others, and when the stored value cannot be read.
+    signal: DirectSignal | None = None
+    # What the user looks for there, as a label.
+    position: str | None = None
+    fields: list[str] = []
+    application_policy: ApplicationPolicy | None = None
+    application_policy_quote: str | None = None
+    application_policy_url: str | None = None
 
 
 Notes = Annotated[str, StringConstraints(max_length=4000)]

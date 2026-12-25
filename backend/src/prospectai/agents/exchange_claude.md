@@ -6,6 +6,6 @@ stored elsewhere and must not be looked for.
 
 To run a task, use the `prospectai-research` skill, or delegate the research to the
 subagent that matches the task's `agent` (`job-hunter`, `client-hunter`,
-`research-hunter`, `company-researcher`) and write its JSON to `results/<task_id>.json`
-yourself.
+`research-hunter`, `startup-hunter`, `professor-hunter`, `company-researcher`) and write its
+JSON to `results/<task_id>.json` yourself.
 

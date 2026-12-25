@@ -10,7 +10,8 @@ const profile = {
   id: 1,
   claude_mode: "manual",
   target_countries: ["DE", "NL"],
-  daily_targets: { job: 15, client: 10, research: 5 },
+  target_roles: ["Backend Engineer"],
+  daily_targets: { job: 15, client: 10, research: 5, startup: 5, professor: 5 },
 } as unknown as Profile;
 
 const baseRun: ResearchRun = {
@@ -23,6 +24,8 @@ const baseRun: ResearchRun = {
   task_id: "a".repeat(32),
   task_file: `tasks/${"a".repeat(32)}.json`,
   result_file: null,
+  position: null,
+  fields: [],
   requested_count: 15,
   imported_count: 0,
   duplicate_count: 0,
@@ -37,15 +40,19 @@ const baseRun: ResearchRun = {
   resume_id: null,
 };
 
+/** What every agent has that does not look for startups or professors. */
+const plain = { positions: [], fields: [], max_count: 100, default_campaign_id: null, campaign_counts: {} };
+
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(api, "campaigns").mockResolvedValue([]);
   vi.spyOn(api, "agents").mockResolvedValue([
-    { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true },
-    { id: "company_researcher", title: "Company Researcher", description: "Named orgs.", kind: "client", runs_research: true },
-    { id: "email_writer", title: "Email Writer", description: "Drafts.", kind: null, runs_research: false },
+    { id: "job_hunter", title: "Job Hunter", description: "Finds jobs.", kind: "job", runs_research: true, ...plain, default_count: 12 },
+    { id: "company_researcher", title: "Company Researcher", description: "Named orgs.", kind: "client", runs_research: true, ...plain, default_count: null },
+    { id: "email_writer", title: "Email Writer", description: "Drafts.", kind: null, runs_research: false, ...plain, default_count: null },
   ]);
   vi.spyOn(api, "runs").mockResolvedValue([baseRun]);
+  vi.spyOn(api, "researchSettings").mockRejectedValue(new Error("not needed"));
   vi.spyOn(api, "claudeCli").mockResolvedValue({
     installed: false, version: null, logged_in: null, auth_method: null,
     subscription_type: null, api_key_in_environment: false, note: "not found",
@@ -84,8 +91,15 @@ describe("Research page", () => {
     );
     const agent = await screen.findByLabelText("Agent");
     await waitFor(() => expect(agent.querySelectorAll("option")).toHaveLength(2));
+    // What the backend says it uses when the field stays empty.
+    const count = screen.getByLabelText("Number of items (optional)");
+    expect(count).toHaveAttribute("placeholder", "12");
+    expect(count).toHaveAttribute("max", "100");
     await user.selectOptions(agent, "company_researcher");
     expect(screen.getByRole("button", { name: "Create research task" })).toBeDisabled();
+    expect(count).toHaveAttribute("placeholder", "one per organization");
+    await user.type(screen.getByLabelText("Organizations to research"), "Acme Example{Enter}");
+    expect(count).toHaveAttribute("placeholder", "1");
   });
 });
 

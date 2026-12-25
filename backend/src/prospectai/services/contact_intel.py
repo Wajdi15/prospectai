@@ -11,6 +11,7 @@ import math
 import re
 import threading
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ChannelType,
     OrganizationType,
     ProspectKind,
@@ -27,7 +29,7 @@ from prospectai.db.enums import (
     SourceType,
     VerificationStatus,
 )
-from prospectai.db.models import ContactChannel, Organization, ResearchRun
+from prospectai.db.models import ContactChannel, Organization, Prospect, ResearchRun
 from prospectai.paths import AppPaths
 from prospectai.services import eligibility
 from prospectai.services.campaigns import default_campaign
@@ -37,6 +39,8 @@ from prospectai.services.contact_store import (
     record_channel,
     record_evidence,
 )
+from prospectai.services.direct_import import is_own_site
+from prospectai.services.html_extract import is_advert_url
 from prospectai.services.http_client import SafeHttpClient
 from prospectai.services.normalize import (
     InvalidUrlError,
@@ -73,6 +77,10 @@ from prospectai.services.sources.websites import WebsiteReader
 
 logger = logging.getLogger(__name__)
 
+SHARED_SITE = (
+    "This website is a page on a site shared with others. Add the startup's own website first."
+)
+
 REGISTRY_SOURCES = ("companies_house", "recherche_entreprises", "openalex")
 REGISTRY_EVIDENCE_TYPE = {
     "companies_house": SourceType.COMPANY_REGISTRY,
@@ -100,6 +108,11 @@ class Outcome:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _in_register(organization: Organization) -> Organization:
+    """Registers list the university of a research group, not the group."""
+    return organization.parent or organization
 
 
 class ContactIntel:
@@ -253,8 +266,8 @@ class ContactIntel:
     ) -> ImportSummary:
         self.require("cordis")
         profile = self._profile()
-        if kind == ProspectKind.JOB:
-            raise SourceError("CORDIS projects are research or client leads, not jobs.")
+        if kind not in (ProspectKind.CLIENT, ProspectKind.RESEARCH):
+            raise SourceError("CORDIS projects are research or client leads only.")
         countries = list(profile.target_countries or [])
         items = cordis.search_projects(
             self.paths, keywords=keywords, countries=countries, kind=kind.value, limit=limit
@@ -285,6 +298,7 @@ class ContactIntel:
     ) -> tuple[list[RegistryRecord], str | None]:
         if source not in REGISTRY_SOURCES:
             raise SourceError("Unknown registry.")
+        organization = _in_register(organization)
         client = self._registry_client(source)
         guard = self.guard(source)
         guard.ensure_available(1, None)
@@ -324,7 +338,7 @@ class ContactIntel:
             guard.record_call()
         if record is None:
             raise SourceError("The registry has no record with that number.")
-        return self._store_registry(organization, record)
+        return self._store_registry(_in_register(organization), record)
 
     def _store_registry(self, organization: Organization, record: RegistryRecord) -> Outcome:
         outcome = Outcome()
@@ -394,7 +408,13 @@ class ContactIntel:
             is not None
         )
 
+    def _refuse_group(self, organization: Organization) -> None:
+        """Its site is the university's: a search would collect addresses of everybody there."""
+        if organization.org_type == OrganizationType.RESEARCH_GROUP:
+            raise SourceError("Website tools are not available for research groups.")
+
     def set_website(self, organization: Organization, url: str) -> None:
+        self._refuse_group(organization)
         try:
             url = validate_public_url(url)
         except InvalidUrlError as exc:
@@ -409,13 +429,31 @@ class ContactIntel:
 
     # --- official websites ----------------------------------------------------------------
 
+    def _has_prospect(self, organization: Organization, kinds: Iterable[ProspectKind]) -> bool:
+        found = self.session.query(Prospect.id).filter(
+            Prospect.organization_id == organization.id, Prospect.kind.in_(kinds)
+        )
+        return found.first() is not None
+
+    def _refuse_shared_site(self, organization: Organization) -> None:
+        """A search of the whole host would store the addresses of others for this startup."""
+        website = organization.website_url
+        if (
+            website
+            and self._has_prospect(organization, [ProspectKind.STARTUP])
+            and not is_own_site(organization.name, website)
+        ):
+            raise SourceError(SHARED_SITE)
+
     def scan_website(self, organization: Organization) -> Outcome:
+        self._refuse_group(organization)
         self.require("websites")
         domain = organization.domain or (
             domain_of(organization.website_url) if organization.website_url else None
         )
         if not domain:
             raise SourceError("Add the organization's website first.")
+        self._refuse_shared_site(organization)
         start = organization.website_url or f"https://{domain}/"
         guard = self.guard("websites")
         guard.ensure_available(1, None)
@@ -439,10 +477,28 @@ class ContactIntel:
         for phone, read in findings.phones:
             self._count(outcome, self._org_channel(organization, ChannelType.BUSINESS_PHONE,
                                                    phone.value, read, phone.excerpt))  # fmt: skip
-        for read in findings.career_pages[:3]:
-            excerpt = (read.page.title or read.page.text[:200]) or None
-            self._count(outcome, self._org_channel(organization, ChannelType.APPLICATION_URL,
-                                                   read.page.url, read, excerpt))  # fmt: skip
+        # Nobody else can use a form (services/direct.py uses_channel), so it is stored in case
+        # a startup or professor prospect follows, but not reported as something new.
+        uses_forms = self._has_prospect(organization, DIRECT_KINDS)
+        # Neither can a startup use the page of one advertised job.
+        others = [kind for kind in ProspectKind if kind != ProspectKind.STARTUP]
+        only_startups = self._has_prospect(
+            organization, [ProspectKind.STARTUP]
+        ) and not self._has_prospect(organization, others)
+        # A page that is both stays an application page (services/contact_store.py).
+        for kind, pages in (
+            (ChannelType.APPLICATION_URL, findings.career_pages),
+            (ChannelType.CONTACT_FORM, findings.contact_forms),
+        ):
+            for read in pages[:3]:
+                excerpt = (read.page.title or read.page.text[:200]) or None
+                status = self._org_channel(organization, kind, read.page.url, read, excerpt)
+                if kind == ChannelType.CONTACT_FORM:
+                    is_used = uses_forms
+                else:
+                    is_used = not (only_startups and is_advert_url(read.page.url))
+                if is_used:
+                    self._count(outcome, status)
         outcome.suggestions = {k: sorted(v) for k, v in findings.job_boards.items()}
         if not findings.visits or all(v.outcome != "read" for v in findings.visits):
             outcome.messages.append("No page could be read.")
@@ -481,9 +537,11 @@ class ContactIntel:
     # --- Hunter domain search -------------------------------------------------------------
 
     def hunter_search(self, organization: Organization) -> Outcome:
+        self._refuse_group(organization)
         self.require("hunter")
         if not organization.domain:
             raise SourceError("Add the organization's website first.")
+        self._refuse_shared_site(organization)
         client = HunterClient(self.http, self.credential("hunter", "api_key") or "")
         guard = self.guard("hunter")
         with PAID_CALL_LOCKS["hunter"]:  # balance check and call as one step
@@ -584,10 +642,9 @@ class ContactIntel:
             and channel.channel_type == ChannelType.UNVERIFIED_EMAIL
         ):
             channel.channel_type = ChannelType.VERIFIED_EMAIL
-        self._recheck(
-            channel.organization_id
-            or (channel.contact.organization_id if channel.contact else None)
-        )
+        owner = channel.organization or (channel.contact.organization if channel.contact else None)
+        # From the university, because its other prospects may use the address of a group too.
+        self._recheck(_in_register(owner).id if owner else None)
         self.session.commit()
         return verification
 
@@ -635,5 +692,5 @@ def name_matches(organization: Organization, record: RegistryRecord) -> bool:
     Legal suffixes, an acronym in brackets and small linking words are ignored. This only
     decides whether the user sees a "different name" warning; the user always picks.
     """
-    ours = _name_key(organization.name)
+    ours = _name_key(_in_register(organization).name)
     return bool(ours) and ours == _name_key(record.name)

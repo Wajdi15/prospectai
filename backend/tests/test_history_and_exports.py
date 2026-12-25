@@ -20,7 +20,7 @@ def demo(onboarded: TestClient) -> TestClient:
 
 def test_research_history_filters(demo: TestClient) -> None:
     runs = demo.get("/api/research/runs").json()
-    assert len(runs) == 3 and all(r["campaign_name"] for r in runs)
+    assert len(runs) == 5 and all(r["campaign_name"] for r in runs)
     campaign = runs[0]["campaign_id"]
     only = demo.get("/api/research/runs", params={"campaign_id": campaign}).json()
     assert only and all(r["campaign_id"] == campaign for r in only)
@@ -80,7 +80,7 @@ def test_csv_export(demo: TestClient) -> None:
     assert "attachment" in response.headers["content-disposition"]
     text = response.content.decode("utf-8-sig")
     rows = list(csv.DictReader(io.StringIO(text)))
-    assert len(rows) == 7
+    assert len(rows) == 9
     assert {"Score", "Campaign", "URL", "Notes"} <= set(rows[0])
     noted = next(r for r in rows if r["ID"] == str(prospect["id"]))
     assert noted["Notes"].startswith("'=")

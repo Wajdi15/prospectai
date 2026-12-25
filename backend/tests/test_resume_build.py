@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -7,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from prospectai.paths import AppPaths
+from prospectai.services.normalize import sha256_text
 from prospectai.services.preferences import ResumePreferences
 from prospectai.services.resume import build
 from prospectai.services.resume.build import (
@@ -49,6 +51,38 @@ class FakeRunner:
 def prefs(monkeypatch, tmp_path):
     monkeypatch.setattr(build, "find_engine", lambda p: ENGINE)
     return ResumePreferences()
+
+
+def lock(patch: pytest.MonkeyPatch, path: Path) -> None:
+    """As on Windows while another program has the file open: it can be read, but not replaced,
+    renamed or deleted."""
+    replace, unlink = os.replace, Path.unlink
+
+    def check(*paths) -> None:
+        if path in [Path(item) for item in paths]:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+
+    def locked_replace(source, target) -> None:
+        check(source, target)
+        replace(source, target)
+
+    def locked_unlink(self: Path, missing_ok: bool = False) -> None:
+        check(self)
+        unlink(self, missing_ok=missing_ok)
+
+    patch.setattr(build.os, "replace", locked_replace)
+    patch.setattr(Path, "unlink", locked_unlink)
+
+
+def cannot_delete(patch: pytest.MonkeyPatch, path: Path) -> None:
+    unlink = Path.unlink
+
+    def refusing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(self, missing_ok=missing_ok)
+
+    patch.setattr(Path, "unlink", refusing_unlink)
 
 
 def put_template(paths: AppPaths, files: dict[str, bytes]) -> None:
@@ -207,6 +241,174 @@ def test_data_folder_with_spaces(tmp_path, monkeypatch):
     assert " " in str(kwargs["cwd"])
 
 
+def test_failed_write_keeps_the_old_pdf(app_paths, monkeypatch):
+    old = make_pdf("old")
+    folder = write_output(app_paths, 7, BuildResult(True, "old", old, 1, "Built.", ""))
+    write = Path.write_bytes
+
+    def disk_full(path: Path, data: bytes) -> int:
+        if path.name.startswith("resume.pdf"):
+            write(path, data[: len(data) // 2])
+            raise OSError("No space left on device")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        write_output(app_paths, 7, BuildResult(True, "new", make_pdf("new"), 1, "Built.", ""))
+
+    assert (folder / "resume.pdf").read_bytes() == old
+    assert sorted(item.name for item in folder.iterdir()) == [
+        "build.log",
+        "resume.pdf",
+        "resume.tex",
+    ]
+
+
+NAMES = ["build.log", "resume.pdf", "resume.tex"]
+
+
+def content(folder: Path) -> dict[str, bytes]:
+    return {item.name: item.read_bytes() for item in folder.iterdir()}
+
+
+def result(name: str, *, pdf: bool = True, tex: str | None = None) -> BuildResult:
+    return BuildResult(pdf, tex or name, make_pdf(name) if pdf else None, 1, f"Built {name}.", "")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses to replace an open file.")
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("pdf", [True, False])
+def test_file_that_is_really_open(app_paths, name, pdf):
+    folder = write_output(app_paths, 7, result("old"))
+    old = content(folder)
+    with (folder / name).open("rb"), pytest.raises(PermissionError):
+        write_output(app_paths, 7, result("new", pdf=pdf))
+    assert content(folder) == old
+    write_output(app_paths, 7, result("new", pdf=pdf))
+    assert sorted(content(folder)) == (NAMES if pdf else ["build.log", "resume.tex"])
+
+
+class Crash(BaseException):
+    """The computer goes off: nothing is cleaned up."""
+
+
+@pytest.mark.parametrize("step", range(10))
+@pytest.mark.parametrize("tex", ["old", "crashed"])
+@pytest.mark.parametrize("pdf", [True, False])
+def test_crash_while_saving_is_undone_by_the_next_build(app_paths, monkeypatch, step, tex, pdf):
+    """The same LaTeX source is often built again, so it alone cannot tell two builds apart."""
+    folder = write_output(app_paths, 7, result("old"))
+    old, row = content(folder), {"tex": sha256_text("old")}
+    replace, unlink, write, done = os.replace, Path.unlink, Path.write_bytes, []
+
+    def alive() -> None:
+        if len(done) >= step:
+            raise Crash
+        done.append(1)
+
+    def dying_replace(source, target) -> None:
+        alive()
+        replace(source, target)
+
+    def dying_unlink(self: Path, missing_ok: bool = False) -> None:
+        alive()
+        unlink(self, missing_ok=missing_ok)
+
+    def dying_write(self: Path, data: bytes) -> int:
+        try:
+            alive()
+        except Crash:
+            write(self, data[: len(data) // 2])
+            raise
+        return write(self, data)
+
+    crashed = False
+    with monkeypatch.context() as patch:
+        patch.setattr(build.os, "replace", dying_replace)
+        patch.setattr(Path, "unlink", dying_unlink)
+        patch.setattr(Path, "write_bytes", dying_write)
+        try:
+            write_output(
+                app_paths,
+                7,
+                result("crashed", pdf=pdf, tex=tex),
+                store=lambda: row.update(tex=sha256_text(tex) if pdf else None),
+                stored_tex=row["tex"],
+            )
+        except Crash:
+            crashed = True
+    # Writes: the new files and the kept ones. Then the kept ones and three changes take effect,
+    # and the kept ones go.
+    assert crashed == (step < (9 if pdf else 8))
+    complete = content(folder)
+    complete.pop(build.KEPT_NAME, None)
+    # A crash behind the last change: the row is stored, only the kept files are still there.
+    stored = not crashed or (pdf and step == 8 and tex != "old")
+
+    # The next build cannot be stored. What is left is one whole build, never parts of two.
+    def fail() -> None:
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("failed"), store=fail, stored_tex=row["tex"])
+    assert content(folder) == (complete if stored else old)
+
+    write_output(app_paths, 7, result("new"))
+    assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"
+
+
+@pytest.mark.parametrize("pdf", [True, False])
+def test_kept_files_that_cannot_be_deleted_never_come_back(app_paths, monkeypatch, pdf):
+    """Build B was saved, but the files of A stayed next to it. A failing build C must not take
+    them for the last ones, and the LaTeX source of A and B is the same."""
+    row = {"tex": sha256_text("same")}
+    folder = write_output(app_paths, 7, result("A", tex="same"), store=lambda: None)
+    with monkeypatch.context() as patch:
+        cannot_delete(patch, folder / build.KEPT_NAME)
+        write_output(
+            app_paths,
+            7,
+            result("B", tex="same", pdf=pdf),
+            store=lambda: None,
+            stored_tex=row["tex"],
+        )
+    second = content(folder)
+    second.pop(build.KEPT_NAME, None)
+    assert ("resume.pdf" in second) is pdf
+
+    def fail() -> None:
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("C", tex="same"), store=fail, stored_tex=row["tex"])
+    assert content(folder) == second
+
+
+def test_damaged_kept_files_do_not_stop_the_next_build(app_paths):
+    """After a power cut the file with the old ones can be empty."""
+    folder = write_output(app_paths, 7, result("old"))
+    (folder / build.KEPT_NAME).write_bytes(b"")
+    write_output(app_paths, 7, result("new"))
+    assert sorted(content(folder)) == NAMES and content(folder)["resume.tex"] == b"new"
+
+
+def test_files_come_back_when_the_result_cannot_be_stored(app_paths):
+    folder = app_paths.resume_output_dir / "7"
+
+    def fail() -> None:
+        assert content(folder)["resume.tex"] == b"new"
+        raise RuntimeError("not stored")
+
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("new"), store=fail)
+    assert content(folder) == {}
+    write_output(app_paths, 7, result("old", pdf=False))
+    old = content(folder)
+    with pytest.raises(RuntimeError):
+        write_output(app_paths, 7, result("new"), store=fail)
+    assert content(folder) == old
+
+
 def test_write_output_and_zip(app_paths):
     put_template(
         app_paths, {"cv.tex": b"unfilled", "my.cls": b"c", "logo.png": b"p", "notes.txt": b"n"}
@@ -224,6 +426,40 @@ def test_write_output_and_zip(app_paths):
     assert sorted(names) == ["logo.png", "my.cls", "resume.tex"]
     with pytest.raises(FileNotFoundError):
         zip_sources(app_paths, 99)
+
+
+@pytest.mark.skipif(shutil.which("pdflatex") is None, reason="no TeX engine installed")
+def test_real_entries_have_no_comma_before_an_empty_part(app_paths):
+    import io
+
+    from pypdf import PdfReader
+
+    from prospectai.db.models import FactEntry
+    from prospectai.services.resume.latex import entry_line
+    from prospectai.services.resume.template import STARTER_SNIPPET
+
+    entries = {
+        ("Engineer", "Example Labs", "2021 - 2024", "Berlin"): (
+            "Engineer, Example Labs 2021 - 2024, Berlin"
+        ),
+        ("Engineer", "Example Labs", "2021 - 2024", None): "Engineer, Example Labs 2021 - 2024",
+        ("Engineer", "Example Labs", None, "Berlin"): "Engineer, Example Labs Berlin",
+        ("Engineer", None, "2021 - 2024", "Berlin"): "Engineer 2021 - 2024, Berlin",
+        ("Engineer", None, None, None): "Engineer",
+        ("Engineer", "& Co", "{2021}", "#1, Berlin"): "Engineer, & Co {2021}, #1, Berlin",
+    }
+    lines = [
+        entry_line(FactEntry(title=title, organization=company, dates_text=dates, location=place))
+        for title, company, dates, place in entries
+    ]
+    tex = (
+        f"\\documentclass{{article}}\n\\usepackage[T1]{{fontenc}}\n{STARTER_SNIPPET}"
+        "\\pagestyle{empty}\n\\begin{document}\n" + "\n".join(lines) + "\n\\end{document}\n"
+    )
+    result = compile_tex(app_paths, tex, ResumePreferences())
+    assert result.ok, result.log_excerpt
+    shown = PdfReader(io.BytesIO(result.pdf)).pages[0].extract_text().splitlines()
+    assert [" ".join(line.split()) for line in shown] == list(entries.values())
 
 
 @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="no TeX engine installed")

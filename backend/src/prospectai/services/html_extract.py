@@ -12,14 +12,16 @@ import logging
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from prospectai.services.normalize import (
     clean_text,
     is_free_mail_domain,
     is_valid_email,
+    normalize_name,
     phone_digits,
 )
+from prospectai.services.page_address import PAGE_FILE, is_language_directory, page_address
 
 SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
 BLOCK_TAGS = {
@@ -34,6 +36,9 @@ MAX_HTML_CHARS = 1_000_000
 # HTMLParser.close() is quadratic (or worse) on a long unfinished construct such as an
 # unclosed tag at the end of the page, so it is only called when the rest is short.
 MAX_UNPARSED_TAIL = 1024
+# Text areas that no visitor writes in: captchas and traps for spam programs add them to forms
+# of every kind.
+NOT_A_MESSAGE = frozenset({"g-recaptcha-response", "h-captcha-response", "ak_hp_textarea"})
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +173,8 @@ class Page:
     title: str
     text: str
     links: list[Link] = field(default_factory=list)
+    # A form to write a message in. Forms for a newsletter or a search have no text area.
+    has_message_form: bool = False
 
 
 @dataclass(frozen=True)
@@ -195,6 +202,8 @@ class _PageParser(HTMLParser):
         self._in_title = False
         self._href: str | None = None
         self._link_text: list[str] = []
+        self._in_form = False
+        self.has_message_form = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in SKIP_TAGS:
@@ -207,12 +216,18 @@ class _PageParser(HTMLParser):
             href = dict(attrs).get("href")
             self._href = href.strip() if href else None
             self._link_text = []
+        if tag == "form":
+            self._in_form = True
+        if tag == "textarea" and self._in_form and not self._skip:
+            self.has_message_form |= dict(attrs).get("name") not in NOT_A_MESSAGE
 
     def handle_endtag(self, tag: str) -> None:
         if tag in SKIP_TAGS and self._skip:
             self._skip -= 1
         if tag == "title":
             self._in_title = False
+        if tag == "form":
+            self._in_form = False
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
         if tag == "a" and self._href is not None:
@@ -256,7 +271,13 @@ def parse_page(html: str, url: str) -> Page:
     lines = (re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in raw_lines)
     text = "\n".join(line for line in lines if line)
     title = clean_text(" ".join(parser.title_parts))[:300]
-    return Page(url=url, title=title, text=text, links=parser.links)
+    return Page(
+        url=url,
+        title=title,
+        text=text,
+        links=parser.links,
+        has_message_form=parser.has_message_form,
+    )
 
 
 def excerpt_around(text: str, needle: str, radius: int = EXCERPT_RADIUS) -> str | None:
@@ -405,3 +426,70 @@ def candidate_pages(page: Page, site_domain: str, limit: int) -> list[str]:
 
 def is_career_url(url: str) -> bool:
     return bool(CAREER_WORDS.search(urlsplit(url).path))
+
+
+# What the addresses of an overview consist of: "/careers/open-positions", "/jobs/all".
+_OVERVIEW = re.compile(
+    r"careers?|jobs?|vacatures?|vacanc(?:y|ies)|recruit(?:ment|ing)|hiring|join|work|with|at|us|our|"
+    r"the|and|for|all|open|current|new|available|openings?|positions?|roles?|opportunit(?:y|ies)|"
+    r"offers?|benefits?|culture|faq|engineering|"
+    r"list|listings?|search|find|browse|overview|home|teams?|departments?|locations?|contact|"
+    r"apply|applications?|how|to|spontaneous|unsolicited|speculative|internships|students?|"
+    r"graduates?|werken|bij|karriere|stellen?|offene|freie|alle|aktuelle|stellenangebote?|"
+    r"stellenanzeigen|positionen|vakanzen|"
+    r"stellenausschreibungen|jobangebote|jobborse|jobboerse|ubersicht|uebersicht|kontakt|bewerben|"
+    r"bewerbung|initiativbewerbung|initiativ|praktikum|praktika|studierende|und|fur|fuer|"
+    r"emplois?|recrutement|carrieres?|offres?|postes?|ouverts?|a|d|de|des|les|nos|nous|et|pourvoir|"
+    r"rejoindre|rejoignez|postuler|candidatures?|spontanees?|stages?"
+)
+# "/careers/life-at-acme": whatever follows is the name of the company.
+_WORK_THERE = re.compile(r"(?:life|working|work|arbeiten) (?:at|bei) .+")
+_ONE_JOB = {"job", "emploi", "vacature"}
+# What the first part must name to be that of one job, because "/jobs-acme" is not.
+_PROFESSION = re.compile(
+    r"\w*(?:engineers?|developers?|scientists?|designers?|managers?|architects?|analysts?|"
+    r"administrators?|consultants?|researchers?|technicians?|testers?|entwickler(?:in)?|"
+    r"ingenieur(?:in|e)?|informatiker(?:in)?|berater(?:in)?|architekt(?:in)?|leiter(?:in)?|"
+    r"administrator(?:in)?|mitarbeiter(?:in)?|techniker(?:in)?|werkstudent(?:in)?|"
+    r"developpeu(?:r|se)|concepteur|chercheu(?:r|se)|technicien(?:ne)?|analyste)"
+)
+# "/careers-for-developers" and "/karriere-als-entwickler" speak to all of them.
+_FOR_WHOM = {"for", "as", "fur", "fuer", "als", "pour"}
+_JOB_PARAMETER = re.compile(
+    r"id|(?:gh_)?jid|\w*(?:job|position|posting|vacancy|stelle|offre|offer|requisition)"
+    r"[_-]?(?:id|nr|no|number|key|slug)?",
+    re.IGNORECASE,
+)
+
+
+def is_advert_url(url: str) -> bool:
+    """Whether a career page is that of one advertised job: "/careers/backend-engineer".
+
+    The general one is at "/careers", or at an address that says so: "/careers/open-positions".
+    """
+    page = page_address(url)
+    if page is None:
+        return False
+    if any(value and _JOB_PARAMETER.fullmatch(name) for name, value in parse_qsl(page.query)):
+        return True
+    names = [normalize_name(PAGE_FILE.sub("", segment)).split() for segment in page.segments]
+    start = next((i for i, part in enumerate(page.segments) if CAREER_WORDS.search(part)), None)
+    if start is None:
+        return False
+    # "/job-backend-engineer" and "/jobs-backend-engineer", but not "/jobs-at-acme".
+    first = names[start]
+    is_one = not _ONE_JOB.isdisjoint(first) or (
+        _FOR_WHOM.isdisjoint(first) and any(map(_PROFESSION.fullmatch, first))
+    )
+    below = [
+        word
+        for segment, words in zip(page.segments[start + 1 :], names[start + 1 :], strict=True)
+        if not is_language_directory(segment) and not _WORK_THERE.fullmatch(" ".join(words))
+        for word in words
+    ]
+    return any(not _OVERVIEW.fullmatch(word) for word in (*(first if is_one else ()), *below))
+
+
+def is_contact_url(url: str) -> bool:
+    """Only the path counts: "/contact-us", "/kontakt" or "/nous-contacter"."""
+    return bool(re.search(r"contact|kontakt", urlsplit(url).path, re.IGNORECASE))

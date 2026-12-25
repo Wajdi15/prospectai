@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from prospectai.db.models import Campaign, Prospect
+from prospectai.db.enums import ProspectKind
+from prospectai.db.models import Campaign, Prospect, UserProfile
+from prospectai.services.campaigns import default_campaign
 from tests.research_data import make_item, make_result, new_run
 
 ONLY_FIT = {"fit": 100, "relevance": 0, "evidence": 0, "location": 0, "freshness": 0}
@@ -171,3 +174,25 @@ def test_renamed_default_campaign_is_still_the_default(
     assert renamed.status_code == 200
     assert new_run(onboarded)["campaign_id"] == first["campaign_id"]
     assert session.scalar(sa.select(sa.func.count(Campaign.id))) == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        # Saved before startups and professors had targets of their own.
+        ({"job": 15, "client": 10, "research": 5}, 5),
+        ({"job": 15, "client": 10, "research": 5, "startup": 0, "professor": 0}, 0),
+    ],
+)
+@pytest.mark.parametrize("kind", [ProspectKind.STARTUP, ProspectKind.PROFESSOR])
+def test_default_campaign_target_for_old_profiles(
+    onboarded: TestClient,
+    session: Session,
+    kind: ProspectKind,
+    stored: dict[str, int],
+    expected: int,
+) -> None:
+    profile = session.scalars(sa.select(UserProfile)).one()
+    profile.daily_targets = stored
+    session.commit()
+    assert default_campaign(session, profile, kind).daily_target == expected

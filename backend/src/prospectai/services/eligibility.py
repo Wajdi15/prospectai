@@ -7,19 +7,31 @@ prospect is checked on its own:
    application page (for applications). Phones, and addresses found by a provider but not
    seen on the organization's pages, never get a draft.
 2. Addresses a check found undeliverable are excluded.
-3. The do-not-contact list wins over everything.
+3. The do-not-contact list wins over everything. Entries of a university cover its groups. An
+   entry on a person or on one of their addresses counts for every address that this person uses,
+   and for everybody at the same organization who can be the same person: nobody of them is
+   written to, greeted or named (services/listed_people.py). An entry on a group is one on
+   everybody who leads it.
 4. No second message to the same channel for the same prospect, and no new client message
    to an organization contacted within the waiting period.
-5. Client messages are unsolicited marketing, so the country rules apply
+5. Startups and research groups have a waiting period of their own, and what they say about
+   applications counts (services/direct.py). The address of a professor also waits where another
+   group shows it, and any personal address that got a message waits everywhere.
+6. Client messages are unsolicited marketing, so the country rules apply
    (services/outreach_rules.py). A missing country, a missing rule or a rule that depends on
    facts ProspectAI cannot check all mean "unknown": no draft.
+
+The channels of startups, professors and clients come in the order in which to write to them
+(services/contact_order.py). The first one that can be used is suggested. An address of theirs
+that looks like a person's, but was stored without one, comes last: it is never suggested, and a
+message there greets nobody, because it can reach anybody.
 
 "Eligible" means only that these checks passed. It is not legal advice.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
@@ -29,6 +41,7 @@ from sqlalchemy.orm import Session
 
 from prospectai.db.base import utcnow
 from prospectai.db.enums import (
+    DIRECT_KINDS,
     ChannelType,
     EligibilityStatus,
     OutreachPurpose,
@@ -44,6 +57,24 @@ from prospectai.db.models import (
     Prospect,
     UserProfile,
 )
+from prospectai.services import direct
+from prospectai.services.contact_order import (
+    EMAIL_TYPES,
+    ORDERED_KINDS,
+    OTHER,
+    is_called_professor,
+    person_to_greet,
+    rank_label,
+)
+from prospectai.services.contact_store import users_by_channel
+from prospectai.services.identity import (
+    Mailbox,
+    can_be_address_of,
+    has_only_a_salutation,
+    has_only_initials,
+    mailbox_of,
+)
+from prospectai.services.listed_people import ListedHere, ListedPeople, Listing
 from prospectai.services.normalize import domain_of
 from prospectai.services.outreach_rules import (
     PARTNERSHIP_PREFIXES,
@@ -85,11 +116,33 @@ class ChannelEligibility:
     reasons: list[str] = field(default_factory=list)
     requirements: list[Requirement] = field(default_factory=list)
     form: DraftForm = "none"
+    rank: int = OTHER
+    rank_label: str = "Other"
+    # Who a message here greets by name: the owner of the channel, else the best person known.
+    # Never somebody on the do-not-contact list, so a greeting must take the name from here.
+    greets: Contact | None = None
+    # It looks like the address of a person, and nobody knows whose it is.
+    is_anybodys: bool = False
+    adds_title: bool = False  # a startup or group: a professor is greeted as "Professor"
 
     def block(self, status: EligibilityStatus, reason: str) -> None:
         if _SEVERITY[status] > _SEVERITY[self.status]:
             self.status = status
         self.reasons.append(reason)
+
+    @property
+    def greeted_name(self) -> str | None:
+        """Not that of "M. Dupont", which would read as if M. were a first name.
+
+        In "Dear Professor M. Huber," it is one.
+        """
+        if self.greets is None:
+            return None
+        name, role = self.greets.full_name, self.greets.role_title
+        if not has_only_a_salutation(name):
+            return name
+        is_right = self.adds_title and is_called_professor(role, name) and has_only_initials(name)
+        return name if is_right else None
 
     @property
     def named(self) -> bool:
@@ -102,9 +155,26 @@ class ProspectEligibility:
     reasons: list[str]
     purpose: OutreachPurpose
     channels: list[ChannelEligibility]
+    # People without any channel, best first.
+    people: list[Contact] = field(default_factory=list)
+    # Everybody at the organization who counts as on the do-not-contact list, by their id, and all
+    # their names. A listed address can name somebody who is not stored. When the list is about
+    # anybody there, `other_names` are those of everybody else.
+    do_not_contact: Mapping[int, Listing] = field(default_factory=dict)
+    listed_names: tuple[str, ...] = ()
+    other_names: tuple[str, ...] = ()
 
     def for_channel(self, channel_id: int) -> ChannelEligibility | None:
         return next((c for c in self.channels if c.channel.id == channel_id), None)
+
+    @property
+    def suggested(self) -> ChannelEligibility | None:
+        usable = (c for c in self.channels if c.status == EligibilityStatus.ELIGIBLE)
+        return next((c for c in usable if c.rank < OTHER), None)
+
+    @property
+    def suggested_channel_id(self) -> int | None:
+        return self.suggested.channel.id if self.suggested else None
 
 
 def registered_company(organization: Organization | None, register: str) -> bool:
@@ -137,28 +207,59 @@ class EligibilityChecker:
         self.preferences = preferences
         self.now = now or utcnow()
         self.suppression = SuppressionIndex.load(session, self.now)
+        self.listed = ListedPeople(session, self.suppression)
+        universities = sa.select(Organization.parent_id).where(Organization.parent_id.is_not(None))
+        self._universities = frozenset(session.scalars(universities.distinct()))
+        self._names: dict[int, list[str]] = {}
+        self._waiting: dict[int, direct.Waiting] = {}
 
     # --- data ------------------------------------------------------------------------------
 
-    def channels_for(self, prospect: Prospect) -> list[tuple[ContactChannel, Contact | None]]:
-        if prospect.organization_id is None:
-            return []
-        organization_channels = self.session.scalars(
-            sa.select(ContactChannel)
-            .where(ContactChannel.organization_id == prospect.organization_id)
-            .order_by(ContactChannel.id)
-        )
-        found: list[tuple[ContactChannel, Contact | None]] = [
-            (channel, None) for channel in organization_channels
-        ]
-        contact_rows = self.session.execute(
-            sa.select(ContactChannel, Contact)
-            .join(Contact, ContactChannel.contact_id == Contact.id)
-            .where(Contact.organization_id == prospect.organization_id)
-            .order_by(Contact.is_decision_maker.desc(), Contact.id, ContactChannel.id)
-        )
-        found.extend((channel, contact) for channel, contact in contact_rows)
-        return found
+    def _anybodys(
+        self, prospect: Prospect, channels: Iterable[tuple[ContactChannel, Contact | None]]
+    ) -> frozenset[int]:
+        """Ids of the channels that look like the address of a person who is not known.
+
+        The website scan stores such addresses, and Claude may have given one as an office. The
+        channels of a job or research prospect have no order, so there it stays what it was.
+        """
+        organization = prospect.organization
+        if prospect.kind not in ORDERED_KINDS or organization is None:
+            return frozenset()
+        found = set()
+        for channel, contact in channels:
+            is_owned = contact is not None or channel.contact_id is not None
+            if is_owned or channel.channel_type not in EMAIL_TYPES:
+                continue
+            kind = mailbox_of(channel.value, self._names_at(organization))
+            is_unclear = kind == Mailbox.UNCLEAR and channel.channel_type in direct.OWNER_UNKNOWN
+            if is_unclear or kind in (Mailbox.KNOWN_PERSON, Mailbox.PERSON):
+                found.add(channel.id)
+        return frozenset(found)
+
+    def _names_at(self, organization: Organization) -> list[str]:
+        """Of everybody at a company, or at a university and in its groups."""
+        id_ = organization.parent_id or organization.id
+        if id_ not in self._names:
+            here = sa.or_(Organization.id == id_, Organization.parent_id == id_)
+            names = sa.select(Contact.full_name).join(Contact.organization).where(here)
+            self._names[id_] = list(self.session.scalars(names))
+        return self._names[id_]
+
+    def _waiting_at(self, organization: Organization | None) -> direct.Waiting | None:
+        """The addresses that wait, although the message was about another group."""
+        id_ = self._university_of(organization)
+        days = self.preferences.direct_cooldown_days
+        if id_ is None or not days:
+            return None
+        if id_ not in self._waiting:
+            self._waiting[id_] = direct.Waiting.load(self.session, id_, days, self.now)
+        return self._waiting[id_]
+
+    def _university_of(self, organization: Organization | None) -> int | None:
+        """Only a university with research groups has an id here."""
+        id_ = (organization.parent_id or organization.id) if organization else None
+        return id_ if id_ in self._universities else None
 
     def _sent_to_channel(self, prospect_id: int) -> dict[int, datetime]:
         rows = self.session.execute(
@@ -201,19 +302,71 @@ class EligibilityChecker:
             if purpose == OutreachPurpose.CLIENT
             else None
         )
+        is_direct = prospect.kind in DIRECT_KINDS
+        waiting = policy = None
+        if is_direct and organization is not None:
+            days = self.preferences.direct_cooldown_days
+            waiting = direct.waiting_reason(self.session, organization, days, self.now)
+            policy = direct.policy_reason(opportunity)
+
+        channels = direct.channels_of(self.session, prospect)
+        anybodys = self._anybodys(prospect, channels)
+        ranks = {
+            channel.id: OTHER
+            if channel.id in anybodys
+            else direct.rank_of(prospect.kind, channel, contact)
+            for channel, contact in channels
+        }
+        # Job and research prospects have one rank for everything and so keep their order.
+        channels.sort(
+            key=lambda entry: (ranks[entry[0].id], direct.is_after_main(prospect, entry[1]))
+        )
+        everyone = direct.people_at(self.session, prospect)
+        here = self.listed.at(organization)
+        listed = here.entries
+        # An address can be shown without the person who reads it, or with another one.
+        elsewhere = self._waiting_at(organization) if is_direct else None
+        is_needed = bool(listed or (elsewhere and elsewhere.leaders))
+        users = users_by_channel(self.session, (c for c, _ in channels)) if is_needed else {}
+        readers = {
+            channel.id: [*([contact] if contact else []), *users.get(channel.id, [])]
+            for channel, contact in channels
+        }
+        # Somebody who may not be named still counts when listed: a group is its leader.
+        hidden = direct.unnamed(self.session, prospect)
+        everyone = [p for p in everyone if p.id in listed or p.id not in hidden]
+        whole_group = direct.group_entry(prospect.kind, everyone, listed)
+        channels = [entry for entry in channels if not (entry[1] and entry[1].id in hidden)]
+        reachable = {contact.id for _, contact in channels if contact}
+        people = [p for p in everyone if p.id not in hidden | reachable]
+        best = person_to_greet(prospect.kind, [p for p in everyone if p.id not in listed])
 
         results = []
-        for channel, contact in self.channels_for(prospect):
-            result = ChannelEligibility(channel, contact)
+        for channel, contact in channels:
+            rank = ranks[channel.id]
+            result = ChannelEligibility(
+                channel, contact, rank=rank, rank_label=rank_label(prospect.kind, rank),
+                is_anybodys=channel.id in anybodys, adds_title=is_direct,
+            )  # fmt: skip
+            person_entry = self._entry_on_reader(channel, readers[channel.id], here)
+            if person_entry is None:
+                result.greets = contact or (None if result.is_anybodys else best)
             self._channel_type(result, purpose)
             if result.form != "none":
-                self._suppression(result, organization)
+                self._suppression(result, organization, person_entry or whole_group)
+                if policy and channel.channel_type != ChannelType.APPLICATION_URL:
+                    result.block(EligibilityStatus.INELIGIBLE, policy)
                 if channel.id in sent:
                     result.block(
                         EligibilityStatus.INELIGIBLE,
                         "You already sent a message here for this prospect on "
                         f"{_fmt(sent[channel.id])}.",
                     )
+                if waiting:
+                    result.block(EligibilityStatus.INELIGIBLE, waiting)
+                if elsewhere and organization is not None:
+                    for reason in elsewhere.reasons(channel, readers[channel.id], organization):
+                        result.block(EligibilityStatus.INELIGIBLE, reason)
             if cooldown_hit is not None and organization is not None:
                 result.block(
                     EligibilityStatus.INELIGIBLE,
@@ -228,7 +381,28 @@ class EligibilityChecker:
                     self._apply_country_rules(result, country_rules, organization)
                 self._profile_requirements(result)
             results.append(result)
-        return self._summary(purpose, results)
+        summary = self._summary(purpose, results)
+        summary.people = people
+        summary.do_not_contact = listed
+        summary.listed_names = tuple(here.full_names)
+        summary.other_names = tuple(here.others)
+        return summary
+
+    @staticmethod
+    def _entry_on_reader(
+        channel: ContactChannel, readers: Sequence[Contact], here: ListedHere
+    ) -> Listing | None:
+        """The entry on somebody who reads this channel, or whose address it can be.
+
+        A page can give an address without a person, or a result with the wrong one.
+        """
+        found = [here.entries[person.id] for person in readers if person.id in here.entries]
+        if found:
+            return min(found, key=lambda listing: listing.can_be is not None)
+        is_email = channel.channel_type in EMAIL_TYPES
+        if not is_email or any(can_be_address_of(channel.value, p.full_name) for p in readers):
+            return None
+        return here.reader_of(channel.value)
 
     def _channel_type(self, result: ChannelEligibility, purpose: OutreachPurpose) -> None:
         channel = result.channel
@@ -253,6 +427,10 @@ class EligibilityChecker:
                 )
             else:
                 result.form = "application_page"
+        elif kind == ChannelType.CONTACT_FORM:
+            # Only startups and professors have one here (`channels_for`). The user pastes the
+            # text there, as on an application page.
+            result.form = "application_page"
         elif kind in EMAIL_CHANNELS:
             result.form = "email"
             if channel.verification_status == VerificationStatus.UNDELIVERABLE:
@@ -261,20 +439,27 @@ class EligibilityChecker:
                     "A check found that this address does not accept mail.",
                 )
 
-    def _suppression(self, result: ChannelEligibility, organization: Organization | None) -> None:
+    def _suppression(
+        self,
+        result: ChannelEligibility,
+        organization: Organization | None,
+        inherited: Listing | None,
+    ) -> None:
+        """`inherited` is the entry of the person or group behind the channel, if any."""
         channel = result.channel
+        organizations = direct.with_university(organization)
         entry = self.suppression.match(
             email=channel.value if result.form == "email" else None,
             domains=(
                 domain_of(channel.value) if result.form == "application_page" else None,
-                organization.domain if organization else None,
+                *(direct.own_domain(row) for row in organizations),
             ),
-            organization_id=organization.id if organization else None,
+            organization_ids=tuple(row.id for row in organizations),
             contact_id=result.contact.id if result.contact else None,
         )
-        if entry is not None:
-            why = f" ({entry.reason})" if entry.reason else ""
-            result.block(EligibilityStatus.INELIGIBLE, f"On your do-not-contact list{why}.")
+        listing = Listing(entry) if entry is not None else inherited
+        if listing is not None:
+            result.block(EligibilityStatus.INELIGIBLE, listing.reason)
 
     def _country_checks(
         self, organization: Organization | None, opportunity: Opportunity | None
@@ -393,7 +578,10 @@ def recheck(
     prospect_ids: Iterable[int] | None = None,
     organization_id: int | None = None,
 ) -> int:
-    """Re-check and store the summary on prospects. Flushes; the caller commits."""
+    """Re-check and store the summary on prospects. Flushes; the caller commits.
+
+    An organization includes its research groups: they share its channels and block list entries.
+    """
     checker = EligibilityChecker(session, profile, preferences)
     query = sa.select(Prospect)
     if prospect_ids is not None:
@@ -402,7 +590,12 @@ def recheck(
             return 0
         query = query.where(Prospect.id.in_(ids))
     if organization_id is not None:
-        query = query.where(Prospect.organization_id == organization_id)
+        groups = sa.select(Organization.id).where(Organization.parent_id == organization_id)
+        query = query.where(
+            sa.or_(
+                Prospect.organization_id == organization_id, Prospect.organization_id.in_(groups)
+            )
+        )
     count = 0
     for prospect in session.scalars(query):
         store(prospect, checker.check(prospect), checker.now)

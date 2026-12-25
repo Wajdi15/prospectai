@@ -54,7 +54,7 @@ backend and frontend, onboarding and local profile management.
   built: copying and `.eml` files cover the workflow without giving ProspectAI mail
   access.
 
-## Phase 6: Tailored résumés ✅ (current)
+## Phase 6: Tailored résumés ✅
 
 * A fact bank of jobs, projects, degrees and achievements, imported as suggestions from your
   CV, your public GitHub repositories (no token, allowance read from the response headers),
@@ -70,12 +70,27 @@ backend and frontend, onboarding and local profile management.
   with the facts behind each bullet, a timeline entry when a résumé is prepared, and the
   résumé version recorded on "Application sent". ProspectAI never submits an application.
 
-## Phase 7: Production readiness
+## Phase 7: Direct applications (current)
+
+Built, live searches open: no real search for startups or professors has been run yet
+([PROGRESS.md](PROGRESS.md)).
+
+* Two agents, Startup Hunter and Professor Hunter, that look for young companies with a recent
+  growth sign and for professors with recent research work, although no job is advertised.
+* **Who to write to**: the published contacts in a fixed order, for startups, professors and
+  clients ([OUTREACH.md](OUTREACH.md#who-to-write-to)).
+* Limits for these messages: one person at a time, a waiting period after a message, and a
+  do-not-contact list that also covers people, research groups and their leaders.
+* One email and one résumé per prospect, tailored to what the organization publishes about its
+  work. The email file can carry the résumé PDF. Sentences that may be untrue must be confirmed
+  before approval.
+
+## Phase 8: Production readiness
 
 Unit, integration and Playwright end-to-end tests, security review (including a per-launch
 API token), documentation pass, and install tests on Windows, macOS and Linux.
 
-## Phase 8: Benchmark and release
+## Phase 9: Benchmark and release
 
 A 14-day measurement of relevance, duplicates, evidence quality and contact availability.
 Claude usage limits observed in practice. Honest results documented, then the public GitHub

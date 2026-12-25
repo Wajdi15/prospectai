@@ -106,7 +106,7 @@ def test_demo_data_is_left_out_unless_asked(onboarded: TestClient) -> None:
     assert onboarded.post("/api/research/demo").status_code == 201
     assert onboarded.get("/api/analytics").json()["total"]["found"] == 0
     assert (
-        onboarded.get("/api/analytics", params={"include_demo": True}).json()["total"]["found"] == 7
+        onboarded.get("/api/analytics", params={"include_demo": True}).json()["total"]["found"] == 9
     )
 
     # Removing the demo also removes its drafts and do-not-contact entries.

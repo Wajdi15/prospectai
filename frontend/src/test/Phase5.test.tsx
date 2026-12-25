@@ -10,6 +10,7 @@ import {
   type Draft,
   type Eligibility,
   type OutreachRules,
+  type SuppressionEntry,
 } from "@/lib/api";
 import { AnalyticsPage } from "@/pages/Analytics";
 import { DraftPage } from "@/pages/Drafts";
@@ -24,8 +25,14 @@ const eligibility: Eligibility = {
   channels: [
     {
       channel_id: 11,
+      contact_id: null,
+      do_not_contact: false,
+      do_not_contact_reason: null,
       contact_name: null,
       contact_role: null,
+      channel_type: "published_organizational_email",
+      rank: 5,
+      rank_label: "General address",
       value: "contact@fournil.example.com",
       source_url: "https://fournil.example.com/contact",
       status: "eligible",
@@ -37,8 +44,14 @@ const eligibility: Eligibility = {
     },
     {
       channel_id: 12,
+      contact_id: 7,
+      do_not_contact: false,
+      do_not_contact_reason: null,
       contact_name: "Sam Sample",
       contact_role: "CTO",
+      channel_type: "published_professional_email",
+      rank: 1,
+      rank_label: "Head of engineering",
       value: "sam.sample@fournil.example.com",
       source_url: "https://fournil.example.com/team",
       status: "ineligible",
@@ -49,11 +62,16 @@ const eligibility: Eligibility = {
       is_demo: false,
     },
   ],
+  suggested_channel_id: 11,
+  greets: null,
+  people: [],
+  open_message: null,
 };
 
 const draft: Draft = {
   id: 5,
   prospect_id: 3,
+  prospect_kind: "client",
   prospect_title: "Ordering API rebuild",
   organization_name: "Fournil Example SAS",
   campaign_id: 1,
@@ -67,10 +85,15 @@ const draft: Draft = {
   subject: "API development for Fournil Example SAS",
   body: "Hello,\n\nI build ordering APIs.\n\nKind regards,",
   closing: "Alex Example\n\nIf you would rather not hear from me again, just reply “no”.",
+  resume_id: null,
+  resume_choices: [],
+  resume_problem: null,
+  pdf_to_add: null,
   status: "draft",
   language: "en",
   evidence_ids: [1],
   requirements: ["identify_sender", "opt_out"],
+  warnings: [],
   created_at: "2026-12-21T09:00:00Z",
   updated_at: "2026-12-21T09:00:00Z",
   approved_at: null,
@@ -173,7 +196,11 @@ describe("Draft page", () => {
     await user.type(body, "Hello again");
     expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(update).toHaveBeenCalledWith(5, { subject: draft.subject, body: "Hello again" });
+    expect(update).toHaveBeenCalledWith(5, {
+      updated_at: draft.updated_at,
+      subject: draft.subject,
+      body: "Hello again",
+    });
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "I checked it: approve" })).toBeEnabled(),
     );
@@ -184,6 +211,7 @@ describe("Outreach settings", () => {
   const rules: OutreachRules = {
     reviewed: "2026-12-21",
     client_cooldown_days: 90,
+    direct_cooldown_days: 90,
     outcomes: { allowed: "Allowed", consent: "Needs consent", review: "Decide yourself", unknown: "Unknown" },
     requirements: {
       identify_sender: "Say who you are",
@@ -238,6 +266,31 @@ describe("Outreach settings", () => {
     await user.selectOptions(screen.getByLabelText(/A person's published work address/), "consent");
     await user.click(screen.getByRole("button", { name: "Save rule" }));
     expect(save).toHaveBeenCalledWith("FR", expect.objectContaining({ named: "consent", organizational: "allowed" }));
+  });
+
+  it("says that an address on the do-not-contact list can cover others too", async () => {
+    const COVERS =
+      /An address of a person also covers others there who can be the same person, for example with another spelling\./;
+    vi.spyOn(api, "outreachRules").mockResolvedValue(rules);
+    vi.spyOn(api, "options").mockRejectedValue(new Error("not needed"));
+    vi.spyOn(api, "suppression").mockResolvedValue([]);
+    const add = vi.spyOn(api, "addSuppression").mockResolvedValue({} as SuppressionEntry);
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <OutreachSettingsCard />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(COVERS)).toHaveTextContent(/^Addresses, domains and organizations/);
+    await user.type(screen.getByLabelText("Email address"), "sam.sample@example.com");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(add).toHaveBeenCalledWith({ kind: "email", value: "sam.sample@example.com", reason: null });
+    expect(await screen.findByText(/^Added\./)).toHaveTextContent(COVERS);
+    // A domain is about no person.
+    await user.selectOptions(screen.getByLabelText("Type"), "domain");
+    await user.type(screen.getByLabelText("Domain"), "example.org");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(screen.getByText(/^Added\./)).not.toHaveTextContent(COVERS));
   });
 });
 

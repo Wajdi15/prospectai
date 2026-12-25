@@ -28,11 +28,13 @@ const EMPTY_RULE: CountryRule = {
 function RuleEditor({
   row,
   outcomes,
+  busy,
   onSave,
   onCancel,
 }: {
   row: { country: string; country_name: string; rule: CountryRule };
   outcomes: Record<RuleOutcome, string>;
+  busy: boolean;
   onSave: (rule: CountryRule) => void;
   onCancel: () => void;
 }) {
@@ -89,7 +91,7 @@ function RuleEditor({
         />
       </div>
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => onSave(rule)}>
+        <Button size="sm" disabled={busy} onClick={() => onSave(rule)}>
           Save rule
         </Button>
         <Button size="sm" variant="ghost" onClick={onCancel}>
@@ -111,6 +113,9 @@ function RuleSummary({ rule, outcomes }: { rule: CountryRule | null; outcomes: R
   );
 }
 
+const COVERS_OTHERS =
+  "An address of a person also covers others there who can be the same person, for example with another spelling.";
+
 function SuppressionList() {
   const [entries, setEntries] = useState<SuppressionEntry[]>([]);
   const [kind, setKind] = useState<"email" | "domain">("email");
@@ -129,7 +134,8 @@ function SuppressionList() {
       await api.addSuppression({ kind, value, reason: reason.trim() || null });
       setValue("");
       setReason("");
-      setMessage({ kind: "info", text: "Added. Every prospect was checked again." });
+      const added = "Added. Every prospect was checked again.";
+      setMessage({ kind: "info", text: kind === "email" ? `${added} ${COVERS_OTHERS}` : added });
       load();
     } catch (error) {
       setMessage({ kind: "error", text: (error as Error).message });
@@ -201,34 +207,84 @@ function SuppressionList() {
   );
 }
 
+const MAX_WAITING_DAYS = 3650;
+
+function WaitingPeriod({
+  id,
+  label,
+  hint,
+  saved,
+  busy,
+  onSave,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  saved: number;
+  busy: boolean;
+  onSave: (days: number) => void;
+}) {
+  const [value, setValue] = useState(String(saved));
+  const days = Number(value);
+  const valid =
+    value !== "" && Number.isInteger(days) && days >= 0 && days <= MAX_WAITING_DAYS;
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="flex gap-2">
+        <Input
+          id={id}
+          type="number"
+          min={0}
+          max={MAX_WAITING_DAYS}
+          className="w-28"
+          aria-describedby={`${id}-hint`}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !valid || days === saved}
+          onClick={() => onSave(days)}
+        >
+          Save
+        </Button>
+      </div>
+      <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        {hint}
+      </p>
+    </div>
+  );
+}
+
 export function OutreachSettingsCard() {
   const [data, setData] = useState<OutreachRules | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
   const [editing, setEditing] = useState<{ country: string; country_name: string; rule: CountryRule } | null>(null);
   const [newCountry, setNewCountry] = useState("");
-  const [cooldown, setCooldown] = useState("90");
   const [message, setMessage] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api
       .outreachRules()
-      .then((rules) => {
-        setData(rules);
-        setCooldown(String(rules.client_cooldown_days));
-      })
+      .then(setData)
       .catch((e: Error) => setMessage({ kind: "error", text: e.message }));
     api.options().then(setOptions).catch(() => setOptions(null));
   }, []);
 
+  // One save at a time: each of them sends or replaces values that another one could change.
   const apply = async (action: () => Promise<OutreachRules>, done: string) => {
+    setBusy(true);
     try {
-      const rules = await action();
-      setData(rules);
-      setCooldown(String(rules.client_cooldown_days));
+      setData(await action());
       setEditing(null);
       setMessage({ kind: "info", text: `${done} Every prospect was checked again.` });
     } catch (e) {
       setMessage({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -245,6 +301,7 @@ export function OutreachSettingsCard() {
       key={editing.country}
       row={editing}
       outcomes={data?.outcomes ?? ({} as Record<RuleOutcome, string>)}
+      busy={busy}
       onSave={(rule) =>
         apply(() => api.setRule(editing.country, rule), `Saved the rule for ${editing.country_name}.`)
       }
@@ -271,31 +328,44 @@ export function OutreachSettingsCard() {
         </Alert>
         {message && <Alert variant={message.kind}>{message.text}</Alert>}
 
-        <div className="space-y-2">
-          <Label htmlFor="cooldown">Days between client messages to the same organization</Label>
-          <div className="flex gap-2">
-            <Input
+        {data && (
+          <>
+            <WaitingPeriod
               id="cooldown"
-              type="number"
-              min={0}
-              max={3650}
-              className="w-28"
-              value={cooldown}
-              onChange={(e) => setCooldown(e.target.value)}
+              label="Days between client messages to the same organization"
+              saved={data.client_cooldown_days}
+              busy={busy}
+              hint="There is never a second message to the same address for the same prospect."
+              onSave={(client_cooldown_days) =>
+                apply(
+                  () =>
+                    api.setCooldowns({
+                      client_cooldown_days,
+                      direct_cooldown_days: data.direct_cooldown_days,
+                    }),
+                  "Saved.",
+                )
+              }
             />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!data || cooldown === String(data.client_cooldown_days) || cooldown === ""}
-              onClick={() => apply(() => api.setCooldown(Number(cooldown)), "Saved.")}
-            >
-              Save
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            There is never a second message to the same address for the same prospect.
-          </p>
-        </div>
+            <WaitingPeriod
+              id="direct-cooldown"
+              label="Days between messages to the same startup or research group"
+              saved={data.direct_cooldown_days}
+              busy={busy}
+              hint="After you mark a message to one of them as sent, no new draft can be written to anybody there for this many days (0 turns this off)."
+              onSave={(direct_cooldown_days) =>
+                apply(
+                  () =>
+                    api.setCooldowns({
+                      client_cooldown_days: data.client_cooldown_days,
+                      direct_cooldown_days,
+                    }),
+                  "Saved.",
+                )
+              }
+            />
+          </>
+        )}
 
         {editing && !known.has(editing.country) && editor}
 
@@ -340,6 +410,7 @@ export function OutreachSettingsCard() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={busy}
                       onClick={() =>
                         apply(
                           () => api.resetRule(row.country),
@@ -389,7 +460,7 @@ export function OutreachSettingsCard() {
           <p className="font-medium">Do-not-contact list</p>
           <p className="text-muted-foreground">
             Addresses, domains and organizations that never get a draft, whatever the rules say.
-            Add an organization from its prospect page. A domain covers its subdomains.
+            Add an organization from its prospect page. A domain covers its subdomains. {COVERS_OTHERS}
           </p>
           <SuppressionList />
         </div>

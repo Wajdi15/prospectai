@@ -35,6 +35,8 @@ class OutreachPreferences(BaseModel):
     rules: dict[str, CountryRule] = Field(default_factory=dict)
     # No new client draft to an organization you contacted within this many days.
     client_cooldown_days: int = Field(90, ge=0, le=3650)
+    # No new message to a startup or research group you wrote to within this many days.
+    direct_cooldown_days: int = Field(90, ge=0, le=3650)
 
     @field_validator("rules")
     @classmethod

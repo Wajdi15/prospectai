@@ -159,6 +159,8 @@ describe("Prospect detail", () => {
       },
     ],
     organization: null, evidence: [], contacts: [], channels: [],
+    signal: null, position: null, fields: [], application_policy: null, application_policy_quote: null,
+    application_policy_url: null,
   };
 
   it("explains every point and records status changes and notes", async () => {
@@ -213,7 +215,7 @@ describe("Profile editing", () => {
     current_country: "PT", target_countries: ["DE"], work_authorization: {},
     signature: null, postal_address: null,
     target_roles: ["Backend Engineer"], target_industries: [], services_offered: [],
-    skills: ["Python"], qualifications: [], daily_targets: { job: 10, client: 5, research: 2 },
+    skills: ["Python"], qualifications: [], daily_targets: { job: 10, client: 5, research: 2, startup: 5, professor: 5 },
     claude_mode: "manual", cv: null, onboarding_completed: true, is_demo: false,
   };
 

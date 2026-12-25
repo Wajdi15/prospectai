@@ -50,6 +50,8 @@ class DailyTargets(BaseModel):
     job: int = Field(15, ge=0, le=200)
     client: int = Field(10, ge=0, le=200)
     research: int = Field(5, ge=0, le=200)
+    startup: int = Field(5, ge=0, le=200)
+    professor: int = Field(5, ge=0, le=200)
 
 
 class Qualification(BaseModel):

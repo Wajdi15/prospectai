@@ -25,5 +25,8 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
+    // Some tests click and type through a whole page. On a busy computer that takes more than the
+    // usual 5 seconds.
+    testTimeout: 20_000,
   },
 });

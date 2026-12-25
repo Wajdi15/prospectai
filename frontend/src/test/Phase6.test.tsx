@@ -298,6 +298,7 @@ const approvedEntry: FactEntry = { ...entry, statements: [approvedStatement, { .
 const baseResume: Resume = {
   id: 5,
   prospect_id: 2,
+  kind: "job",
   title: "Backend Engineer",
   organization: "Example Labs",
   version: 1,

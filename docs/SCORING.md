@@ -12,10 +12,10 @@ separate check (Phase 5), and no score can override it.
 | Criterion | Weight | What it measures |
 |---|---|---|
 | Professional and technical fit | 35 | Your skills (and, for clients, your services) that the posting mentions |
-| Opportunity relevance | 25 | Your target roles or campaign keywords in the title, and your target industries |
+| Opportunity relevance | 25 | Your target roles or campaign keywords in the title, and your target industries. For professors, your research fields |
 | Quality of source evidence | 15 | Excerpt, kind of source, independent confirmation, official register |
 | Location and eligibility fit | 15 | Target countries, remote work, and the work authorization you entered |
-| Freshness | 10 | Posting age and deadline |
+| Freshness | 10 | Posting age and deadline, or the age of the growth sign or research work |
 
 Each criterion gives a fraction from 0 to 1. Its points are that fraction of its weight,
 rounded half up (10.5 becomes 11). The total is the sum of the points, so the numbers on the
@@ -43,6 +43,14 @@ With only one kind of term, that part counts for the whole criterion. Job and re
 prospects use your target roles and the campaign's keywords; client prospects use your
 services and the campaign's keywords.
 
+Startups and professors have no posting title, so two rules differ:
+
+* **Startups** use your target roles and the campaign's keywords. A match in the growth sign or
+  in the description earns the full part. Industries count 40% as above.
+* **Professors** use only the research fields chosen for the search and the campaign's keywords.
+  One match in the research topic or the description earns the full criterion. Target roles and
+  industries are not used.
+
 **Evidence quality.**
 
 | Fact | Share |
@@ -51,6 +59,9 @@ services and the campaign's keywords.
 | At least one source is the organization's website, a job board API, an official register, a research database or a public dataset (not only web search) | 30% |
 | Two or more different websites confirm it | 15% |
 | The organization is linked to an official register record | 15% |
+
+For startups and professors, a page that only shows a person or an address does not count as
+evidence here. A register record of the university counts for its research groups.
 
 **Location and eligibility.** Target countries come from the campaign, or from your
 profile when the campaign has none.
@@ -63,11 +74,12 @@ profile when the campaign has none.
 | In another country, not remote | 0% |
 | You have not set target countries | 50% |
 
-For job and research prospects, the work authorization you entered for that country is then
+For every kind except clients, the work authorization you entered for that country is then
 applied. Citizen, permanent resident or work permit changes nothing. "Requires sponsorship"
 halves the share. "Not authorized" sets it to 0, or halves it for remote work. Nothing is
 applied when you have not entered it. Client work is not employment, so authorization is not
-applied to client prospects.
+applied to client prospects. A research group without a country of its own uses the country of
+its university.
 
 **Freshness.**
 
@@ -81,6 +93,10 @@ applied to client prospects.
 The age comes from the posting date. When none is published, the date the source was read
 is used and the share is capped at 70%. A passed deadline gives 0. A deadline within 7 days
 is mentioned in the explanation.
+
+For a **startup**, the age of the growth sign is used with the same table. When the page about
+a growing team shows no date, the date it was read is used and the share is capped at 70%. For
+a **professor**, research work from this year or last year earns 100%, older work 50%.
 
 ## When scores are calculated
 

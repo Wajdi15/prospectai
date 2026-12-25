@@ -10,13 +10,16 @@ from prospectai.paths import AppPaths
 from prospectai.schemas.drafts import (
     ChannelEligibilityOut,
     EligibilityOut,
+    OpenMessageOut,
     OutreachSettingsIn,
+    PersonOut,
     RuleRow,
     RulesOut,
     SuppressionIn,
     SuppressionOut,
 )
-from prospectai.services import eligibility
+from prospectai.services import direct, eligibility
+from prospectai.services.contact_order import person_rank, rank_label
 from prospectai.services.drafts import open_draft
 from prospectai.services.outreach_rules import (
     DEFAULT_RULES,
@@ -56,16 +59,27 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
     result = checker.check(prospect)
     eligibility.store(prospect, result, checker.now)
     session.commit()
+    ranks = {
+        p.id: person_rank(prospect.kind, p.role_title, p.organization.name) for p in result.people
+    }
+    listed = result.do_not_contact
+    can_be = {contact_id: listing.can_be for contact_id, listing in listed.items()}
     channels = []
     for item in result.channels:
         draft = open_draft(session, prospect.id, item.channel.id)
         channels.append(
             ChannelEligibilityOut(
                 channel_id=item.channel.id,
+                contact_id=item.contact.id if item.contact else None,
                 contact_name=item.contact.full_name if item.contact else None,
                 contact_role=item.contact.role_title if item.contact else None,
+                do_not_contact=bool(item.contact and item.contact.id in listed),
+                do_not_contact_reason=can_be.get(item.contact.id) if item.contact else None,
+                channel_type=item.channel.channel_type,
                 value=item.channel.value,
                 source_url=item.channel.source_url,
+                rank=item.rank,
+                rank_label=item.rank_label,
                 status=item.status,
                 form=item.form,
                 reasons=item.reasons,
@@ -74,6 +88,7 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
                 is_demo=item.channel.is_demo,
             )
         )
+    message = direct.open_message(session, prospect)
     return EligibilityOut(
         prospect_id=prospect.id,
         purpose=result.purpose,
@@ -81,6 +96,21 @@ def prospect_eligibility(prospect_id: int, session: SessionDep, paths: PathsDep)
         reasons=result.reasons,
         checked_at=checker.now,
         channels=channels,
+        suggested_channel_id=result.suggested_channel_id,
+        greets=result.suggested.greeted_name if result.suggested else None,
+        people=[
+            PersonOut(
+                name=person.full_name,
+                role=person.role_title,
+                source_url=direct.person_source(session, prospect.kind, person),
+                rank=ranks[person.id],
+                rank_label=rank_label(prospect.kind, ranks[person.id]),
+                do_not_contact=person.id in listed,
+                do_not_contact_reason=can_be.get(person.id),
+            )
+            for person in result.people
+        ],
+        open_message=OpenMessageOut.model_validate(message) if message else None,
     )
 
 
@@ -90,6 +120,7 @@ def _rules_out(paths: AppPaths) -> RulesOut:
     return RulesOut(
         reviewed=DEFAULT_RULES_REVIEWED.isoformat(),
         client_cooldown_days=outreach.client_cooldown_days,
+        direct_cooldown_days=outreach.direct_cooldown_days,
         outcomes=OUTCOME_LABELS,
         requirements=REQUIREMENT_LABELS,
         rules=[
@@ -137,6 +168,8 @@ def reset_rule(country: str, session: SessionDep, paths: PathsDep) -> RulesOut:
 def update_settings(body: OutreachSettingsIn, session: SessionDep, paths: PathsDep) -> RulesOut:
     preferences = load_preferences(paths)
     preferences.outreach.client_cooldown_days = body.client_cooldown_days
+    if body.direct_cooldown_days is not None:
+        preferences.outreach.direct_cooldown_days = body.direct_cooldown_days
     save_preferences(paths, preferences)
     _recheck_all(session, paths)
     return _rules_out(paths)

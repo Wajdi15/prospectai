@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prospectai.config import Settings
-from prospectai.db.enums import ResearchMode, ResearchRunStatus
+from prospectai.db.enums import ResearchAgent, ResearchMode, ResearchRunStatus
 from prospectai.db.models import ResearchRun
 from prospectai.main import create_app
 from prospectai.paths import AppPaths
@@ -107,6 +108,48 @@ def test_structured_output_schema_drops_unsupported_constraints() -> None:
     for keyword in ("maxLength", "minLength", "maxItems", "$defs", '"pattern"'):
         assert keyword not in text
     assert "draft-07" in text and "#/definitions/" in text
+
+
+def assert_no_unused_definitions(schema: str) -> None:
+    used = set(re.findall(r"#/definitions/(\w+)", schema))
+    assert used == set(json.loads(schema)["definitions"])
+
+
+def test_startup_hunter_is_not_offered_what_belongs_to_professors() -> None:
+    schema = structured_output_schema(ResearchAgent.STARTUP_HUNTER)
+    definitions = schema["definitions"]
+    assert definitions["SignalType"]["enum"] == ["funding", "launch", "growing_team"]
+    assert set(definitions["ResultSignal"]["properties"]) == {"type", "title", "url", "date"}
+    assert "group" not in definitions["ResultItem"]["properties"]
+    text = json.dumps(schema)
+    for word in ("publication", "ResultGroup", "of a professor", "or professor"):
+        assert word not in text
+    assert_no_unused_definitions(text)
+
+
+def test_professor_hunter_is_not_offered_what_belongs_to_startups() -> None:
+    schema = structured_output_schema(ResearchAgent.PROFESSOR_HUNTER)
+    definitions = schema["definitions"]
+    assert definitions["SignalType"]["enum"] == ["publication", "project"]
+    assert set(definitions["ResultSignal"]["properties"]) == {"type", "title", "url", "year"}
+    assert set(definitions["ResultGroup"]["properties"]) == {"name", "url"}
+    assert "group" in definitions["ResultItem"]["properties"]
+    text = json.dumps(schema)
+    for word in ("of the startup", "a startup", "growth", "funding", "job posting"):
+        assert word not in text
+    assert_no_unused_definitions(text)
+
+
+def test_only_direct_agents_are_offered_the_fields_of_direct_applications() -> None:
+    direct = ("signal", "application_policy", "contact_form")
+    for agent in (ResearchAgent.STARTUP_HUNTER, ResearchAgent.PROFESSOR_HUNTER):
+        text = json.dumps(structured_output_schema(agent))
+        assert all(f'"{name}"' in text for name in direct)
+    for agent in ("job_hunter", "client_hunter", "research_hunter", "company_researcher"):
+        text = json.dumps(structured_output_schema(ResearchAgent(agent)))
+        assert not [name for name in (*direct, "ResultGroup") if name in text]
+        assert "to write to" not in text and "growth" not in text
+        assert_no_unused_definitions(text)
 
 
 def test_billing_variables_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -6,13 +6,15 @@ is fictional and uses domains reserved for documentation (example.com, .org, .ne
 Every row created is marked `is_demo` and can be removed with `remove_demo`.
 
 Each demo result also contains items that must be rejected or deduplicated, so the import
-report shows those rules working.
+report shows those rules working. Nothing is ever fetched for these prospects.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -30,8 +32,10 @@ from prospectai.db.enums import (
     ResumeStatus,
     SnapshotMethod,
     SuppressionKind,
+    WantedPosition,
 )
 from prospectai.db.models import (
+    Campaign,
     Contact,
     ContactChannel,
     Draft,
@@ -364,10 +368,204 @@ def _research_items() -> list[dict[str, Any]]:
     return [phd, rse]
 
 
+def _startup_items() -> list[dict[str, Any]]:
+    site = "https://sampleshelf.example.com"
+    news_url = "https://news.example.net/sampleshelf-seed-round"
+
+    def person(name: str, role: str, address: str | None = None) -> dict[str, Any]:
+        page = f"{site}/team"
+        found = {
+            "full_name": name,
+            "role_title": role,
+            "source_url": page,
+            "excerpt": f"{name}, {role}",
+        }
+        if address:
+            found["channels"] = [
+                {
+                    "type": "published_professional_email",
+                    "value": address,
+                    "source_url": page,
+                    "excerpt": f"{name}, {role}, {address}",
+                }
+            ]
+        return found
+
+    sampleshelf = {
+        "kind": "startup",
+        "title": "Sampleshelf Example raises a seed round",
+        "url": site,
+        "organization": {
+            "name": "Sampleshelf Example GmbH",
+            "website": site,
+            "country": "DE",
+            "description": "Fictional inventory software for small shops, built with Python and "
+            "PostgreSQL and used for the demo.",
+        },
+        "location_text": "Hamburg, Germany",
+        "country": "DE",
+        "summary": "Makes inventory software for small shops. Its stock API is written in Python "
+        "with FastAPI, and stock levels are kept in PostgreSQL.",
+        "fit_notes": "The product is a Python API, which fits a backend role.",
+        "signal": {
+            "type": "funding",
+            "title": "Sampleshelf Example raises a seed round",
+            "url": news_url,
+            "date": _day(40),
+        },
+        "evidence": [
+            _evidence(
+                news_url,
+                "Sampleshelf Example raises a seed round",
+                "Sampleshelf Example closed its seed round and wants to double its product team.",
+                "web_search",
+            ),
+            _evidence(
+                f"{site}/product",
+                "Product - Sampleshelf Example",
+                "Every till talks to our stock API, a FastAPI service with a PostgreSQL database.",
+            ),
+        ],
+        # Not in the order in which to write to them. The engineer is listed and never suggested.
+        "contacts": [
+            person("Kim Example", "Software Engineer", "kim.example@sampleshelf.example.com"),
+            person("Drew Example", "Head of Product", "drew.example@sampleshelf.example.com"),
+            person("Quinn Sample", "Founder and CEO", "quinn.sample@sampleshelf.example.com"),
+            person("Avery Sample", "CTO", "avery.sample@sampleshelf.example.com"),
+        ],
+        "channels": [
+            {
+                "type": "published_organizational_email",
+                "value": "jobs@sampleshelf.example.com",
+                "source_url": f"{site}/contact",
+                "excerpt": "Want to work with us? Write to jobs@sampleshelf.example.com.",
+            }
+        ],
+    }
+    old_title = "Placeholder Parcels Example opens its first office"
+    old_sign = {
+        **sampleshelf,
+        "title": old_title,
+        "url": "https://placeholder-parcels.example.org",
+        "organization": {
+            "name": "Placeholder Parcels Example B.V.",
+            "website": "https://placeholder-parcels.example.org",
+            "country": "NL",
+        },
+        "signal": {"type": "launch", "title": old_title, "url": news_url, "date": _day(300)},
+    }
+    return [sampleshelf, old_sign]
+
+
+def _professor_items() -> list[dict[str, Any]]:
+    department = "https://cs.sample-university.example.org"
+    group_url = f"{department}/data-systems"
+    profile_url = f"{department}/people/morgan-sample"
+    # Only the year is given: a day some weeks ago would be in last year every January.
+    year = utcnow().year
+    work_url = "https://papers.example.net/adaptive-query-planning"
+    work = "Adaptive query planning for small data warehouses"
+    quote = "We welcome inquiries about doctoral places by email at any time."
+    professor = {
+        "full_name": "Morgan Sample",
+        "role_title": "Professor of Data Systems",
+        "is_decision_maker": True,
+        "source_url": profile_url,
+        "excerpt": "Morgan Sample is Professor of Data Systems.",
+        "channels": [
+            {
+                "type": "published_professional_email",
+                "value": "morgan.sample@sample-university.example.org",
+                "source_url": profile_url,
+                "excerpt": "Email: morgan.sample@sample-university.example.org",
+            }
+        ],
+    }
+    coordinator = {
+        "full_name": "Taylor Example",
+        "role_title": "Contact for PhD applications",
+        "source_url": group_url,
+        "excerpt": "Contact for PhD applications: Taylor Example",
+        "channels": [
+            {
+                "type": "published_professional_email",
+                "value": "taylor.example@sample-university.example.org",
+                "source_url": group_url,
+                "excerpt": "Taylor Example, taylor.example@sample-university.example.org",
+            }
+        ],
+    }
+    data_systems = {
+        "kind": "professor",
+        "title": work,
+        "url": profile_url,
+        "organization": {
+            "name": "Sample University",
+            "website": "https://www.sample-university.example.org",
+            "country": "DE",
+            "org_type": "university",
+        },
+        "group": {"name": "Example Data Systems Group", "url": group_url},
+        "country": "DE",
+        "summary": "The group works on query processing for databases that run on small machines. "
+        "Its prototypes are written in Python and tested with PostgreSQL.",
+        "fit_notes": "The prototypes use Python and PostgreSQL.",
+        "signal": {"type": "publication", "title": work, "url": work_url, "year": year},
+        "application_policy": "email_ok",
+        "application_policy_quote": quote,
+        "application_policy_url": group_url,
+        "evidence": [
+            _evidence(
+                profile_url,
+                "Morgan Sample - Sample University",
+                "Research interests: databases, query processing and data pipelines.",
+            ),
+            _evidence(
+                work_url,
+                work,
+                f"{work}. Morgan Sample. {year}. We plan queries again while they run.",
+                "research_database",
+            ),
+        ],
+        "contacts": [coordinator, professor],
+        "channels": [
+            {
+                "type": "published_organizational_email",
+                "value": "office@cs.sample-university.example.org",
+                "source_url": f"{department}/contact",
+                "excerpt": "Department office: office@cs.sample-university.example.org",
+            }
+        ],
+    }
+    without_professor = {
+        **data_systems,
+        "title": "Index structures for sensor data",
+        "contacts": [coordinator],
+    }
+    return [data_systems, without_professor]
+
+
+@dataclass(frozen=True)
+class DemoSet:
+    """One search. Those for startups and professors also ask what the user looks for."""
+
+    agent: ResearchAgent
+    items: Callable[[], list[dict[str, Any]]]
+    position: WantedPosition | None = None
+    fields: tuple[str, ...] = ()
+
+
 DEMO_SETS = (
-    (ResearchAgent.JOB_HUNTER, _job_items),
-    (ResearchAgent.CLIENT_HUNTER, _client_items),
-    (ResearchAgent.RESEARCH_HUNTER, _research_items),
+    DemoSet(ResearchAgent.JOB_HUNTER, _job_items),
+    DemoSet(ResearchAgent.CLIENT_HUNTER, _client_items),
+    DemoSet(ResearchAgent.RESEARCH_HUNTER, _research_items),
+    DemoSet(ResearchAgent.STARTUP_HUNTER, _startup_items, WantedPosition.JUNIOR_JOB),
+    DemoSet(
+        ResearchAgent.PROFESSOR_HUNTER,
+        _professor_items,
+        WantedPosition.DOCTORATE,
+        ("Data and databases",),
+    ),
 )
 
 
@@ -533,11 +731,16 @@ def _load_demo_resume(session: Session, paths: AppPaths) -> None:
 
 def load_demo(session: Session, paths: AppPaths) -> list[FolderImport]:
     outcomes = []
-    for agent, items_factory in DEMO_SETS:
-        items = items_factory()
-        run = create_run(
-            session, paths, RunRequest(agent, ResearchMode.MANUAL, count=len(items)), demo=True
+    for demo_set in DEMO_SETS:
+        items = demo_set.items()
+        request = RunRequest(
+            demo_set.agent,
+            ResearchMode.MANUAL,
+            count=len(items),
+            position=demo_set.position,
+            fields=list(demo_set.fields),
         )
+        run = create_run(session, paths, request, demo=True)
         result = {
             "format": "prospectai.research_result.v1",
             "task_id": run.task_uuid,
@@ -549,6 +752,19 @@ def load_demo(session: Session, paths: AppPaths) -> list[FolderImport]:
         outcomes.append(import_result_file(session, paths, target))
     _load_demo_resume(session, paths)
     return outcomes
+
+
+def _remove_demo_campaigns(session: Session) -> int:
+    """The campaigns that the demo made. One with a run or prospect of the user stays as theirs:
+    deleting it would delete their prospects."""
+    made_by_demo = Campaign.is_demo.is_(True)
+    in_use = sa.or_(
+        sa.exists().where(Prospect.campaign_id == Campaign.id),
+        sa.exists().where(ResearchRun.campaign_id == Campaign.id),
+    )
+    removed = session.execute(sa.delete(Campaign).where(made_by_demo, sa.not_(in_use))).rowcount
+    session.execute(sa.update(Campaign).where(made_by_demo).values(is_demo=False))
+    return removed
 
 
 def remove_demo(session: Session, paths: AppPaths) -> int:
@@ -586,6 +802,7 @@ def remove_demo(session: Session, paths: AppPaths) -> int:
     ):
         removed += session.execute(sa.delete(model).where(model.is_demo.is_(True))).rowcount
     removed += session.execute(sa.delete(ResearchRun).where(ResearchRun.is_demo.is_(True))).rowcount
+    removed += _remove_demo_campaigns(session)
     session.commit()
     delete_run_files(paths, filter(None, task_ids))
     for resume_id in resume_ids:

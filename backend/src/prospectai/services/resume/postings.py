@@ -25,7 +25,7 @@ from prospectai.services.sources.websites import (
     HTML_TYPES,
     MAX_HOPS,
     MAX_PAGE_BYTES,
-    is_denied_host,
+    is_never_fetched,
 )
 
 MIN_PAGE_TEXT = 200
@@ -56,7 +56,7 @@ def _read_page_text(http: SafeHttpClient, robots: RobotsCache, url: str) -> str 
     current = url
     try:
         for _ in range(MAX_HOPS + 1):
-            if is_denied_host(urlsplit(current).hostname or "") or not robots.allowed(current):
+            if is_never_fetched(urlsplit(current).hostname or "") or not robots.allowed(current):
                 return None
             delay = robots.rules_for(current).crawl_delay or DEFAULT_DELAY
             result = http.get(

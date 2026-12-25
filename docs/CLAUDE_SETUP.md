@@ -11,7 +11,7 @@ documentation on 2026-12-15 (sources at the end). They change; check the current
 
 * **Usage limits.** Claude plans have usage allowances that reset over time and are shared
   across Claude chat, Claude Code and Cowork. Research with web search uses much more than
-  a short chat, so a 30-prospect daily target may not fit in a smaller plan. ProspectAI
+  a short chat, so a daily target of 40 prospects may not fit in a smaller plan. ProspectAI
   shows what was requested and what was actually returned. It never retries until results
   look complete.
 * **No paid extra usage.** ProspectAI never enables extra usage or API billing. If your
@@ -28,8 +28,10 @@ documentation on 2026-12-15 (sources at the end). They change; check the current
 
 ## How a research run works
 
-1. On the **Research** page, pick an agent (Job Hunter, Client Hunter, Research Hunter or
-   Company Researcher), a mode and optionally a number of items and keywords.
+1. On the **Research** page, pick an agent (Job Hunter, Client Hunter, Research Hunter, Startup
+   Hunter, Professor Hunter or Company Researcher), a mode and optionally a number of items and
+   keywords. Startup Hunter and Professor Hunter have more fields: see
+   [Startups and professors](#startups-and-professors).
 2. ProspectAI writes `tasks/<task_id>.json` and `tasks/<task_id>.prompt.md` into the
    exchange folder.
 3. Claude researches the task and returns a JSON result (format:
@@ -39,8 +41,35 @@ documentation on 2026-12-15 (sources at the end). They change; check the current
    source URL and excerpt. Imported files move to `archive/imported/`, rejected files to
    `archive/failed/`.
 
-The Prospect Reviewer and Email Writer instructions are included too, but they work on
-existing prospects: they are wired into the app in Phases 4 and 5.
+The Email Writer works on one existing prospect, and you start it from the prospect page
+([OUTREACH.md](OUTREACH.md#drafts-written-by-claude)). The Prospect Reviewer instructions are
+included for your own use in the exchange folder. The app does not start that agent.
+
+### Startups and professors
+
+These two agents look for places to write to although no job is advertised.
+
+| | Startup Hunter | Professor Hunter |
+|---|---|---|
+| Needs | At least one target role in your profile, and a position | A position, and at least one research field |
+| Positions | Junior full-time job, any software role that fits, internship or graduate job | Doctorate, research job, research stay or internship |
+| Results per run | Your daily target (5 by default), at most 10 | The same |
+| A result needs | A growth sign (funding, launch or growing team) from the last 183 days, the startup's own website, and one published way to reach it | A publication or project from this year or one of the two years before, the professor's official university page, a named professor or group leader, and one published way to reach them |
+
+Seven research fields are offered, and you can add up to 5 of your own.
+
+**Runs per day.** Each result can lead to one email and one résumé, and each of these is a run
+of its own. A full round for 5 results takes about 11 runs: 1 search, 5 emails and 5 résumés.
+The default limit of Claude Code mode is 5 runs a day, so a full round does not fit in one day.
+You can:
+
+* spread the round over several days, or ask for fewer results;
+* use the local email template, which needs no run;
+* use Cowork or manual chat, which do not count toward this limit;
+* raise the limit in Settings (up to 50). Your Claude plan has its own limits, whatever you set
+  here.
+
+The Research page shows this number next to your limit before you start.
 
 ## Mode A: Claude Cowork
 
@@ -108,7 +137,8 @@ claude --print --output-format json --permission-mode dontAsk
   Vertex and Foundry switches are removed from its environment, so it cannot fall back to
   API billing. It refuses to start unless the CLI reports a claude.ai subscription login.
 * Limits, all in Settings: a time limit per run (default 20 minutes), a turn limit
-  (default 40), one run at a time, and a daily number of runs (default 5).
+  (default 40), one run at a time, and a daily number of runs (default 5). Every start counts,
+  also of a run that failed and of the email and résumé agents.
 
 **Terms of use.** Anthropic's documentation says subscription plans assume ordinary,
 individual use of Claude Code, and that products built for others should use API keys. It
@@ -135,8 +165,8 @@ If you open Claude Code yourself in the exchange folder, it finds:
 * `CLAUDE.md` with the procedure,
 * the `prospectai-research` skill in `.claude/skills/`,
 * subagents in `.claude/agents/`: `job-hunter`, `client-hunter`, `research-hunter`,
-  `company-researcher` (web search and fetch only), `prospect-reviewer` (web fetch only)
-  and `email-writer` (read only).
+  `startup-hunter`, `professor-hunter`, `company-researcher` (web search and fetch only),
+  `prospect-reviewer` (web fetch only) and `email-writer` (read only).
 
 Ask it to "run the ProspectAI task tasks/<task_id>.json", then import the result as in
 Mode A. ProspectAI rewrites these files when it starts, so edit the sources in
